@@ -1,0 +1,375 @@
+//! What the running shell can be asked to do, from a key bind or a terminal.
+
+use amane::{App, Audio, Brightness, Lock, Media, Notifications, Service};
+
+use crate::config::{Mode, Settings};
+use crate::panels::{control, launcher, switcher};
+use crate::services::capture::{self, Shot};
+use crate::services::timers::{Timers, parse};
+use crate::services::wallpapers;
+use crate::shell::desktop;
+use crate::state::{Panel, Panels, focused_output};
+use crate::windows;
+
+pub struct Command {
+    pub name: &'static str,
+    pub usage: &'static str,
+    pub does: &'static str,
+    run: fn(&[String]) -> String,
+}
+
+fn ok() -> String {
+    String::from("ok")
+}
+
+fn first(words: &[String]) -> &str {
+    words.first().map_or("", String::as_str)
+}
+
+pub fn toggle_mode() {
+    Settings::change(|config| {
+        config.theme.mode = if config.theme.mode == Mode::Dark { Mode::Light } else { Mode::Dark };
+    });
+}
+
+/// "40", "+5" or "-5", worked out from where the level is now.
+fn level(word: &str, now: u8) -> Option<u8> {
+    let number: i32 = word.trim_start_matches('+').parse().ok()?;
+
+    let relative = word.starts_with(['+', '-']);
+
+    Some((if relative { i32::from(now) + number } else { number }).clamp(0, 100) as u8)
+}
+
+pub const COMMANDS: &[Command] = &[
+    Command {
+        name: "toggle",
+        usage: "toggle <panel>",
+        does: "open or close launcher, control, notifications, media, calendar, weather, resources, power, windows or wallpapers",
+        run: |words| match Panel::named(first(words)) {
+            Some(panel) => {
+                Panels::toggle(panel, &focused_output());
+
+                ok()
+            }
+            None => {
+                let names: Vec<&str> = Panel::ALL.iter().map(|(name, _)| *name).collect();
+
+                format!("no such panel, try {}", names.join(", "))
+            }
+        },
+    },
+    Command {
+        name: "close",
+        usage: "close",
+        does: "close the open panel",
+        run: |_| {
+            Panels::close();
+
+            ok()
+        },
+    },
+    Command {
+        name: "launcher",
+        usage: "launcher [text]",
+        does: "open the launcher with text in it; \";\" is the clipboard, \":\" emoji, \"~\" files, \"/\" actions",
+        run: |words| {
+            Panels::show(Panel::Launcher, &focused_output());
+
+            launcher::open_with(&words.join(" "));
+
+            ok()
+        },
+    },
+    Command {
+        name: "control",
+        usage: "control [wifi|bluetooth|sound]",
+        does: "open the control center on a page",
+        run: |words| {
+            Panels::show(Panel::Control, &focused_output());
+
+            match first(words) {
+                "wifi" => control::go(control::Page::Wifi),
+                "bluetooth" => control::go(control::Page::Bluetooth),
+                "sound" => control::go(control::Page::Sound),
+                _ => {}
+            }
+
+            ok()
+        },
+    },
+    Command {
+        name: "windows",
+        usage: "windows next|previous|commit",
+        does: "step through open windows, for Alt+Tab",
+        run: |words| {
+            let open = Panels::read().is_open(Panel::Windows);
+
+            match (first(words), open) {
+                ("commit", true) => switcher::commit(),
+                ("commit", false) => {}
+                ("previous", true) => switcher::step(-1),
+                (_, true) => switcher::step(1),
+                (_, false) => Panels::show(Panel::Windows, &focused_output()),
+            }
+
+            ok()
+        },
+    },
+    Command {
+        name: "volume",
+        usage: "volume [40|+5|-5|mute]",
+        does: "print or set the volume",
+        run: |words| {
+            let now = Audio::read().volume();
+
+            match (first(words), level(first(words), now)) {
+                ("", _) => return now.to_string(),
+                ("mute", _) => Audio::toggle_mute(),
+                (_, Some(level)) => Audio::set_volume(level),
+                (_, None) => return String::from("usage: volume [40|+5|-5|mute]"),
+            }
+
+            ok()
+        },
+    },
+    Command {
+        name: "brightness",
+        usage: "brightness [40|+5|-5]",
+        does: "print or set the brightness",
+        run: |words| {
+            let now = Brightness::read().percent();
+
+            match (first(words), level(first(words), now)) {
+                ("", _) => return now.to_string(),
+                (_, Some(level)) => Brightness::set(level.max(1)),
+                (_, None) => return String::from("usage: brightness [40|+5|-5]"),
+            }
+
+            ok()
+        },
+    },
+    Command {
+        name: "media",
+        usage: "media play|next|previous",
+        does: "control the player",
+        run: |words| {
+            match first(words) {
+                "play" => Media::play_pause(),
+                "next" => Media::next(),
+                "previous" => Media::previous(),
+                _ => return String::from("usage: media play|next|previous"),
+            }
+
+            ok()
+        },
+    },
+    Command {
+        name: "screenshot",
+        usage: "screenshot [region|screen|edit|text|code]",
+        does: "take a screenshot, copy text from the screen or read a QR code",
+        run: |words| {
+            let shot = match first(words) {
+                "" | "region" => Shot::Region,
+                "screen" => Shot::Screen,
+                "edit" => Shot::Edit,
+                "text" => Shot::Text,
+                "code" => Shot::Code,
+                _ => return String::from("usage: screenshot [region|screen|edit|text|code]"),
+            };
+
+            capture::screenshot(shot);
+
+            ok()
+        },
+    },
+    Command {
+        name: "record",
+        usage: "record [region]",
+        does: "start or stop recording the screen",
+        run: |words| {
+            capture::toggle_recording(first(words) == "region");
+
+            ok()
+        },
+    },
+    Command {
+        name: "wallpaper",
+        usage: "wallpaper <file>|random",
+        does: "change the wallpaper",
+        run: |words| {
+            let path = std::path::PathBuf::from(words.join(" "));
+
+            if first(words) == "random" {
+                wallpapers::random();
+            } else if path.is_absolute() && path.is_file() {
+                wallpapers::choose(&path);
+            } else {
+                return String::from("usage: wallpaper <absolute path>|random");
+            }
+
+            ok()
+        },
+    },
+    Command {
+        name: "mode",
+        usage: "mode [dark|light]",
+        does: "switch between dark and light",
+        run: |words| {
+            match first(words) {
+                "dark" => Settings::change(|config| config.theme.mode = Mode::Dark),
+                "light" => Settings::change(|config| config.theme.mode = Mode::Light),
+                _ => toggle_mode(),
+            }
+
+            ok()
+        },
+    },
+    Command {
+        name: "quiet",
+        usage: "quiet [on|off]",
+        does: "do not disturb",
+        run: |words| {
+            Settings::change(|config| {
+                config.notifications.quiet = match first(words) {
+                    "on" => true,
+                    "off" => false,
+                    _ => !config.notifications.quiet,
+                };
+            });
+
+            ok()
+        },
+    },
+    Command {
+        name: "dismiss",
+        usage: "dismiss",
+        does: "dismiss every notification",
+        run: |_| {
+            Notifications::clear();
+
+            ok()
+        },
+    },
+    Command {
+        name: "timer",
+        usage: "timer <10m> [name]",
+        does: "start a timer",
+        run: |words| match parse(&words.join(" ")) {
+            Some((time, label)) => {
+                Timers::add(&label, time);
+
+                ok()
+            }
+            None => String::from("usage: timer <10m> [name]"),
+        },
+    },
+    Command {
+        name: "widgets",
+        usage: "widgets [edit|done]",
+        does: "arrange the desktop widgets",
+        run: |words| {
+            let editing = desktop::Editing::read().active;
+
+            desktop::set_editing(match first(words) {
+                "edit" => true,
+                "done" => false,
+                _ => !editing,
+            });
+
+            ok()
+        },
+    },
+    Command {
+        name: "settings",
+        usage: "settings",
+        does: "open the settings",
+        run: |_| {
+            windows::settings::open();
+
+            ok()
+        },
+    },
+    Command {
+        name: "tools",
+        usage: "tools",
+        does: "open timers, to-do, units and QR codes",
+        run: |_| {
+            windows::tools::open();
+
+            ok()
+        },
+    },
+    Command {
+        name: "tasks",
+        usage: "tasks",
+        does: "open the task manager",
+        run: |_| {
+            windows::tasks::open();
+
+            ok()
+        },
+    },
+    Command {
+        name: "lock",
+        usage: "lock",
+        does: "lock the screen",
+        run: |_| {
+            Lock::start();
+
+            ok()
+        },
+    },
+    Command {
+        name: "quit",
+        usage: "quit",
+        does: "stop the shell",
+        run: |_| {
+            crate::services::toggles::stop();
+
+            // the reply has to leave before the process does
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+
+                std::process::exit(0);
+            });
+
+            ok()
+        },
+    },
+];
+
+pub fn register(mut app: App) -> App {
+    for command in COMMANDS {
+        app = app.ipc(command.name, command.run);
+    }
+
+    app
+}
+
+pub fn help() -> String {
+    let lines: Vec<String> =
+        COMMANDS.iter().map(|command| format!("  {:<42} {}", command.usage, command.does)).collect();
+
+    format!(
+        "amend4 starts the shell. With a command it talks to the one that is running.\n\n{}\n  {:<42} {}\n  {:<42} {}",
+        lines.join("\n"),
+        "help",
+        "this text",
+        "--version",
+        "the version",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::level;
+
+    #[test]
+    fn levels_are_absolute_or_relative() {
+        assert_eq!(level("40", 10), Some(40));
+        assert_eq!(level("+5", 98), Some(100));
+        assert_eq!(level("-20", 10), Some(0));
+        assert_eq!(level("loud", 10), None);
+    }
+}

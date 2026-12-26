@@ -1,0 +1,326 @@
+//! Load, memory, disk, network and battery-powered peripherals.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::time::{Duration, Instant};
+
+use amane::{Bus, Service};
+
+pub const HISTORY: usize = 60;
+
+#[derive(Default, Clone, PartialEq)]
+pub struct Peripheral {
+    pub name: String,
+    pub percent: u8,
+    pub charging: bool,
+    /// UPower's device type.
+    pub kind: u32,
+}
+
+#[derive(Default)]
+pub struct Stats {
+    pub cpu: f32,
+    pub cores: Vec<f32>,
+    pub temperature: Option<f32>,
+    /// The fastest core right now, in GHz.
+    pub clock: Option<f32>,
+    pub memory_used: u64,
+    pub memory_total: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    pub disk_used: u64,
+    pub disk_total: u64,
+    /// Bytes a second.
+    pub received: f32,
+    pub sent: f32,
+    pub cpu_history: VecDeque<f32>,
+    pub memory_history: VecDeque<f32>,
+    pub received_history: VecDeque<f32>,
+    pub sent_history: VecDeque<f32>,
+    pub peripherals: Vec<Peripheral>,
+
+    ticks: Vec<(u64, u64)>,
+    traffic: Option<(u64, u64, Instant)>,
+}
+
+impl Service for Stats {
+    fn new() -> Self {
+        let mut stats = Self::default();
+
+        stats.apply(&Sample::take(true));
+
+        stats
+    }
+
+    // disks and D-Bus can be slow, so everything is read before the lock is taken
+    fn listen() {
+        for round in 1_u32.. {
+            std::thread::sleep(Duration::from_secs(2));
+
+            let sample = Sample::take(round % 15 == 0);
+
+            Self::write().apply(&sample);
+        }
+    }
+}
+
+impl Stats {
+    pub fn memory(&self) -> f32 {
+        share(self.memory_used, self.memory_total)
+    }
+
+    pub fn disk(&self) -> f32 {
+        share(self.disk_used, self.disk_total)
+    }
+
+    fn apply(&mut self, sample: &Sample) {
+        let loads: Vec<f32> = sample
+            .ticks
+            .iter()
+            .enumerate()
+            .map(|(index, &(busy, total))| {
+                let (old_busy, old_total) = self.ticks.get(index).copied().unwrap_or_default();
+
+                let total = total.saturating_sub(old_total);
+
+                share(busy.saturating_sub(old_busy), total)
+            })
+            .collect();
+
+        if let Some((all, cores)) = loads.split_first() {
+            self.cpu = *all;
+            self.cores = cores.to_vec();
+        }
+
+        self.ticks = sample.ticks.clone();
+        self.temperature = sample.temperature;
+        self.clock = sample.clock;
+
+        (self.memory_used, self.memory_total) = sample.memory;
+        (self.swap_used, self.swap_total) = sample.swap;
+
+        if let Some(disk) = sample.disk {
+            (self.disk_used, self.disk_total) = disk;
+        }
+
+        if let Some(peripherals) = &sample.peripherals {
+            self.peripherals.clone_from(peripherals);
+        }
+
+        let now = Instant::now();
+        let (received, sent) = sample.traffic;
+
+        if let Some((old_received, old_sent, at)) = self.traffic {
+            let seconds = now.duration_since(at).as_secs_f32().max(0.1);
+
+            self.received = received.saturating_sub(old_received) as f32 / seconds;
+            self.sent = sent.saturating_sub(old_sent) as f32 / seconds;
+        }
+
+        self.traffic = Some((received, sent, now));
+
+        let memory = self.memory();
+
+        remember(&mut self.cpu_history, self.cpu);
+        remember(&mut self.memory_history, memory);
+        remember(&mut self.received_history, self.received);
+        remember(&mut self.sent_history, self.sent);
+    }
+}
+
+fn remember(history: &mut VecDeque<f32>, value: f32) {
+    if history.len() >= HISTORY {
+        history.pop_front();
+    }
+
+    history.push_back(value);
+}
+
+fn share(part: u64, whole: u64) -> f32 {
+    if whole == 0 { 0.0 } else { part as f32 / whole as f32 }
+}
+
+struct Sample {
+    /// Busy and total ticks, for all cores together and then for each.
+    ticks: Vec<(u64, u64)>,
+    temperature: Option<f32>,
+    clock: Option<f32>,
+    memory: (u64, u64),
+    swap: (u64, u64),
+    disk: Option<(u64, u64)>,
+    traffic: (u64, u64),
+    peripherals: Option<Vec<Peripheral>>,
+}
+
+impl Sample {
+    fn take(with_slow: bool) -> Self {
+        let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+
+        let (memory, swap) = parse_memory(&memory);
+
+        Self {
+            ticks: parse_ticks(&fs::read_to_string("/proc/stat").unwrap_or_default()),
+            temperature: temperature(),
+            clock: parse_clock(&fs::read_to_string("/proc/cpuinfo").unwrap_or_default()),
+            memory,
+            swap,
+            disk: with_slow.then(disk).flatten(),
+            traffic: parse_traffic(&fs::read_to_string("/proc/net/dev").unwrap_or_default()),
+            peripherals: with_slow.then(peripherals),
+        }
+    }
+}
+
+fn parse_ticks(text: &str) -> Vec<(u64, u64)> {
+    text.lines()
+        .take_while(|line| line.starts_with("cpu"))
+        .map(|line| {
+            let numbers: Vec<u64> = line.split_whitespace().skip(1).take(8).filter_map(|n| n.parse().ok()).collect();
+
+            let total: u64 = numbers.iter().sum();
+            let idle: u64 = numbers.iter().skip(3).take(2).sum();
+
+            (total - idle, total)
+        })
+        .collect()
+}
+
+fn parse_clock(text: &str) -> Option<f32> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("cpu MHz")?.split_once(':')?.1.trim().parse::<f32>().ok())
+        .reduce(f32::max)
+        .map(|megahertz| megahertz / 1000.0)
+}
+
+fn parse_memory(text: &str) -> ((u64, u64), (u64, u64)) {
+    let bytes = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(':')?.split_whitespace().next()?.parse::<u64>().ok())
+            .unwrap_or(0)
+            * 1024
+    };
+
+    let (total, swap) = (bytes("MemTotal"), bytes("SwapTotal"));
+
+    ((total.saturating_sub(bytes("MemAvailable")), total), (swap.saturating_sub(bytes("SwapFree")), swap))
+}
+
+// bridges and tunnels repeat traffic a real interface already counted
+fn parse_traffic(text: &str) -> (u64, u64) {
+    let mut sum = (0, 0);
+
+    for line in text.lines().skip(2) {
+        let Some((name, numbers)) = line.split_once(':') else {
+            continue;
+        };
+
+        if ["lo", "veth", "docker", "br-", "virbr", "tun", "wg"].iter().any(|skip| name.trim().starts_with(skip)) {
+            continue;
+        }
+
+        let numbers: Vec<u64> = numbers.split_whitespace().filter_map(|number| number.parse().ok()).collect();
+
+        sum.0 += numbers.first().copied().unwrap_or(0);
+        sum.1 += numbers.get(8).copied().unwrap_or(0);
+    }
+
+    sum
+}
+
+fn temperature() -> Option<f32> {
+    for monitor in fs::read_dir("/sys/class/hwmon").ok()?.flatten() {
+        let folder = monitor.path();
+
+        let name = fs::read_to_string(folder.join("name")).unwrap_or_default();
+
+        if !matches!(name.trim(), "coretemp" | "k10temp" | "zenpower" | "cpu_thermal") {
+            continue;
+        }
+
+        let reading = fs::read_to_string(folder.join("temp1_input")).ok()?;
+
+        return reading.trim().parse::<f32>().ok().map(|thousandths| thousandths / 1000.0);
+    }
+
+    None
+}
+
+fn disk() -> Option<(u64, u64)> {
+    let answer = amane::output("df -kP / | tail -n 1");
+
+    let numbers: Vec<u64> = answer.split_whitespace().skip(1).take(2).filter_map(|number| number.parse().ok()).collect();
+
+    Some((numbers.get(1)? * 1024, numbers.first()? * 1024))
+}
+
+fn peripherals() -> Vec<Peripheral> {
+    const UPOWER: &str = "org.freedesktop.UPower";
+    const DEVICE: &str = "org.freedesktop.UPower.Device";
+
+    let bus = Bus::system();
+
+    let devices = bus.call(UPOWER, "/org/freedesktop/UPower", UPOWER, "EnumerateDevices", &[]);
+
+    let mut found = Vec::new();
+
+    for path in devices.list() {
+        let property = |name: &str| bus.property(UPOWER, path.text(), DEVICE, name);
+
+        // a laptop's own battery and its charger are not peripherals
+        if property("PowerSupply").bool() {
+            continue;
+        }
+
+        found.push(Peripheral {
+            name: String::from(property("Model").text()),
+            percent: property("Percentage").number() as u8,
+            charging: property("State").number() as u32 == 1,
+            kind: property("Type").number() as u32,
+        });
+    }
+
+    found
+}
+
+/// "5.7 GB", with one decimal while it still says something.
+pub fn size_text(bytes: f64) -> String {
+    let units = if crate::i18n::russian() { ["Б", "КБ", "МБ", "ГБ", "ТБ"] } else { ["B", "KB", "MB", "GB", "TB"] };
+
+    let mut size = bytes;
+    let mut unit = 0;
+
+    while size >= 1000.0 && unit < units.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+
+    let number = if unit > 0 && size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") };
+
+    let number = if crate::i18n::russian() { number.replace('.', ",") } else { number };
+
+    format!("{number} {}", units[unit])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_and_waiting_are_not_load() {
+        assert_eq!(parse_ticks("cpu  10 0 10 70 10 0 0 0 0 0\ncpu0 1 0 1 8 0 0 0 0\nintr 5"), [(20, 100), (2, 10)]);
+    }
+
+    #[test]
+    fn memory_counts_what_is_not_available() {
+        let text = "MemTotal: 100 kB\nMemFree: 1 kB\nMemAvailable: 60 kB\nSwapTotal: 10 kB\nSwapFree: 4 kB";
+
+        assert_eq!(parse_memory(text), ((40 * 1024, 100 * 1024), (6 * 1024, 10 * 1024)));
+    }
+
+    #[test]
+    fn traffic_skips_virtual_interfaces() {
+        let text = "a\nb\n lo: 5 0 0 0 0 0 0 0 5 0\n eth0: 7 0 0 0 0 0 0 0 9 0\n wg0: 7 0 0 0 0 0 0 0 9 0";
+
+        assert_eq!(parse_traffic(text), (7, 9));
+    }
+}

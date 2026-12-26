@@ -1,0 +1,366 @@
+//! Choosing a wallpaper, from the folder or from Wallhaven, and the palette made from it.
+
+use std::path::PathBuf;
+
+use amane::{
+    Center, Color, Column, Full, Image, Key, Parent, Rectangle, Row, ScrollArea, Service, Stack, Start,
+    TextInput, Widget, children,
+};
+
+use crate::config::{Mode, Settings, Variant};
+use crate::i18n::t;
+use crate::services::wallpapers::{Search, Wallpapers, choose, random, take};
+use crate::theme::{Scheme, Theme, alpha};
+use crate::ui::motion::{STEADY, glide};
+use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, lit, strong, tap, text};
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Source {
+    #[default]
+    Folder,
+    Favourites,
+    Online,
+}
+
+#[derive(Default)]
+pub struct Picker {
+    source: Source,
+}
+
+impl Service for Picker {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn listen() {}
+}
+
+pub fn reset() {}
+
+pub fn key(key: Key) {
+    if key == Key::Tab {
+        let next = match Picker::read().source {
+            Source::Folder => Source::Favourites,
+            Source::Favourites => Source::Online,
+            Source::Online => Source::Folder,
+        };
+
+        show(next);
+    }
+}
+
+fn show(source: Source) {
+    Picker::write().source = source;
+
+    let search = Search::read();
+
+    let fresh = search.results.is_empty() && !search.busy;
+
+    drop(search);
+
+    if source == Source::Online && fresh {
+        Search::start("");
+    }
+}
+
+pub fn variant_name(variant: Variant) -> &'static str {
+    match variant {
+        Variant::Neutral => t("Neutral", "Нейтральная"),
+        Variant::TonalSpot => t("Tonal", "Тональная"),
+        Variant::Content => t("Content", "По содержимому"),
+        Variant::Fidelity => t("Faithful", "Точная"),
+        Variant::Vibrant => t("Vibrant", "Сочная"),
+        Variant::Expressive => t("Expressive", "Выразительная"),
+        Variant::FruitSalad => t("Fruit salad", "Фруктовая"),
+        Variant::Rainbow => t("Rainbow", "Радуга"),
+        Variant::Monochrome => t("Monochrome", "Монохром"),
+    }
+}
+
+/// The palettes as circles of their three main colours.
+/// The palettes a wallpaper can give, no wider than `most` together.
+pub fn swatches(c: &Scheme, place: &str, most: f32) -> Row {
+    const SIZE: f32 = 40.0;
+
+    let chosen = Settings::read().config.theme.clone();
+    let theme = Theme::read();
+
+    let count = theme.previews.len().max(2) as f32;
+    let gap = ((most - count * SIZE) / (count - 1.0)).clamp(0.0, 8.0);
+
+    let mut row: Items = Vec::new();
+
+    for (variant, [primary, secondary, tertiary]) in theme.previews.iter().copied() {
+        let id = format!("{place} variant {variant:?}");
+
+        let selected = chosen.scheme.is_empty() && chosen.variant == variant;
+
+        let ring = glide(format!("ring {id}"), if selected { 1.0 } else { 0.0 }, STEADY);
+
+        let size = SIZE - 10.0 * ring;
+        let half = size / 2.0;
+
+        let colors = Rectangle::new().width(size).height(size).radius(Full).clip().fill(primary).child(Stack::new(children![
+            Rectangle::new().width(half).height(half).fill(secondary).translate(0.0, half),
+            Rectangle::new().width(half).height(half).fill(tertiary).translate(half, half),
+        ]));
+
+        let button = Rectangle::new()
+            .width(SIZE)
+            .height(SIZE)
+            .radius(Full)
+            .fill(lit(&id, Color::TRANSPARENT, c.on_surface))
+            .border(2.0, alpha(c.primary, ring))
+            .align_child(Center, Center)
+            .child(colors);
+
+        row.push(Box::new(tap(button, &id, move || {
+            Settings::change(|config| {
+                config.theme.variant = variant;
+                config.theme.scheme.clear();
+            });
+        })));
+    }
+
+    Row::new(row).gap(gap)
+}
+
+const PALETTE: f32 = 64.0;
+
+pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
+    let settings = Settings::read();
+    let source = Picker::read().source;
+
+    let width = (screen - 80.0).min(1160.0);
+    let inside = width - 40.0;
+
+    let columns = ((inside + 12.0) / 270.0).floor().max(2.0);
+    let tile_width = ((inside - 12.0 * (columns - 1.0)) / columns).floor();
+    let tile_height = (tile_width * 0.5625).floor();
+
+    let tabs = ui::segmented(
+        c,
+        "wallpaper source",
+        &[
+            (Source::Folder, String::from(t("Folder", "Папка"))),
+            (Source::Favourites, String::from(t("Favorites", "Избранное"))),
+            (Source::Online, String::from("Wallhaven")),
+        ],
+        source,
+        show,
+    );
+
+    let right: Rectangle = if source == Source::Online {
+        ui::field(
+            c,
+            Some(icons::SEARCH),
+            300.0,
+            40.0,
+            TextInput::new("wallhaven")
+                .placeholder(t("Search Wallhaven", "Поиск на Wallhaven"))
+                .on_submit(|query| Search::start(&query)),
+        )
+    } else {
+        ui::button(c, "wallpaper random", Some(icons::SHUFFLE), t("Random", "Случайные"), Look::Tonal, random)
+    };
+
+    let mode = settings.config.theme.mode;
+
+    let palette = ui::group(c, Parent, PALETTE, amane::Padding { top: 0.0, right: 12.0, bottom: 0.0, left: 16.0 })
+        .align_child(Start, Center)
+        .child(ui::spread(
+            Row::new(children![
+                swatches(c, "wallpapers", inside * 0.6),
+                text(variant_name(settings.config.theme.variant), BODY, c.on_surface_variant),
+            ])
+            .gap(14.0)
+            .align(Center),
+            ui::segmented(
+                c,
+                "wallpaper mode",
+                &[(Mode::Dark, String::from(t("Dark", "Тёмная"))), (Mode::Light, String::from(t("Light", "Светлая")))],
+                mode,
+                |mode| Settings::change(|config| config.theme.mode = mode),
+            ),
+        ));
+
+    let current = settings.config.wallpaper.path.clone();
+    let favourites = settings.config.wallpaper.favourites.clone();
+
+    let size = (tile_width, tile_height);
+
+    // what stands around the pictures
+    let around = 40.0 + 40.0 + PALETTE + 32.0;
+
+    let shown = match source {
+        Source::Folder => Wallpapers::read().list.len(),
+        Source::Favourites => favourites.len(),
+        Source::Online => Search::read().results.len(),
+    };
+
+    let lines = (shown as f32 / columns).ceil();
+    let tall = if shown == 0 { 176.0 } else { lines * (tile_height + 12.0) - 12.0 };
+
+    let height = ui::motion::glide("wallpapers height", (around + tall).min(room.min(700.0)), ui::motion::STEADY);
+
+    let body: Box<dyn Widget> = match source {
+        Source::Folder | Source::Favourites => {
+            let list: Vec<PathBuf> = if source == Source::Folder {
+                Wallpapers::read().list.clone()
+            } else {
+                favourites.iter().map(PathBuf::from).collect()
+            };
+
+            if list.is_empty() {
+                let (title, detail) = if source == Source::Folder {
+                    (t("No pictures", "Нет картинок"), settings.config.wallpaper.folder.clone())
+                } else {
+                    (t("No favorites", "Избранного нет"), String::new())
+                };
+
+                Box::new(ui::empty(c, icons::IMAGE, title, &detail))
+            } else {
+                let tiles = list.iter().map(|path| local(c, path, &current, &favourites, size)).collect();
+
+                Box::new(ScrollArea::new("wallpapers", grid(tiles, columns as usize)))
+            }
+        }
+        Source::Online => online(c, size, columns as usize),
+    };
+
+    ui::sheet(c, width, height, 20.0).clip().child(
+        Column::new(vec![
+            Box::new(ui::spread(tabs, right)),
+            Box::new(Rectangle::new().width(Parent).height((height - around).max(1.0)).child(Column::new(vec![body]).width(Parent).height(Parent))),
+            Box::new(palette),
+        ])
+        .gap(16.0)
+        .width(Parent),
+    )
+}
+
+fn grid(tiles: Vec<Rectangle>, columns: usize) -> Column {
+    let mut rows: Items = Vec::new();
+    let mut tiles = tiles.into_iter().peekable();
+
+    while tiles.peek().is_some() {
+        let row: Items = tiles.by_ref().take(columns).map(|tile| Box::new(tile) as Box<dyn Widget>).collect();
+
+        rows.push(Box::new(Row::new(row).gap(12.0)));
+    }
+
+    Column::new(rows).gap(12.0).width(Parent)
+}
+
+fn picture(path: &PathBuf, id: &str, (width, height): (f32, f32), selected: bool, c: &Scheme) -> Rectangle {
+    let amount = ui::motion::hover(id);
+
+    Rectangle::new()
+        .width(width)
+        .height(height)
+        .radius(20.0)
+        .fill(Image::cover(path).thumbnail(540, 304))
+        .border(if selected { 3.0 } else { 2.0 * amount }, if selected { c.primary } else { alpha(c.primary, amount) })
+}
+
+fn local(c: &Scheme, path: &PathBuf, current: &str, favourites: &[String], size: (f32, f32)) -> Rectangle {
+    let name = path.to_string_lossy().into_owned();
+    let id = format!("wallpaper {name}");
+
+    let selected = name == current;
+    let favourite = favourites.contains(&name);
+
+    let mut tile = picture(path, &id, size, selected, c).padding(10.0).align_child(amane::End, Start);
+
+    let heart = format!("heart {name}");
+
+    if favourite || ui::motion::is_hovered(&id) || ui::motion::is_hovered(&heart) {
+        let (symbol, ink) = (ui::icon(icons::FAVORITE, 20.0, c.primary), ui::line_icon(icons::FAVORITE, 20.0, c.on_surface));
+
+        let button = Rectangle::new()
+            .width(36.0)
+            .height(36.0)
+            .radius(Full)
+            .fill(ui::lit(&heart, alpha(c.surface, 0.88), c.on_surface))
+            .align_child(Center, Center)
+            .child(if favourite { symbol } else { ink });
+
+        tile = tile.child(tap(button, &heart, move || {
+            Settings::change(|config| {
+                let list = &mut config.wallpaper.favourites;
+
+                match list.iter().position(|kept| *kept == name) {
+                    Some(at) => {
+                        list.remove(at);
+                    }
+                    None => list.push(name.clone()),
+                }
+            });
+        }));
+    }
+
+    let path = path.clone();
+
+    tap(tile, &id, move || choose(&path))
+}
+
+fn online(c: &Scheme, size: (f32, f32), columns: usize) -> Box<dyn Widget> {
+    let search = Search::read();
+
+    if search.results.is_empty() {
+        return Box::new(if search.busy {
+            ui::waiting(c, t("Searching", "Ищу"))
+        } else {
+            ui::empty(c, icons::IMAGE, &search.message, "")
+        });
+    }
+
+    let tiles = search
+        .results
+        .iter()
+        .map(|found| {
+            let id = format!("online {}", found.id);
+
+            let busy = search.fetching == found.id;
+
+            let label = if busy { t("Downloading", "Скачиваю") } else { found.resolution.as_str() };
+
+            let caption = strong(label, SMALL, c.on_surface);
+
+            let mut tile = picture(&found.preview, &id, size, false, c).padding(10.0).align_child(Start, amane::End);
+
+            // the size matters when choosing, but only for the one being looked at
+            if busy || ui::motion::is_hovered(&id) {
+                let caption = Rectangle::new()
+                    .width(ui::width_of(&caption) + 20.0)
+                    .height(26.0)
+                    .radius(Full)
+                    .fill(alpha(c.surface, 0.88))
+                    .align_child(Center, Center)
+                    .child(caption);
+
+                tile = tile.child(caption);
+            }
+
+            let found = found.clone();
+
+            tap(tile, &id, move || take(&found))
+        })
+        .collect();
+
+    if search.message.is_empty() {
+        return Box::new(ScrollArea::new("online wallpapers", grid(tiles, columns)));
+    }
+
+    Box::new(
+        Column::new(vec![
+            Box::new(
+                Row::new(children![icon(icons::ERROR, 20.0, c.error), text(search.message.as_str(), BODY, c.on_surface)])
+                    .gap(8.0)
+                    .align(Center),
+            ),
+            Box::new(ScrollArea::new("online wallpapers", grid(tiles, columns))),
+        ])
+        .gap(10.0),
+    )
+}

@@ -1,0 +1,1042 @@
+//! The widgets on the desktop, and the mode for moving them around.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::Duration;
+
+use amane::{
+    Animation, Battery, Button, Center, Column, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin, Media,
+    Monitor, Padding, Parent, Rectangle, Row, Service, Stack, Start, TextInput, Vertical, Weight, Widget, Workspaces,
+    Zone, children, window_size,
+};
+
+use crate::config::{Anchor, Edge, LoadStyle, Placement, Settings, WidgetKind, default_widgets};
+use crate::i18n::t;
+use crate::panels::{calendar, media, resources, weather as weather_panel};
+use crate::services::clock::Clock;
+use crate::services::stats::Stats;
+use crate::services::todo::Todo;
+use crate::services::track::Track;
+use crate::services::weather::{self, Weather};
+use crate::state::{Panel, Panels};
+use crate::theme::{Scheme, Theme, alpha, luminance, mix};
+use crate::ui::motion::STEADY;
+use crate::ui::sky::sky;
+use crate::ui::surface::{self, Spot, mounted};
+use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icon, icons, line_icon, load_ring, strong, tap, text};
+use crate::windows;
+
+/// The space between widgets, and between them and the edges.
+const GAP: f32 = 20.0;
+
+/// Between the cards of one widget.
+const TIGHT: f32 = 12.0;
+
+/// How close an edge has to come before it snaps.
+const REACH: f32 = 10.0;
+
+const COLUMN: f32 = 364.0;
+
+/// The space inside a card, around the groups in it.
+const CARD: f32 = 12.0;
+
+const WEATHER: f32 = CARD * 2.0 + weather_panel::NOW + 8.0 + HOURS;
+const HOURS: f32 = 92.0;
+
+/// The least height the four rings need.
+const TILES: f32 = 340.0;
+
+pub struct Editing {
+    pub active: bool,
+    shown: Animation,
+}
+
+impl Service for Editing {
+    fn new() -> Self {
+        Self { active: false, shown: ui::motion::animation(STEADY) }
+    }
+
+    fn listen() {}
+}
+
+pub fn set_editing(active: bool) {
+    let mut editing = Editing::write();
+
+    editing.active = active;
+    editing.shown.to(if active { 1.0 } else { 0.0 });
+}
+
+struct Drag {
+    kind: WidgetKind,
+    grab: (f32, f32),
+    at: (f32, f32),
+}
+
+thread_local! {
+    static DRAG: RefCell<Option<Drag>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Area {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl Area {
+    fn touches(self, other: Area) -> bool {
+        self.x < other.x + other.width
+            && other.x < self.x + self.width
+            && self.y < other.y + other.height
+            && other.y < self.y + self.height
+    }
+}
+
+pub fn view(monitor: &Monitor) -> LayerWindow {
+    let c = Theme::colors();
+    let editing = Editing::read();
+    let settings = Settings::read();
+
+    let (mut width, mut height) = window_size();
+
+    // the very first frame comes before the compositor has said how much room there is
+    if width < 1.0 {
+        (width, height) = (monitor.width as f32, monitor.height as f32);
+    }
+
+    remember_room(&monitor.name, (width, height));
+
+    let mut layers: Items = Vec::new();
+
+    layers.push(Box::new(ground(&monitor.name, width, height)));
+
+    let areas = areas(&settings.config.widgets, (width, height), editing.active);
+
+    for (kind, area) in &areas {
+        let (kind, mut area) = (*kind, *area);
+
+        // while they are not being moved, these have windows of their own
+        if moves(kind) && !editing.active {
+            continue;
+        }
+
+        let dragged = DRAG.with_borrow(|drag| drag.as_ref().filter(|drag| drag.kind == kind).map(|drag| drag.at));
+
+        if let Some((x, y)) = dragged {
+            (area.x, area.y) = (x, y);
+        }
+
+        let placement = settings.config.widgets.iter().find(|placement| placement.kind == kind).copied();
+
+        let scale = placement.map_or(1.0, |placement| placement.scale);
+
+        let body = build(&c, kind, scale, area, monitor, (width, height), false);
+
+        let mut layered: Items = vec![Box::new(body)];
+
+        if editing.active {
+            let others: Vec<Area> = areas.iter().filter(|(other, _)| *other != kind).map(|(_, area)| *area).collect();
+
+            layered.push(Box::new(handle(&c, kind, area, others, (width, height))));
+            layered.push(Box::new(controls(&c, kind, (area.width, area.height), placement.map_or(Anchor::TopLeft, |placement| placement.anchor), settings.config.load_style)));
+        }
+
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(area.width)
+                .height(area.height)
+                .translate(area.x, area.y)
+                .child(Stack::new(layered)),
+        ));
+    }
+
+    let amount = editing.shown.value();
+
+    if amount > 0.0 {
+        layers.push(Box::new(toolbar(&c, &settings.config.widgets, width, amount)));
+    }
+
+    let typing = areas.iter().any(|(kind, _)| *kind == WidgetKind::Todo);
+
+    LayerWindow::new()
+        .width(Full)
+        .height(Full)
+        .layer(Layer::Bottom)
+        .space(Zone::Respect)
+        .keyboard(if typing { Keyboard::OnDemand } else { Keyboard::None })
+        .namespace("amend4-desktop")
+        .child(Stack::new(layers))
+}
+
+/// Widgets with something in them that keeps moving. The desktop is one window as large as the
+/// screen, and all of it is drawn again for every step, so these get small windows instead.
+fn moves(kind: WidgetKind) -> bool {
+    matches!(kind, WidgetKind::Resources | WidgetKind::Media | WidgetKind::Weather)
+}
+
+/// How much room the desktop has on each monitor, for the windows that lie on top of it.
+#[derive(Default)]
+pub struct Room(HashMap<String, (f32, f32)>);
+
+impl Service for Room {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn listen() {}
+}
+
+/// What the player card has to show. The player itself changes many times a minute, and the whole
+/// desktop would be drawn again each time if it asked that directly how large the card is.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Song {
+    #[default]
+    None,
+    Plain,
+    Lyrics,
+}
+
+impl Service for Song {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn interval() -> Duration {
+        Duration::from_millis(300)
+    }
+
+    fn update(&mut self) -> bool {
+        let now = match () {
+            () if Media::read().title().is_empty() => Song::None,
+            () if Track::read().lyrics.is_empty() => Song::Plain,
+            () => Song::Lyrics,
+        };
+
+        std::mem::replace(self, now) != now
+    }
+}
+
+fn remember_room(output: &str, size: (f32, f32)) {
+    if Room::read().0.get(output) == Some(&size) {
+        return;
+    }
+
+    let output = String::from(output);
+
+    // a view may not write to a service while it is being drawn
+    std::thread::spawn(move || Room::write().0.insert(output, size));
+}
+
+fn areas(widgets: &[Placement], screen: (f32, f32), editing: bool) -> Vec<(WidgetKind, Area)> {
+    let mut areas: Vec<(WidgetKind, Area)> = Vec::new();
+
+    for placement in widgets.iter().filter(|placement| placement.shown) {
+        if let Some((width, height)) = size_of(placement.kind, editing) {
+            let size = (width * placement.scale, height * placement.scale);
+
+            areas.push((placement.kind, arrange(placement, size, screen, &areas)));
+        }
+    }
+
+    areas
+}
+
+pub fn load(monitor: &Monitor) -> LayerWindow {
+    alone(monitor, WidgetKind::Resources, "amend4-system")
+}
+
+pub fn player(monitor: &Monitor) -> LayerWindow {
+    alone(monitor, WidgetKind::Media, "amend4-player")
+}
+
+pub fn forecast(monitor: &Monitor) -> LayerWindow {
+    alone(monitor, WidgetKind::Weather, "amend4-weather")
+}
+
+/// A widget in a window of its own, in the place the desktop has for it.
+fn alone(monitor: &Monitor, kind: WidgetKind, namespace: &'static str) -> LayerWindow {
+    let settings = Settings::read();
+
+    let screen = Room::read().0.get(&monitor.name).copied();
+
+    let area = screen.filter(|_| !Editing::read().active).and_then(|screen| {
+        let areas = areas(&settings.config.widgets, screen, false);
+
+        areas.into_iter().find(|(known, _)| *known == kind).map(|(_, area)| (area, screen))
+    });
+
+    let Some((area, screen)) = area else {
+        return super::away(namespace, Layer::Bottom);
+    };
+
+    let c = Theme::colors();
+
+    let config = &settings.config;
+
+    let scale = config.widgets.iter().find(|placement| placement.kind == kind).map_or(1.0, |placement| placement.scale);
+
+    let moving = config.waves && (config.waves_covered || in_sight(&monitor.name));
+
+    LayerWindow::new()
+        .width(area.width)
+        .height(area.height)
+        .anchor_vertical(Vertical::Top)
+        .anchor_horizontal(Horizontal::Left)
+        .margin(Margin { top: area.y as i32, right: 0, bottom: 0, left: area.x as i32 })
+        .layer(Layer::Bottom)
+        .space(Zone::Respect)
+        .namespace(namespace)
+        .child(build(&c, kind, scale, area, monitor, screen, moving))
+}
+
+/// Whether the desktop can be seen, or windows lie on it. Nothing on it moves behind their backs.
+fn in_sight(output: &str) -> bool {
+    let workspaces = Workspaces::read();
+
+    let mut here = workspaces
+        .list()
+        .iter()
+        .filter(|workspace| workspace.active() && workspace.output().is_none_or(|name| name == output))
+        .peekable();
+
+    here.peek().is_none() || here.any(|workspace| workspace.windows() == 0)
+}
+
+/// The empty desktop. A click does not say where it happened, and following the pointer would redraw
+/// the whole screen on every move, so the desktop is a grid of cells that each know their place.
+fn ground(output: &str, width: f32, height: f32) -> Column {
+    const CELL: f32 = 40.0;
+
+    let mut rows: Items = Vec::new();
+
+    for row in 0..(height / CELL).ceil() as u32 {
+        let mut cells: Items = Vec::new();
+
+        for column in 0..(width / CELL).ceil() as u32 {
+            let point = ((column as f32 + 0.5) * CELL, (row as f32 + 0.5) * CELL);
+
+            let output = String::from(output);
+
+            cells.push(Box::new(Rectangle::new().width(CELL).height(CELL).on_click(move |button| {
+                if button == Button::Right {
+                    Panels::show_at(Panel::DesktopMenu, &output, point);
+                }
+            })));
+        }
+
+        rows.push(Box::new(Row::new(cells)));
+    }
+
+    Column::new(rows)
+}
+
+/// Finds a widget's place. When it would cover one before it, it moves below that one, or inwards
+/// if there is no room: a layout made for a tall screen may meet a short one.
+fn arrange(placement: &Placement, size: (f32, f32), screen: (f32, f32), before: &[(WidgetKind, Area)]) -> Area {
+    let left = matches!(placement.anchor, Anchor::TopLeft | Anchor::BottomLeft);
+    let top = matches!(placement.anchor, Anchor::TopLeft | Anchor::TopRight);
+
+    let mut area = Area {
+        x: if left { placement.x } else { screen.0 - placement.x - size.0 },
+        y: if top { placement.y } else { screen.1 - placement.y - size.1 },
+        width: size.0,
+        height: size.1,
+    };
+
+    area.y = area.y.clamp(0.0, (screen.1 - size.1 - GAP).max(0.0));
+    area.x = area.x.clamp(0.0, (screen.0 - size.0).max(0.0));
+
+    for _ in 0..before.len() {
+        let Some((_, other)) = before.iter().find(|(_, other)| area.touches(*other)) else {
+            break;
+        };
+
+        let below = other.y + other.height + GAP;
+
+        if top && below > area.y && below + size.1 + GAP <= screen.1 {
+            area.y = below;
+
+            continue;
+        }
+
+        let moved = if left { other.x + other.width + GAP } else { other.x - size.0 - GAP };
+
+        if moved < 0.0 || moved + size.0 > screen.0 {
+            break;
+        }
+
+        area.x = moved;
+    }
+
+    area
+}
+
+fn handle(c: &Scheme, kind: WidgetKind, area: Area, others: Vec<Area>, screen: (f32, f32)) -> Rectangle {
+    Rectangle::new()
+        .width(area.width)
+        .height(area.height)
+        .radius(28.0)
+        .border(2.0, c.primary)
+        .cursor(Grab)
+        .on_drag(move |point| {
+            DRAG.with_borrow_mut(|drag| {
+                let grab = match drag {
+                    Some(drag) if drag.kind == kind => drag.grab,
+                    _ => (point.x, point.y),
+                };
+
+                let free = (area.x + point.x - grab.0, area.y + point.y - grab.1);
+
+                let moved = Area { x: free.0, y: free.1, ..area };
+
+                *drag = Some(Drag { kind, grab, at: snap(moved, &others, screen) });
+            });
+        })
+        .on_click(move |_| {
+            let Some(drag) = DRAG.take() else {
+                return;
+            };
+
+            let area = Area { x: drag.at.0, y: drag.at.1, ..area };
+
+            Settings::change(|config| {
+                for placement in config.widgets.iter_mut().filter(|placement| placement.kind == kind) {
+                    *placement = anchored(*placement, area, screen);
+                }
+            });
+        })
+}
+
+/// Lines a dragged widget up with the edges of the screen and of the other widgets.
+fn snap(area: Area, others: &[Area], screen: (f32, f32)) -> (f32, f32) {
+    let mut columns = vec![GAP, screen.0 - area.width - GAP, (screen.0 - area.width) / 2.0];
+    let mut rows = vec![GAP, screen.1 - area.height - GAP, (screen.1 - area.height) / 2.0];
+
+    for other in others {
+        columns.extend([
+            other.x,
+            other.x + other.width - area.width,
+            other.x + other.width + GAP,
+            other.x - area.width - GAP,
+        ]);
+
+        rows.extend([
+            other.y,
+            other.y + other.height - area.height,
+            other.y + other.height + GAP,
+            other.y - area.height - GAP,
+        ]);
+    }
+
+    let nearest = |value: f32, lines: &[f32]| {
+        lines
+            .iter()
+            .copied()
+            .filter(|line| (line - value).abs() < REACH)
+            .min_by(|first, second| (first - value).abs().total_cmp(&(second - value).abs()))
+            .unwrap_or(value)
+    };
+
+    (
+        nearest(area.x, &columns).clamp(0.0, (screen.0 - area.width).max(0.0)),
+        nearest(area.y, &rows).clamp(0.0, (screen.1 - area.height).max(0.0)),
+    )
+}
+
+/// Remembers a place as a distance from the corner it is closest to.
+fn anchored(placement: Placement, area: Area, screen: (f32, f32)) -> Placement {
+    let left = area.x + area.width / 2.0 < screen.0 / 2.0;
+    let top = area.y + area.height / 2.0 < screen.1 / 2.0;
+
+    Placement {
+        anchor: match (top, left) {
+            (true, true) => Anchor::TopLeft,
+            (true, false) => Anchor::TopRight,
+            (false, true) => Anchor::BottomLeft,
+            (false, false) => Anchor::BottomRight,
+        },
+        x: (if left { area.x } else { screen.0 - area.x - area.width }).round(),
+        y: (if top { area.y } else { screen.1 - area.y - area.height }).round(),
+        ..placement
+    }
+}
+
+pub fn name_of(kind: WidgetKind) -> &'static str {
+    match kind {
+        WidgetKind::Clock => t("Clock", "Часы"),
+        WidgetKind::Media => t("Player", "Плеер"),
+        WidgetKind::Weather => t("Weather", "Погода"),
+        WidgetKind::Calendar => t("Calendar", "Календарь"),
+        WidgetKind::Resources => t("System", "Система"),
+        WidgetKind::Todo => t("To-do", "Дела"),
+    }
+}
+
+pub fn toggle_widget(kind: WidgetKind) {
+    Settings::change(|config| {
+        for placement in config.widgets.iter_mut().filter(|placement| placement.kind == kind) {
+            placement.shown = !placement.shown;
+        }
+    });
+}
+
+fn toolbar(c: &Scheme, widgets: &[Placement], width: f32, amount: f32) -> Rectangle {
+    let mut row: Items = Vec::new();
+
+    for placement in widgets {
+        let kind = placement.kind;
+
+        let look = if placement.shown { Look::Tonal } else { Look::Plain };
+        let symbol = if placement.shown { icons::CHECK } else { icons::ADD };
+
+        row.push(Box::new(ui::button(
+            c,
+            &format!("widget {}", name_of(kind)),
+            Some(symbol),
+            name_of(kind),
+            look,
+            move || toggle_widget(kind),
+        )));
+    }
+
+    row.push(Box::new(ui::space(10.0, 1.0)));
+
+    row.push(Box::new(ui::button(c, "widgets reset", None, t("Reset", "Сбросить"), Look::Plain, || {
+        Settings::change(|config| config.widgets = default_widgets());
+    })));
+
+    row.push(Box::new(ui::button(c, "widgets done", None, t("Done", "Готово"), Look::Filled, || set_editing(false))));
+
+    let row = Row::new(row).gap(4.0).align(Center);
+
+    let size = ui::width_of(&row) + 20.0;
+
+    Rectangle::new()
+        .width(size)
+        .height(58.0)
+        .radius(Full)
+        .fill(c.surface_container)
+        .opacity(amount)
+        .translate((width - size) / 2.0, 24.0 - 16.0 * (1.0 - amount))
+        .align_child(Center, Center)
+        .on_click(|_| {})
+        .child(row)
+}
+
+/// Makes a widget smaller or larger, hides it, or changes how it draws. Lies over the widget while
+/// the desktop is being arranged.
+fn controls(c: &Scheme, kind: WidgetKind, (width, height): (f32, f32), anchor: Anchor, style: LoadStyle) -> Rectangle {
+    const SIZE: f32 = 36.0;
+
+    let resize = move |step: f32| {
+        Settings::change(|config| {
+            for placement in config.widgets.iter_mut().filter(|placement| placement.kind == kind) {
+                placement.scale = ((placement.scale + step) * 10.0).round().clamp(6.0, 16.0) / 10.0;
+            }
+        });
+    };
+
+    let id = |name: &str| format!("arrange {kind:?} {name}");
+
+    let button = |name: &str, symbol: &str| (id(name), String::from(symbol));
+
+    let mut row: Items = Vec::new();
+
+    let mut add = |(id, symbol): (String, String), action: Box<dyn Fn()>| {
+        row.push(Box::new(ui::icon_button(c, &id, &symbol, SIZE, Look::Plain, action)));
+    };
+
+    add(button("smaller", icons::REMOVE), Box::new(move || resize(-0.1)));
+    add(button("larger", icons::ADD), Box::new(move || resize(0.1)));
+
+    if kind == WidgetKind::Resources {
+        let (symbol, next) = match style {
+            LoadStyle::Rings => (icons::WATER_DROP, LoadStyle::Liquid),
+            LoadStyle::Liquid => (icons::DATA_USAGE, LoadStyle::Rings),
+        };
+
+        add(button("style", symbol), Box::new(move || Settings::change(|config| config.load_style = next)));
+    }
+
+    add(button("hide", icons::CLOSE), Box::new(move || toggle_widget(kind)));
+
+    let whole = row.len() as f32 * SIZE + 8.0;
+
+    // in the corner the widget is held by, which stays put when the size changes, so a second
+    // click lands on the same button
+    let left = matches!(anchor, Anchor::TopLeft | Anchor::BottomLeft);
+    let top = matches!(anchor, Anchor::TopLeft | Anchor::TopRight);
+
+    let x = if left { 10.0 } else { width - whole - 10.0 };
+    let y = if top { 10.0 } else { height - SIZE - 8.0 - 10.0 };
+
+    Rectangle::new()
+        .width(whole)
+        .height(SIZE + 8.0)
+        .radius(Full)
+        .fill(c.surface_container_highest)
+        .align_child(Center, Center)
+        .translate(x, y)
+        .on_click(|_| {})
+        .child(Row::new(row))
+}
+
+/// The size a widget has at its usual scale, or None when it has nothing to show.
+fn size_of(kind: WidgetKind, editing: bool) -> Option<(f32, f32)> {
+    match kind {
+        WidgetKind::Clock => Some((430.0, 152.0)),
+        WidgetKind::Weather => Some((COLUMN, WEATHER)),
+        WidgetKind::Calendar => Some((COLUMN, calendar::HEIGHT + CARD * 2.0)),
+        WidgetKind::Resources => Some((COLUMN, TILES)),
+        WidgetKind::Todo => Some((COLUMN, 300.0)),
+        WidgetKind::Media => match *Song::read() {
+            Song::None => editing.then_some((media::WIDTH, media::SHORT)),
+            Song::Plain => Some((media::WIDTH, media::SHORT)),
+            Song::Lyrics => Some((media::WIDTH, media::SHORT + media::SOME)),
+        },
+    }
+}
+
+/// Where the desktop begins on its monitor, after the bar and the frame.
+fn origin() -> (f32, f32) {
+    let config = &Settings::read().config;
+
+    let frame = config.frame.width;
+
+    (frame, if config.bar.edge == Edge::Top { super::bar::thickness() } else { frame })
+}
+
+fn build(
+    c: &Scheme,
+    kind: WidgetKind,
+    scale: f32,
+    area: Area,
+    monitor: &Monitor,
+    screen: (f32, f32),
+    moving: bool,
+) -> Rectangle {
+    if kind == WidgetKind::Clock {
+        return fitted(clock(c, area, scale, screen), scale);
+    }
+
+    let (left, top) = origin();
+
+    let size = (area.width / scale, area.height / scale);
+
+    // everything inside is laid out at the usual size and scaled as a whole, the wallpaper with it
+    let spot = Spot {
+        x: (left + area.x) / scale,
+        y: (top + area.y) / scale,
+        screen: (monitor.width as f32 / scale, monitor.height as f32 / scale),
+    };
+
+    let body = match kind {
+        WidgetKind::Resources => return fitted(system(c, size, spot, moving), scale),
+        WidgetKind::Weather => weather(c, size, moving),
+        WidgetKind::Calendar => card(c, size.0, size.1).padding(CARD).child(calendar::month(c, "desk", size.0 - CARD * 2.0, show_day)),
+        WidgetKind::Media => media::card(c, size, media::Lines::Some, moving),
+        WidgetKind::Todo | WidgetKind::Clock => todo(c, size.0, size.1),
+    };
+
+    fitted(mounted(c, body, spot, 28.0, false), scale)
+}
+
+/// Scaled around its top left corner, where amane does it around the middle.
+fn fitted(body: Rectangle, scale: f32) -> Rectangle {
+    if (scale - 1.0).abs() < 0.001 {
+        return body;
+    }
+
+    let (width, height) = (ui::width_of(&body), ui::height_of(&body));
+
+    let body = body.scale(scale).translate(width * (scale - 1.0) / 2.0, height * (scale - 1.0) / 2.0);
+
+    Rectangle::new().width(width * scale).height(height * scale).child(body)
+}
+
+fn card(c: &Scheme, width: f32, height: f32) -> Rectangle {
+    Rectangle::new().width(width).height(height).radius(28.0).fill(surface::paint(c, c.surface_container))
+}
+
+/// Opens the calendar at a day clicked on the desktop.
+fn show_day(day: chrono::NaiveDate) {
+    Panels::show(Panel::Calendar, &crate::state::focused_output());
+
+    calendar::pick(day);
+}
+
+fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
+    let clock = Clock::read();
+
+    let (width, height) = (area.width / scale, area.height / scale);
+
+    let under = Theme::read().brightness_in(
+        (area.x / screen.0, (area.x + area.width) / screen.0),
+        (area.y / screen.1, (area.y + area.height) / screen.1),
+    );
+
+    let light_theme = luminance(c.surface) > 0.5;
+
+    // the clock lies on the wallpaper itself, so that decides between light and dark digits
+    let ink = if under.is_none_or(|under| (under > 0.3) == light_theme) {
+        mix(c.on_surface, c.primary, 0.35)
+    } else {
+        mix(c.surface, c.primary, 0.12)
+    };
+
+    let digits = text(clock.time(), 134.0, alpha(ink, 0.9)).font("Amend4 Clock");
+
+    let date = text(clock.long_date(), 30.0, ink).weight(Weight::Bold);
+
+    let (time_width, date_width) = (ui::width_of(&digits), ui::width_of(&date));
+
+    Rectangle::new().width(width).height(height).child(Stack::new(children![
+        Rectangle::new().width(time_width).height(134.0).translate(5.0, -22.0).child(digits),
+        // the digits have a little air of their own on the left
+        Rectangle::new().width(date_width).height(38.0).translate(10.0, height - 40.0).child(date),
+    ]))
+}
+
+fn weather(c: &Scheme, (width, height): (f32, f32), moving: bool) -> Rectangle {
+    let weather = Weather::read();
+
+    let inside = width - CARD * 2.0;
+
+    let card = card(c, width, height).padding(CARD);
+
+    let Some(now) = &weather.forecast else {
+        let title = weather::state_text(weather.state);
+
+        return tap(card.child(ui::empty(c, weather::state_icon(weather.state), title, "")), "desk weather", || {
+            windows::settings::open_at(windows::settings::Page::Weather);
+        });
+    };
+
+    let mut hours: Items = Vec::new();
+
+    for hour in now.hours.iter().step_by(2).take(6) {
+        hours.push(Box::new(
+            Column::new(children![
+                strong(weather::degrees(hour.temperature), BODY, c.on_surface),
+                sky(c, hour.code, hour.day, 26.0),
+                text(crate::services::clock::time_text(hour.hour, 0), SMALL, c.on_surface_variant),
+            ])
+            .gap(4.0)
+            .align(Center),
+        ));
+    }
+
+    let hours = ui::group(c, inside, HOURS, Padding { top: 0.0, right: 14.0, bottom: 0.0, left: 14.0 })
+        .align_child(Start, Center)
+        .child(Row::new(hours).width(Parent).justify(amane::SpaceBetween));
+
+    let body = Column::new(children![weather_panel::current(c, now, inside, moving), hours]).gap(8.0);
+
+    tap(card.child(body), "desk weather", || Panels::toggle(Panel::Weather, &crate::state::focused_output()))
+}
+
+struct Tile {
+    symbol: &'static str,
+    title: String,
+    detail: String,
+    /// From 0 to 1.
+    level: f32,
+    color: amane::Color,
+    /// Running out is the problem, not filling up.
+    good: bool,
+}
+
+impl Tile {
+    /// Running out of space and running out of charge are both worth a warning.
+    fn alarming(&self) -> bool {
+        if self.good { self.level < 0.15 } else { self.level > 0.9 }
+    }
+}
+
+fn tiles(c: &Scheme) -> [Tile; 4] {
+    let stats = Stats::read();
+    let battery = Battery::read();
+
+    let charging = |charging: bool| String::from(if charging { t("Charging", "Заряжается") } else { "" });
+
+    let last = if let Some(device) = stats.peripherals.first() {
+        Tile {
+            symbol: icons::BATTERY_FULL,
+            title: device.name.clone(),
+            detail: charging(device.charging),
+            level: f32::from(device.percent) / 100.0,
+            color: c.primary,
+            good: true,
+        }
+    } else if battery.present() {
+        Tile {
+            symbol: ui::battery_icon(battery.percent(), battery.charging()),
+            title: String::from(t("Battery", "Батарея")),
+            detail: charging(battery.charging()),
+            level: f32::from(battery.percent()) / 100.0,
+            color: c.primary,
+            good: true,
+        }
+    } else {
+        Tile {
+            symbol: icons::SWAP_HORIZ,
+            title: String::from(t("Swap", "Подкачка")),
+            detail: resources::of(stats.swap_used, stats.swap_total),
+            level: if stats.swap_total == 0 { 0.0 } else { stats.swap_used as f32 / stats.swap_total as f32 },
+            color: c.primary,
+            good: false,
+        }
+    };
+
+    [
+        Tile {
+            symbol: icons::MEMORY,
+            title: String::from(t("CPU", "Процессор")),
+            detail: match (stats.temperature, stats.clock) {
+                (Some(degrees), _) => format!("{degrees:.0} °C"),
+                (None, Some(clock)) => format!("{clock:.1} GHz"),
+                _ => String::new(),
+            },
+            level: stats.cpu,
+            color: c.primary,
+            good: false,
+        },
+        Tile {
+            symbol: icons::MEMORY_ALT,
+            title: String::from(t("Memory", "Память")),
+            detail: resources::of(stats.memory_used, stats.memory_total),
+            level: stats.memory(),
+            color: c.tertiary,
+            good: false,
+        },
+        Tile {
+            symbol: icons::HARD_DRIVE,
+            title: String::from(t("Disk", "Диск")),
+            detail: resources::of(stats.disk_used, stats.disk_total),
+            level: stats.disk(),
+            color: c.secondary,
+            good: false,
+        },
+        last,
+    ]
+}
+
+/// Four shares, each on its own card.
+fn system(c: &Scheme, (width, height): (f32, f32), spot: Spot, moving: bool) -> Rectangle {
+    let size = ((width - TIGHT) / 2.0, (height - TIGHT) / 2.0);
+
+    let style = Settings::read().config.load_style;
+
+    let cards = tiles(c).into_iter().enumerate().map(|(index, tile)| {
+        let (x, y) = ((index % 2) as f32 * (size.0 + TIGHT), (index / 2) as f32 * (size.1 + TIGHT));
+
+        let card = match style {
+            LoadStyle::Rings => ring_card(c, &tile, size, moving),
+            LoadStyle::Liquid => liquid_card(c, &tile, size, moving, index),
+        };
+
+        Box::new(ui::at(x, y, mounted(c, card, spot.moved(x, y), 28.0, false))) as Box<dyn Widget>
+    });
+
+    let whole = Rectangle::new().width(width).height(height).child(Stack::new(cards.collect()));
+
+    whole.cursor(amane::Pointer).on_click(|_| Panels::toggle(Panel::Resources, &crate::state::focused_output()))
+}
+
+fn ring_card(c: &Scheme, tile: &Tile, (width, height): (f32, f32), moving: bool) -> Rectangle {
+    let front = if tile.alarming() { c.error } else { tile.color };
+
+    // text that may be cut takes all the width, so only what does not fit is allowed to
+    let line = |words: amane::Text| {
+        let fits = ui::width_of(&words) <= width - CARD * 2.0;
+
+        Box::new(ui::fill_width(19.0).align_child(Center, Center).child(if fits { words } else { words.elide() })) as Box<dyn Widget>
+    };
+
+    let mut lines: Items = vec![
+        Box::new(load_ring(c, &tile.title, tile.level, 96.0, (front, c.surface_container_highest), moving)),
+        Box::new(ui::space(1.0, 6.0)),
+        line(strong(tile.title.as_str(), BODY, c.on_surface)),
+    ];
+
+    if !tile.detail.is_empty() {
+        lines.push(line(text(tile.detail.as_str(), SMALL, c.on_surface_variant)));
+    }
+
+    card(c, width, height).padding(CARD).align_child(Center, Center).child(Column::new(lines).align(Center).width(Parent))
+}
+
+/// A card that fills up like a glass, with waves on the surface.
+fn liquid_card(c: &Scheme, tile: &Tile, (width, height): (f32, f32), moving: bool, index: usize) -> Rectangle {
+    let alarming = tile.alarming();
+
+    let (water, ink) = if alarming { (c.error_container, c.on_error_container) } else { (c.secondary_container, c.on_surface) };
+
+    let muted = if alarming { ink } else { c.on_surface_variant };
+
+    let level = ui::motion::glide(format!("liquid {}", tile.title), tile.level, if moving { 900 } else { 0 });
+
+    // each card is somewhere else in its wave
+    let phase = (ui::motion::seconds(moving) * 0.22 + index as f32 * 0.3).fract();
+
+    let number = Row::new(children![
+        text(format!("{:.0}", tile.level * 100.0), 40.0, ink).weight(Weight::SemiBold),
+        Rectangle::new().width(20.0).height(24.0).translate(0.0, 6.0).child(strong("%", TITLE, ink)),
+    ])
+    .gap(3.0)
+    .align(Center);
+
+    let mut lines: Items = vec![Box::new(
+        Row::new(children![icon(tile.symbol, 20.0, muted), strong(tile.title.as_str(), BODY, ink).elide()])
+            .gap(8.0)
+            .align(Center)
+            .width(Parent),
+    )];
+
+    if !tile.detail.is_empty() {
+        lines.push(Box::new(text(tile.detail.as_str(), SMALL, muted).elide()));
+    }
+
+    lines.push(Box::new(Rectangle::new().width(Parent).height(Parent)));
+    lines.push(Box::new(number));
+
+    let front = mix(water, tile.color, 0.12);
+
+    card(c, width, height).clip().child(Stack::new(children![
+        ui::shapes::liquid(width, height, level, phase, front, alpha(front, 0.45)),
+        Rectangle::new()
+            .width(width)
+            .height(height)
+            .padding(Padding { top: 16.0, right: 16.0, bottom: 10.0, left: 18.0 })
+            .child(Column::new(lines).gap(2.0).width(Parent).height(Parent)),
+    ]))
+}
+
+fn todo(c: &Scheme, width: f32, height: f32) -> Rectangle {
+    card(c, width, height).padding(18.0).child(todo_list(c, "desk", "desk todo", "desk todo input"))
+}
+
+/// The to-do list with its field, shared with the Tools window.
+pub fn todo_list(c: &Scheme, place: &str, scroll: &'static str, input: &'static str) -> Column {
+    let todo = Todo::read();
+
+    let mut rows: Items = Vec::new();
+
+    for (index, task) in todo.tasks.iter().enumerate() {
+        let id = format!("{place} task {index}");
+
+        let (symbol, ink) = if task.done {
+            (icons::CHECK_CIRCLE, c.on_surface_variant)
+        } else {
+            (icons::RADIO_BUTTON_UNCHECKED, c.on_surface)
+        };
+
+        rows.push(Box::new(ui::list_row(
+            c,
+            &id,
+            false,
+            38.0,
+            Row::new(children![
+                if task.done { icon(symbol, 22.0, c.primary) } else { line_icon(symbol, 22.0, c.outline) },
+                text(task.text.as_str(), BODY, ink).elide(),
+            ])
+            .gap(10.0)
+            .align(Center)
+            .width(Parent),
+            move |_| Todo::toggle(index),
+        )));
+    }
+
+    let list: Box<dyn Widget> = if rows.is_empty() {
+        Box::new(ui::empty(c, icons::CHECKLIST, t("Nothing to do", "Дел нет"), ""))
+    } else {
+        Box::new(amane::ScrollArea::new(scroll, Column::new(rows).width(Parent)))
+    };
+
+    let done = todo.tasks.iter().filter(|task| task.done).count();
+
+    let clear: Box<dyn Widget> = if done > 0 {
+        Box::new(ui::button(
+            c,
+            &format!("{place} clear done"),
+            None,
+            t("Clear done", "Убрать готовое"),
+            Look::Plain,
+            Todo::clear_done,
+        ))
+    } else {
+        Box::new(ui::space(1.0, 38.0))
+    };
+
+    let add = TextInput::new(input).placeholder(t("New task", "Новое дело")).on_submit(move |text| {
+        Todo::add(&text);
+
+        TextInput::set_text(input, "");
+    });
+
+    // the tab of the window has the name already, and its neighbours start with a field
+    let parts: Items = if place == "tools" {
+        let mut parts: Items = vec![Box::new(ui::field(c, Some(icons::ADD), Parent, 52.0, add))];
+
+        if done > 0 {
+            parts.push(Box::new(Row::new(vec![clear]).width(Parent).justify(amane::End)));
+        }
+
+        parts.push(list);
+
+        parts
+    } else {
+        let title = ui::fill_width(38.0).align_child(Start, Center).child(strong(t("To-do", "Дела"), TITLE, c.on_surface));
+
+        vec![
+            Box::new(ui::fill_width(38.0).child(Row::new(vec![Box::new(title), clear]).width(Parent))),
+            list,
+            Box::new(ui::field(c, None, Parent, 42.0, add)),
+        ]
+    };
+
+    Column::new(parts).gap(8.0).width(Parent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: (f32, f32) = (1920.0, 1032.0);
+
+    fn place(kind: WidgetKind, anchor: Anchor, x: f32, y: f32) -> Placement {
+        Placement { kind, shown: true, anchor, x, y, scale: 1.0 }
+    }
+
+    #[test]
+    fn moving_and_reloading_keeps_the_place() {
+        for (x, y) in [(40.0, 30.0), (1500.0, 30.0), (40.0, 700.0), (1500.0, 700.0)] {
+            let area = Area { x, y, width: 300.0, height: 200.0 };
+
+            let placement = anchored(place(WidgetKind::Clock, Anchor::TopLeft, 0.0, 0.0), area, SCREEN);
+
+            assert_eq!(arrange(&placement, (300.0, 200.0), SCREEN, &[]), area);
+        }
+    }
+
+    #[test]
+    fn a_short_screen_moves_widgets_aside_instead_of_stacking_them() {
+        let first = Area { x: 994.0, y: 12.0, width: 360.0, height: 500.0 };
+
+        let second = place(WidgetKind::Resources, Anchor::TopRight, 12.0, 548.0);
+
+        let area = arrange(&second, (360.0, 348.0), (1366.0, 720.0), &[(WidgetKind::Calendar, first)]);
+
+        assert!(!area.touches(first), "{area:?}");
+        assert!(area.x >= 0.0);
+    }
+
+    #[test]
+    fn dragging_snaps_with_a_gap() {
+        let other = Area { x: 100.0, y: 100.0, width: 200.0, height: 100.0 };
+        let moved = Area { x: 300.0 + GAP - 6.0, y: 95.0, width: 50.0, height: 50.0 };
+
+        assert_eq!(snap(moved, &[other], SCREEN), (300.0 + GAP, 100.0));
+    }
+}

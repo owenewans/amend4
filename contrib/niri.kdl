@@ -1,0 +1,41 @@
+// include "/path/to/amend4/contrib/niri.kdl"
+
+spawn-at-startup "amend4"
+
+binds {
+    Mod+Space { spawn "amend4" "toggle" "launcher"; }
+    Mod+V { spawn "amend4" "launcher" ";"; }
+    Mod+Period { spawn "amend4" "launcher" ":"; }
+    Mod+A { spawn "amend4" "toggle" "control"; }
+    Mod+N { spawn "amend4" "toggle" "notifications"; }
+    Mod+M { spawn "amend4" "toggle" "media"; }
+    Mod+Ctrl+W { spawn "amend4" "toggle" "wallpapers"; }
+    Mod+I { spawn "amend4" "settings"; }
+    Mod+Tab { spawn "amend4" "windows" "next"; }
+    Ctrl+Shift+Escape { spawn "amend4" "tasks"; }
+    Ctrl+Alt+Delete { spawn "amend4" "toggle" "power"; }
+    Mod+Alt+L { spawn "amend4" "lock"; }
+
+    Print { spawn "amend4" "screenshot" "region"; }
+    Shift+Print { spawn "amend4" "screenshot" "screen"; }
+    Mod+Shift+T { spawn "amend4" "screenshot" "text"; }
+
+    XF86AudioRaiseVolume allow-when-locked=true { spawn "amend4" "volume" "+5"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn "amend4" "volume" "-5"; }
+    XF86AudioMute allow-when-locked=true { spawn "amend4" "volume" "mute"; }
+    XF86AudioPlay allow-when-locked=true { spawn "amend4" "media" "play"; }
+    XF86AudioNext allow-when-locked=true { spawn "amend4" "media" "next"; }
+    XF86AudioPrev allow-when-locked=true { spawn "amend4" "media" "previous"; }
+    XF86MonBrightnessUp allow-when-locked=true { spawn "amend4" "brightness" "+5"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "amend4" "brightness" "-5"; }
+}
+
+// the wallpaper stays in place while workspaces move in the overview
+layer-rule {
+    match namespace="^amend4-wallpaper$"
+    place-within-backdrop true
+}
+
+layout {
+    background-color "transparent"
+}

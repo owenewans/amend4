@@ -1,0 +1,323 @@
+//! Values that move to where the view wants them.
+//!
+//! A view says what a value should be now; this remembers what it was and moves between the
+//! two. It only ever runs on the thread that draws, so it lives in thread-local storage.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use amane::{Animation, Easing, Service};
+
+use crate::config::Pace;
+
+pub const QUICK: u64 = 200;
+pub const STEADY: u64 = 350;
+
+/// How long the pointer rests on something before its label shows.
+const PATIENCE: Duration = Duration::from_millis(450);
+
+/// Cubic curves from the Material 3 Expressive motion scheme, as their two handles.
+type Curve = [f32; 4];
+
+/// Arrives softly, for colour, opacity and anything that must not overshoot.
+const EFFECTS: Curve = [0.34, 0.8, 0.34, 1.0];
+
+/// Runs a little past its end and comes back, for size, shape and place.
+const SPATIAL: Curve = [0.42, 1.67, 0.21, 0.9];
+
+struct Move {
+    from: f32,
+    to: f32,
+    since: Instant,
+    length: Duration,
+    curve: Curve,
+}
+
+impl Move {
+    fn part(&self) -> f32 {
+        if self.length.is_zero() { 1.0 } else { (self.since.elapsed().as_secs_f32() / self.length.as_secs_f32()).min(1.0) }
+    }
+
+    fn value(&self) -> f32 {
+        let part = self.part();
+
+        if part >= 1.0 { self.to } else { self.from + (self.to - self.from) * along(self.curve, part) }
+    }
+}
+
+/// How far a curve has come after this part of its time.
+fn along([x1, y1, x2, y2]: Curve, part: f32) -> f32 {
+    let at = |first: f32, second: f32, t: f32| {
+        let rest = 1.0 - t;
+
+        3.0 * rest * rest * t * first + 3.0 * rest * t * t * second + t * t * t
+    };
+
+    let (mut low, mut high) = (0.0, 1.0);
+
+    for _ in 0..16 {
+        let middle = (low + high) / 2.0;
+
+        if at(x1, x2, middle) < part { low = middle } else { high = middle }
+    }
+
+    at(y1, y2, (low + high) / 2.0)
+}
+
+thread_local! {
+    static VALUES: RefCell<HashMap<String, Move>> = RefCell::new(HashMap::new());
+    static HOVERED: RefCell<(String, Option<Instant>)> = const { RefCell::new((String::new(), None)) };
+    static PRESSED: RefCell<String> = const { RefCell::new(String::new()) };
+    static DRAGGED: RefCell<Option<(String, f32, Instant)>> = const { RefCell::new(None) };
+    static STARTED: Instant = Instant::now();
+}
+
+// shared, since the settings can change on any thread
+static STILL: AtomicBool = AtomicBool::new(false);
+
+/// How long everything takes, in percent of the usual.
+static LENGTH: AtomicU32 = AtomicU32::new(100);
+
+pub fn set_pace(pace: Pace) {
+    let length = match pace {
+        Pace::Slow => 170,
+        Pace::Normal => 100,
+        Pace::Fast => 60,
+    };
+
+    LENGTH.store(length, Ordering::Relaxed);
+}
+
+/// Turns movement off for people who asked for that.
+pub fn set_still(still: bool) {
+    STILL.store(still, Ordering::Relaxed);
+}
+
+pub fn still() -> bool {
+    STILL.load(Ordering::Relaxed)
+}
+
+/// The value on its way to `target`. The first call starts at the target.
+pub fn glide(id: impl Into<String>, target: f32, milliseconds: u64) -> f32 {
+    travel(id.into(), target, target, milliseconds, EFFECTS)
+}
+
+/// Like [`glide`], but something seen for the first time comes from `start`.
+pub fn glide_from(id: impl Into<String>, start: f32, target: f32, milliseconds: u64) -> f32 {
+    travel(id.into(), start, target, milliseconds, EFFECTS)
+}
+
+/// Like [`glide`], but overshoots and settles, the way expressive shapes move.
+pub fn spring(id: impl Into<String>, target: f32) -> f32 {
+    travel(id.into(), target, target, STEADY, SPATIAL)
+}
+
+fn travel(id: String, start: f32, target: f32, milliseconds: u64, curve: Curve) -> f32 {
+    if still() || milliseconds == 0 {
+        return target;
+    }
+
+    VALUES.with_borrow_mut(|values| {
+        // names of rows that are long gone; starting over only skips one animation
+        if values.len() > 2048 {
+            values.clear();
+        }
+
+        let length = Duration::from_millis(milliseconds * u64::from(LENGTH.load(Ordering::Relaxed)) / 100);
+
+        let known = values.entry(id).or_insert_with(|| Move { from: start, to: start, since: Instant::now(), length, curve });
+
+        if known.to != target {
+            *known = Move { from: known.value(), to: target, since: Instant::now(), length, curve };
+        }
+
+        if known.part() < 1.0 {
+            amane::request_frame();
+        }
+
+        known.value()
+    })
+}
+
+pub fn forget(id: &str) {
+    VALUES.with_borrow_mut(|values| values.remove(id));
+}
+
+/// Seconds that go on for as long as this is read, for things that never rest. Stands still at
+/// zero when movement is off or `moving` is false.
+pub fn seconds(moving: bool) -> f32 {
+    if still() || !moving {
+        return 0.0;
+    }
+
+    Beat::ask();
+
+    // wrapped before a float gets too coarse for smooth steps; every use repeats within this
+    (STARTED.with(Instant::elapsed).as_secs_f64() % 3600.0) as f32
+}
+
+/// Ticks for what never rests. Those things move slowly, and drawing them as often as the screen
+/// can show would cost several times as much for nothing anybody sees.
+pub struct Beat;
+
+/// When somebody last wanted a tick, in milliseconds since the start.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+static WAITING: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+impl Service for Beat {
+    fn new() -> Self {
+        Self
+    }
+
+    fn listen() {
+        const EVERY: Duration = Duration::from_millis(33);
+
+        loop {
+            std::thread::sleep(EVERY);
+
+            let since = (BEGAN.elapsed().as_millis() as u64).saturating_sub(ASKED.load(Ordering::Relaxed));
+
+            // sleeps for real when nothing on screen moves
+            if since > 400 {
+                let guard = WAITING.0.lock().unwrap_or_else(PoisonError::into_inner);
+
+                drop(WAITING.1.wait_timeout(guard, Duration::from_secs(60)));
+
+                continue;
+            }
+
+            drop(Self::write());
+        }
+    }
+}
+
+impl Beat {
+    fn ask() {
+        drop(Self::read());
+
+        ASKED.store(BEGAN.elapsed().as_millis() as u64, Ordering::Relaxed);
+
+        WAITING.1.notify_all();
+    }
+}
+
+/// How far something opened this long ago has come, for size and place.
+pub fn spatial(part: f32) -> f32 {
+    if part >= 1.0 { 1.0 } else { along(SPATIAL, part.max(0.0)) }
+}
+
+/// The same for opacity.
+pub fn effects(part: f32) -> f32 {
+    if part >= 1.0 { 1.0 } else { along(EFFECTS, part.max(0.0)) }
+}
+
+/// An animation for things that keep their own. It follows the settings like everything else.
+pub fn animation(milliseconds: u64) -> Animation {
+    let length = if still() { 0 } else { milliseconds * u64::from(LENGTH.load(Ordering::Relaxed)) / 100 };
+
+    Animation::new(0.0).duration(Duration::from_millis(length)).easing(Easing::Linear)
+}
+
+/// How far the hover of this element has faded in, from 0 to 1.
+pub fn hover(id: &str) -> f32 {
+    let target = if is_hovered(id) { 1.0 } else { 0.0 };
+
+    glide(format!("hover {id}"), target, QUICK)
+}
+
+pub fn is_hovered(id: &str) -> bool {
+    HOVERED.with_borrow(|(hovered, _)| hovered == id)
+}
+
+/// How far the label of a hovered element has faded in. It waits for the pointer to rest.
+pub fn lingers(id: &str) -> f32 {
+    let since = HOVERED.with_borrow(|(hovered, since)| if hovered == id { *since } else { None });
+
+    let ready = since.is_some_and(|since| since.elapsed() >= PATIENCE);
+
+    if since.is_some() && !ready {
+        amane::request_frame();
+    }
+
+    glide(format!("linger {id}"), if ready { 1.0 } else { 0.0 }, QUICK)
+}
+
+// only one element is hovered at a time, so a leave that never arrives cannot leave two lit
+pub fn set_hovered(id: &str, inside: bool) {
+    PRESSED.with_borrow_mut(|pressed| {
+        if pressed != id || !inside {
+            pressed.clear();
+        }
+    });
+
+    HOVERED.with_borrow_mut(|(hovered, since)| {
+        if inside {
+            if hovered != id {
+                *since = Some(Instant::now());
+            }
+
+            *hovered = String::from(id);
+        } else if hovered == id {
+            hovered.clear();
+        }
+    });
+}
+
+/// Marks an element as held down. Ends with [`release`] or when the pointer leaves it.
+pub fn press(id: &str) {
+    if is_hovered(id) {
+        PRESSED.with_borrow_mut(|pressed| *pressed = String::from(id));
+    }
+}
+
+pub fn release() {
+    PRESSED.with_borrow_mut(String::clear);
+
+    // a click answers the question a label would have
+    HOVERED.with_borrow_mut(|(_, since)| *since = None);
+}
+
+/// How far an element is pressed in, from 0 to 1, springing back past zero.
+pub fn pressed(id: &str) -> f32 {
+    let held = PRESSED.with_borrow(|pressed| pressed == id);
+
+    spring(format!("press {id}"), if held { 1.0 } else { 0.0 })
+}
+
+/// Remembers where a slider was dragged to, until the system confirms the new value.
+pub fn set_dragged(id: &str, value: f32) {
+    DRAGGED.set(Some((String::from(id), value, Instant::now())));
+}
+
+pub fn dragged(id: &str) -> Option<f32> {
+    DRAGGED.with_borrow(|dragged| {
+        let (name, value, at) = dragged.as_ref()?;
+
+        (name == id && at.elapsed() < Duration::from_millis(1200)).then_some(*value)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curves_start_and_end_where_they_should() {
+        for curve in [EFFECTS, SPATIAL] {
+            assert!(along(curve, 0.0).abs() < 0.01);
+            assert!((along(curve, 1.0) - 1.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn only_the_spatial_curve_overshoots() {
+        let highest = |curve| (0..=100).map(|step| along(curve, step as f32 / 100.0)).fold(0.0, f32::max);
+
+        assert!(highest(SPATIAL) > 1.03);
+        assert!(highest(EFFECTS) <= 1.001);
+    }
+}

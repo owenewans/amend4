@@ -1,0 +1,155 @@
+.TH AMEND4 1 2026-12-26 "amend4 0.1.0"
+.SH NAME
+amend4 \- Material desktop shell for Wayland
+.SH SYNOPSIS
+.B amend4
+.br
+.B amend4
+.I command
+.RI [ argument ...]
+.SH DESCRIPTION
+Without arguments
+.B amend4
+starts the shell: the wallpaper, the bar, the desktop widgets, notifications and everything that opens from them.
+With a command it sends that command to the shell that is already running, prints the answer and exits.
+.PP
+It runs on niri, Hyprland, Sway and Mango.
+Mango does not list its windows, so the window switcher and the program icon on the bar stay empty there.
+.SH COMMANDS
+.TP
+.BI toggle " panel"
+Open or close a panel:
+.BR launcher ", " control ", " notifications ", " media ", " calendar ", " weather ", " resources ", " power ", " windows " or " wallpapers .
+.TP
+.B close
+Close the open panel.
+.TP
+.BR launcher " [\fItext\fR]"
+Open the launcher with text in it.
+The first character chooses what to look through:
+.B ;
+clipboard history,
+.B :
+emoji,
+.B ~
+files,
+.B /
+actions of the shell,
+.B ?
+the web,
+.B $
+a command to run.
+.TP
+.BR control " [" wifi | bluetooth | sound ]
+Open the control center, on one of their pages when it is named.
+.TP
+.BR windows " " next | previous | commit
+Step through the open windows.
+.B next
+opens the switcher first.
+.B commit
+goes to the chosen window.
+.TP
+.BR volume " [\fIlevel\fR|" mute ]
+Print or set the volume.
+.I level
+is a percentage from 0 to 100, or a change like
+.B +5
+or
+.BR \-5 .
+.TP
+.BR brightness " [\fIlevel\fR]"
+Print or set the brightness of the screen.
+.TP
+.BR media " " play | next | previous
+Control the player.
+.B play
+also pauses.
+.TP
+.BR screenshot " [" region | screen | edit | text | code ]
+Take a screenshot of an area or of the screen, open an area in satty, copy the text in an area, or read a QR code from it.
+Pictures are saved to
+.I ~/Pictures/Screenshots
+and copied.
+.TP
+.BR record " [" region ]
+Start recording the screen or an area of it. The same command stops the recording.
+.TP
+.BR wallpaper " \fIfile\fR|" random
+Change the wallpaper to a PNG or JPEG file, given by its absolute path, or to a random one from the wallpaper folder.
+.TP
+.BR mode " [" dark | light ]
+Switch between dark and light.
+.TP
+.BR quiet " [" on | off ]
+Turn do not disturb on or off. Urgent notifications still show.
+.TP
+.B dismiss
+Dismiss every notification.
+.TP
+.BI timer " time " [ name ]
+Start a timer.
+.I time
+is written like
+.BR 90s ", " 10m ", " 1h30m " or " 12:30 .
+.TP
+.BR widgets " [" edit | done ]
+Arrange the desktop widgets.
+.TP
+.BR settings ", " tools ", " tasks
+Open the settings, the tools or the task manager.
+.TP
+.B lock
+Lock the screen. The password is checked by the PAM service
+.BR login .
+.TP
+.B quit
+Stop the shell.
+.SH FILES
+.TP
+.I ~/.config/amend4/config.json
+The settings. The shell reads the file again when it changes, so it can be edited while the shell runs.
+A file with a mistake in it is reported and left out; on start it is also kept as
+.IR config.json.broken .
+.TP
+.I ~/.local/state/amend4/theme/
+The palette for other programs, written again on every change:
+.IR colors.json ", " colors.css ", " kitty.conf " and " foot.ini .
+.TP
+.I ~/.local/share/fonts/amend4/
+The fonts of the shell, put there when it starts.
+.SH CONFIGURATION
+The settings window covers most of the file. These can only be set in it:
+.TP
+.B bar.left, bar.center, bar.right
+The order of the items on the bar.
+.TP
+.B frame.width, frame.radius
+The frame around the screen and its round corners, in pixels.
+.TP
+.B dock.pinned
+Programs that stay in the dock, by the name of their desktop file. A right click in the dock also pins and unpins.
+.TP
+.B widgets
+Every desktop widget with its nearest corner, the distance from it and its
+.BR scale ,
+from 0.6 to 1.6.
+Arranging the widgets writes the same values.
+.SH NETWORK
+The shell connects to
+.B open-meteo.com
+when a city is set for the weather, to
+.B lrclib.net
+with the name of the playing song when lyrics are on, and to
+.B wallhaven.cc
+when the Wallhaven page of the wallpaper panel is opened.
+.SH ENVIRONMENT
+.TP
+.B AMANE_FRAMES
+Set to 1 to print every drawn frame and what caused it.
+.SH EXIT STATUS
+0 when the command was carried out, 1 when it was not understood or the shell is not running.
+.SH SEE ALSO
+.BR niri (1),
+.BR sway (5),
+.BR Hyprland (1)

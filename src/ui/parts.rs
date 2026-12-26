@@ -1,0 +1,754 @@
+use amane::{
+    Button, Canvas, Center, Color, Column, Full, Padding, Parent, Pointer, Rectangle, Row, Scroll, Size,
+    SpaceBetween, Stack, Start, Text, TextInput, Weight, Widget, children,
+};
+
+use super::shapes::{self, Form, Wave};
+
+use crate::theme::{Scheme, alpha, mix};
+
+use super::icons;
+use super::motion::{self, QUICK};
+use super::surface;
+
+/// Secondary details. Nothing in the shell is set smaller than this.
+pub const SMALL: f32 = 13.0;
+pub const BODY: f32 = 15.0;
+pub const TITLE: f32 = 19.0;
+
+pub type Items = Vec<Box<dyn Widget>>;
+
+pub fn text(content: impl Into<String>, size: f32, color: Color) -> Text {
+    Text::new(content).size(size).color(color)
+}
+
+pub fn strong(content: impl Into<String>, size: f32, color: Color) -> Text {
+    text(content, size, color).weight(Weight::Medium)
+}
+
+/// An icon in the usual, filled style.
+pub fn icon(name: &str, size: f32, color: Color) -> Text {
+    Text::new(name).font("Amend4 Symbols Fill").size(size).color(color)
+}
+
+/// An icon for what is off or not chosen, next to filled ones that are.
+pub fn line_icon(name: &str, size: f32, color: Color) -> Text {
+    Text::new(name).font("Amend4 Symbols Outline").size(size).color(color)
+}
+
+/// An icon on a Material shape.
+pub fn badge(name: &str, form: Form, size: f32, fill: Color, ink: Color) -> Rectangle {
+    let back = shapes::shape(form, size, 0.0, fill);
+
+    Rectangle::new().width(size).height(size).child(stack_center(size, size, back, icon(name, (size * 0.5).round(), ink)))
+}
+
+/// The width of a widget that knows its own, 0 for one that fills its parent.
+pub fn width_of(widget: &dyn Widget) -> f32 {
+    match widget.width() {
+        Size::Fixed(width) => width.ceil(),
+        Size::Parent => 0.0,
+    }
+}
+
+pub fn space(width: f32, height: f32) -> Rectangle {
+    Rectangle::new().width(width).height(height)
+}
+
+pub fn fill_width(height: f32) -> Rectangle {
+    Rectangle::new().width(Parent).height(height)
+}
+
+/// A widget given a fixed box to sit in the middle of.
+pub fn boxed(width: f32, height: f32, child: impl Widget + 'static) -> Rectangle {
+    Rectangle::new().width(width).height(height).align_child(Center, Center).child(child)
+}
+
+pub fn at(x: f32, y: f32, child: Rectangle) -> Rectangle {
+    let (width, height) = (width_of(&child), height_of(&child));
+
+    Rectangle::new().width(width).height(height).translate(x, y).child(child)
+}
+
+pub fn height_of(widget: &dyn Widget) -> f32 {
+    match widget.height() {
+        Size::Fixed(height) => height.ceil(),
+        Size::Parent => 0.0,
+    }
+}
+
+/// Makes a rectangle clickable and lets the pointer light it up.
+pub fn tap(rectangle: Rectangle, id: &str, action: impl Fn() + 'static) -> Rectangle {
+    tap_with(rectangle, id, move |button| {
+        if button == Button::Left {
+            action();
+        }
+    })
+}
+
+pub fn tap_with(rectangle: Rectangle, id: &str, action: impl Fn(Button) + 'static) -> Rectangle {
+    let (hovered, held) = (String::from(id), String::from(id));
+
+    rectangle
+        .cursor(Pointer)
+        .on_hover(move |inside| motion::set_hovered(&hovered, inside))
+        .on_drag(move |_| motion::press(&held))
+        .on_click(move |button| {
+            motion::release();
+
+            action(button);
+        })
+}
+
+/// A corner that tightens while its element is held, as Material buttons do.
+pub fn squeezed(id: &str, rest: f32, tight: f32) -> f32 {
+    (rest + (tight - rest) * motion::pressed(id)).max(0.0)
+}
+
+/// A bar segment, a choice or a row in a group: round where the group ends, tight where it goes on.
+pub fn joined(rectangle: Rectangle, (first, last): (bool, bool), outer: f32, inner: f32) -> Rectangle {
+    let (left, right) = (if first { outer } else { inner }, if last { outer } else { inner });
+
+    rectangle.radius_top_left(left).radius_bottom_left(left).radius_top_right(right).radius_bottom_right(right)
+}
+
+/// Rows that belong together: a small gap between them, and round corners only around the group.
+pub fn rows(list: Vec<Rectangle>) -> Column {
+    const OUTER: f32 = 20.0;
+    const INNER: f32 = 6.0;
+
+    let last = list.len().saturating_sub(1);
+
+    let list = list.into_iter().enumerate().map(|(index, row)| {
+        let (top, bottom) = (if index == 0 { OUTER } else { INNER }, if index == last { OUTER } else { INNER });
+
+        let row = row.radius_top_left(top).radius_top_right(top).radius_bottom_left(bottom).radius_bottom_right(bottom);
+
+        Box::new(row) as Box<dyn Widget>
+    });
+
+    Column::new(list.collect()).gap(ROW_GAP).width(Parent)
+}
+
+pub const ROW_GAP: f32 = 3.0;
+
+/// How tall [`rows`] will make these.
+pub fn rows_height(list: &[Rectangle]) -> f32 {
+    list.iter().map(|row| height_of(row)).sum::<f32>() + ROW_GAP * list.len().saturating_sub(1) as f32
+}
+
+/// A card on a panel. One card holds one kind of thing.
+pub fn group(c: &Scheme, width: impl Into<Size>, height: f32, padding: impl Into<Padding>) -> Rectangle {
+    Rectangle::new().width(width).height(height).radius(20.0).fill(surface::inner(c.surface_container_high)).padding(padding)
+}
+
+/// A surface colour with the hover of `id` laid over it.
+pub fn lit(id: &str, base: Color, ink: Color) -> Color {
+    let amount = motion::hover(id) * 0.1;
+
+    if base.alpha() == 0 { alpha(ink, amount) } else { alpha(mix(alpha(base, 1.0), ink, amount), opacity(base)) }
+}
+
+fn opacity(color: Color) -> f32 {
+    if color.alpha() == 255 { 1.0 } else { f32::from(color.alpha()) / 255.0 }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Look {
+    Filled,
+    Tonal,
+    Plain,
+}
+
+impl Look {
+    pub fn colors(self, c: &Scheme) -> (Color, Color) {
+        match self {
+            Look::Filled => (c.primary, c.on_primary),
+            Look::Tonal => (c.secondary_container, c.on_secondary_container),
+            Look::Plain => (Color::TRANSPARENT, c.on_surface),
+        }
+    }
+}
+
+pub fn icon_button(c: &Scheme, id: &str, name: &str, size: f32, look: Look, action: impl Fn() + 'static) -> Rectangle {
+    let (fill, ink) = look.colors(c);
+
+    let button = Rectangle::new()
+        .width(size)
+        .height(size)
+        .radius(squeezed(id, size / 2.0, size * 0.26))
+        .fill(lit(id, fill, ink))
+        .align_child(Center, Center)
+        .child(icon(name, (size * 0.6).round(), ink));
+
+    tap(button, id, action)
+}
+
+/// A button that stays on: round when off, square when on, so the state does not hang on colour.
+pub fn icon_toggle(c: &Scheme, id: &str, name: &str, size: f32, on: bool, action: impl Fn() + 'static) -> Rectangle {
+    let amount = motion::glide(format!("toggle {id}"), if on { 1.0 } else { 0.0 }, QUICK);
+    let square = motion::spring(format!("toggle shape {id}"), if on { 1.0 } else { 0.0 });
+
+    let fill = mix(c.surface_container_highest, c.primary, amount);
+    let ink = mix(c.on_surface_variant, c.on_primary, amount);
+
+    let symbol = if on { icon(name, (size * 0.55).round(), ink) } else { line_icon(name, (size * 0.55).round(), ink) };
+
+    let button = Rectangle::new()
+        .width(size)
+        .height(size)
+        .radius(squeezed(id, size / 2.0 - size * 0.2 * square, size * 0.2))
+        .fill(lit(id, fill, ink))
+        .align_child(Center, Center)
+        .child(symbol);
+
+    tap(button, id, action)
+}
+
+pub const BUTTON: f32 = 40.0;
+
+pub fn button(
+    c: &Scheme,
+    id: &str,
+    name: Option<&str>,
+    label: impl Into<String>,
+    look: Look,
+    action: impl Fn() + 'static,
+) -> Rectangle {
+    let (fill, ink) = look.colors(c);
+
+    let label = strong(label, BODY, ink);
+
+    // an icon needs less room beside it than text does
+    let mut width = width_of(&label) + if name.is_some() { 36.0 } else { 40.0 };
+    let mut row: Items = Vec::new();
+
+    if let Some(name) = name {
+        row.push(Box::new(icon(name, 20.0, ink)));
+
+        width += 20.0 + 8.0;
+    }
+
+    row.push(Box::new(label));
+
+    let button = Rectangle::new()
+        .width(width)
+        .height(BUTTON)
+        .radius(squeezed(id, BUTTON / 2.0, 10.0))
+        .fill(lit(id, fill, ink))
+        .align_child(Center, Center)
+        .child(Row::new(row).gap(8.0).align(Center));
+
+    tap(button, id, action)
+}
+
+/// One of several choices that do not fit on a line together.
+pub fn choice(c: &Scheme, id: &str, label: &str, chosen: bool, action: impl Fn() + 'static) -> Rectangle {
+    let square = motion::spring(format!("choice {id}"), if chosen { 1.0 } else { 0.0 });
+
+    let (fill, ink) = if chosen { (c.primary, c.on_primary) } else { (c.surface_container_highest, c.on_surface_variant) };
+
+    let label = strong(label, BODY, ink);
+
+    let button = Rectangle::new()
+        .width(width_of(&label) + 32.0)
+        .height(36.0)
+        .radius(squeezed(id, 18.0 - 7.0 * square, 8.0))
+        .fill(lit(id, fill, ink))
+        .align_child(Center, Center)
+        .child(label);
+
+    tap(button, id, action)
+}
+
+pub fn switch(c: &Scheme, id: &str, on: bool, action: impl Fn(bool) + 'static) -> Rectangle {
+    let id = format!("switch {id}");
+
+    let amount = motion::glide(id.as_str(), if on { 1.0 } else { 0.0 }, QUICK);
+    let place = motion::spring(format!("{id} place"), if on { 1.0 } else { 0.0 });
+
+    let size = 16.0 + 8.0 * place + (12.0 - 8.0 * place) * motion::pressed(&id);
+
+    let knob = Rectangle::new()
+        .width(size)
+        .height(size)
+        .radius(Full)
+        .fill(mix(c.outline, c.on_primary, amount))
+        .translate(16.0 + 20.0 * place - size / 2.0, 16.0 - size / 2.0)
+        .align_child(Center, Center);
+
+    let knob = if on { knob.child(icon(icons::CHECK, 16.0, alpha(c.primary, amount))) } else { knob };
+
+    let track = Rectangle::new()
+        .width(52.0)
+        .height(32.0)
+        .radius(Full)
+        .fill(lit(&id, mix(c.surface_container_highest, c.primary, amount), c.on_surface))
+        .border(2.0 * (1.0 - amount), c.outline)
+        .child(knob);
+
+    tap(track, &id, move || action(!on))
+}
+
+/// One choice out of a few: a connected button group, where the chosen one rounds off.
+pub fn segmented<T: Copy + PartialEq + 'static>(
+    c: &Scheme,
+    id: &str,
+    options: &[(T, String)],
+    chosen: T,
+    choose: impl Fn(T) + Clone + 'static,
+) -> Rectangle {
+    const GAP: f32 = 2.0;
+
+    let last = options.len().saturating_sub(1);
+
+    let mut cells: Items = Vec::new();
+    let mut total = GAP * last as f32;
+
+    for (index, (value, label)) in options.iter().enumerate() {
+        let name = format!("{id} {label}");
+
+        let on = *value == chosen;
+
+        let amount = motion::glide(format!("segment {name}"), if on { 1.0 } else { 0.0 }, QUICK);
+        let round = motion::spring(format!("segment shape {name}"), if on { 1.0 } else { 0.0 });
+
+        let fill = mix(c.surface_container_highest, c.primary, amount);
+        let ink = mix(c.on_surface_variant, c.on_primary, amount);
+
+        let label = strong(label.as_str(), BODY, ink);
+        let width = width_of(&label) + 32.0;
+
+        total += width;
+
+        let inner = squeezed(&name, 8.0 + 12.0 * round, 4.0);
+
+        let cell = Rectangle::new()
+            .width(width)
+            .height(BUTTON)
+            .fill(lit(&name, fill, ink))
+            .align_child(Center, Center)
+            .child(label);
+
+        let (value, choose) = (*value, choose.clone());
+
+        cells.push(Box::new(tap(joined(cell, (index == 0, index == last), 20.0, inner), &name, move || choose(value))));
+    }
+
+    Rectangle::new().width(total).height(BUTTON).child(Row::new(cells).gap(GAP))
+}
+
+/// How a slider is drawn.
+#[derive(Clone, Copy)]
+pub struct Track<'a> {
+    pub height: f32,
+    pub front: Color,
+    pub back: Color,
+    /// Drawn in the track itself, which then says what the slider is for.
+    pub symbol: Option<(&'a str, Color, Color)>,
+    /// Ripples the played part, at this many seconds along.
+    pub wave: Option<f32>,
+}
+
+pub fn slider(
+    c: &Scheme,
+    id: &'static str,
+    value: f32,
+    width: f32,
+    height: f32,
+    change: impl Fn(f32) + Clone + 'static,
+) -> Rectangle {
+    let track = Track { height, front: c.primary, back: c.surface_container_highest, symbol: None, wave: None };
+
+    slider_with(id, value, width, track, change)
+}
+
+/// The Material slider: a thick track parted by an upright handle.
+pub fn slider_with(
+    id: &'static str,
+    value: f32,
+    width: f32,
+    track: Track,
+    change: impl Fn(f32) + Clone + 'static,
+) -> Rectangle {
+    const GAP: f32 = 6.0;
+    const INNER: f32 = 3.0;
+
+    let height = track.height;
+
+    let held = motion::dragged(id);
+    let shown = held.unwrap_or(value).clamp(0.0, 1.0);
+
+    // the handle gets thinner while it is held
+    let thick = motion::spring(format!("handle {id}"), if held.is_some() { 2.0 } else { 4.0 }).max(1.0);
+
+    let tall = height + 12.0;
+    let middle = 2.0 + (width - 4.0) * shown;
+    let top = 6.0;
+    let outer = (height / 2.0).min(14.0);
+
+    let (before, after) = (middle - 2.0 - GAP, middle + 2.0 + GAP);
+
+    let mut parts: Items = Vec::new();
+
+    if before > 2.0 {
+        match track.wave {
+            Some(time) if before > 24.0 => {
+                let wave = Wave { stroke: height, swing: 2.6, length: 30.0, phase: time * 0.8 };
+
+                parts.push(Box::new(shapes::wavy_line(before, tall, wave, track.front)));
+            }
+            _ => {
+                let filled = Rectangle::new().width(before).height(height).fill(track.front).translate(0.0, top);
+
+                parts.push(Box::new(joined(filled, (true, false), outer.min(before / 2.0), INNER.min(before / 2.0))));
+            }
+        }
+    }
+
+    if width - after > 2.0 {
+        let left = width - after;
+
+        let rest = Rectangle::new().width(left).height(height).fill(track.back).translate(after, top);
+
+        parts.push(Box::new(joined(rest, (false, true), outer.min(left / 2.0), INNER.min(left / 2.0))));
+
+        // the end of the way is marked, unless the handle is almost there
+        if left > 14.0 {
+            let dot = 4.0_f32.min(height);
+
+            parts.push(Box::new(
+                Rectangle::new().width(dot).height(dot).radius(Full).fill(track.front).translate(
+                    width - dot - (outer - dot / 2.0).clamp(0.0, 8.0),
+                    top + (height - dot) / 2.0,
+                ),
+            ));
+        }
+    }
+
+    if let Some((symbol, on_front, on_back)) = track.symbol {
+        let size = (height * 0.55).round();
+
+        // sits in whichever part of the track has room for it
+        let (x, ink) = if before > size + 18.0 { (10.0, on_front) } else { (after + 8.0, on_back) };
+
+        parts.push(Box::new(at(x, top + (height - size - 4.0) / 2.0, boxed(size + 4.0, size + 4.0, icon(symbol, size, ink)))));
+    }
+
+    parts.push(Box::new(
+        Rectangle::new().width(thick).height(tall).radius(Full).fill(track.front).translate(middle - thick / 2.0, 0.0),
+    ));
+
+    let scrolled = change.clone();
+
+    Rectangle::new()
+        .width(width)
+        .height(tall)
+        .cursor(Pointer)
+        .on_drag(move |point| {
+            let value = (point.x / width).clamp(0.0, 1.0);
+
+            motion::set_dragged(id, value);
+
+            change(value);
+        })
+        .on_scroll(move |scroll: Scroll| {
+            let value = (shown - scroll.y.signum() * 0.05).clamp(0.0, 1.0);
+
+            motion::set_dragged(id, value);
+
+            scrolled(value);
+        })
+        .child(Stack::new(parts))
+}
+
+/// A load ring with a rippling edge and its number in the middle. It turns while `moving`,
+/// faster under more load.
+pub fn load_ring(c: &Scheme, id: &str, value: f32, size: f32, (front, back): (Color, Color), moving: bool) -> Rectangle {
+    let shown = motion::glide(format!("load {id}"), value.clamp(0.0, 1.0), if moving { 900 } else { 0 });
+
+    let scale = size / 100.0;
+
+    // the speed is fixed: changing it would make the wave jump
+    let phase = (motion::seconds(moving) * 0.55).fract();
+
+    let wave = Wave { stroke: 7.0 * scale, swing: 2.8 * scale, length: 25.0 * scale, phase };
+
+    let number = Row::new(children![
+        text(format!("{:.0}", value * 100.0), (28.0 * scale).max(BODY), c.on_surface).weight(Weight::SemiBold),
+        Rectangle::new().width((13.0 * scale).max(13.0)).height(SMALL + 3.0).align_child(Start, Center).child(strong(
+            "%",
+            SMALL,
+            c.on_surface_variant
+        )),
+    ])
+    .gap(1.0)
+    .align(Center);
+
+    Rectangle::new().width(size).height(size).child(Stack::new(children![
+        shapes::wavy_ring(size, shown, wave, front, back),
+        boxed(size, size, number),
+    ]))
+}
+
+/// A small plain ring, for where a wave would be too fine to see.
+pub fn small_ring(value: f32, size: f32, stroke: f32, front: Color, back: Color) -> Canvas {
+    let wave = Wave { stroke, swing: 0.0, length: size, phase: 0.0 };
+
+    shapes::wavy_ring(size, value, wave, front, back)
+}
+
+/// A plain progress line, for things that cannot be dragged.
+pub fn meter(value: f32, width: f32, height: f32, front: Color, back: Color) -> Rectangle {
+    let filled = (width * value.clamp(0.0, 1.0)).max(height);
+
+    let rest = width - filled - height.min(4.0);
+
+    let mut parts: Items = Vec::new();
+
+    if rest > height {
+        parts.push(Box::new(Rectangle::new().width(rest).height(height).radius(Full).fill(back).translate(width - rest, 0.0)));
+
+        parts.push(Box::new(
+            Rectangle::new().width(height).height(height).radius(Full).fill(front).translate(width - height, 0.0),
+        ));
+    }
+
+    parts.push(Box::new(Rectangle::new().width(filled).height(height).radius(Full).fill(front)));
+
+    Rectangle::new().width(width).height(height).child(Stack::new(parts))
+}
+
+pub fn divider(c: &Scheme) -> Rectangle {
+    fill_width(1.0).fill(alpha(c.outline_variant, 0.6))
+}
+
+/// A title with an optional second line, cut off when there is no room.
+pub fn two_lines(c: &Scheme, title: &str, detail: &str) -> Column {
+    let mut lines: Items = vec![Box::new(strong(title, BODY, c.on_surface).elide())];
+
+    if !detail.is_empty() {
+        lines.push(Box::new(text(detail, SMALL, c.on_surface_variant).elide()));
+    }
+
+    Column::new(lines).gap(1.0).width(Parent)
+}
+
+/// A selectable row in a list.
+pub fn list_row(
+    c: &Scheme,
+    id: &str,
+    selected: bool,
+    height: f32,
+    child: impl Widget + 'static,
+    action: impl Fn(Button) + 'static,
+) -> Rectangle {
+    let fill = if selected { c.secondary_container } else { lit(id, Color::TRANSPARENT, c.on_surface) };
+
+    tap_with(row_of(height, child).radius(squeezed(id, 16.0, 10.0)).fill(fill), id, action)
+}
+
+/// A row that is a card of its own, for lists put together with [`rows`], which rounds it.
+pub fn card_row(
+    c: &Scheme,
+    id: &str,
+    selected: bool,
+    height: f32,
+    child: impl Widget + 'static,
+    action: impl Fn(Button) + 'static,
+) -> Rectangle {
+    let base = if selected { c.secondary_container } else { surface::inner(c.surface_container_high) };
+
+    tap_with(row_of(height, child).fill(lit(id, base, c.on_surface)), id, action)
+}
+
+fn row_of(height: f32, child: impl Widget + 'static) -> Rectangle {
+    fill_width(height)
+        .padding(Padding { top: 0.0, right: 14.0, bottom: 0.0, left: 14.0 })
+        .align_child(Start, Center)
+        .child(child)
+}
+
+pub fn spread(left: impl Widget + 'static, right: impl Widget + 'static) -> Row {
+    Row::new(children![left, right]).width(Parent).justify(SpaceBetween).align(Center)
+}
+
+pub fn field(c: &Scheme, name: Option<&str>, width: impl Into<Size>, height: f32, input: TextInput) -> Rectangle {
+    let mut row: Items = Vec::new();
+
+    if let Some(name) = name {
+        row.push(Box::new(icon(name, 22.0, c.on_surface_variant)));
+    }
+
+    row.push(Box::new(input.size(BODY).color(c.on_surface)));
+
+    Rectangle::new()
+        .width(width)
+        .height(height)
+        .radius(Full)
+        .fill(c.surface_container_highest)
+        .padding(Padding { top: 0.0, right: 18.0, bottom: 0.0, left: 18.0 })
+        .align_child(Start, Center)
+        .child(Row::new(row).width(Parent).gap(12.0).align(Center))
+}
+
+/// What a list says when there is nothing in it: a line of text, and what to do about it.
+pub fn empty(c: &Scheme, name: &str, title: &str, detail: &str) -> Rectangle {
+    let mark = badge(name, Form::Clover(4), 72.0, c.secondary_container, c.on_secondary_container);
+
+    message(c, mark, title, detail)
+}
+
+/// What stands in for something that is on its way.
+pub fn waiting(c: &Scheme, title: &str) -> Rectangle {
+    let mark = Rectangle::new().width(56.0).height(56.0).child(loader(56.0, c.primary));
+
+    message(c, mark, title, "")
+}
+
+fn message(c: &Scheme, mark: Rectangle, title: &str, detail: &str) -> Rectangle {
+    let mut lines: Items = vec![Box::new(mark), Box::new(space(1.0, 4.0)), Box::new(strong(title, BODY, c.on_surface))];
+
+    if !detail.is_empty() {
+        lines.push(Box::new(text(detail, SMALL, c.on_surface_variant)));
+    }
+
+    Rectangle::new()
+        .width(Parent)
+        .height(Parent)
+        .align_child(Center, Center)
+        .child(Column::new(lines).gap(6.0).align(Center))
+}
+
+/// The Material loading indicator: one shape turning into the next as it goes round.
+pub fn loader(size: f32, color: Color) -> Canvas {
+    const FORMS: [Form; 7] = [
+        Form::Sunny(10),
+        Form::Cookie(9),
+        Form::Polygon(5),
+        Form::Pill,
+        Form::Sunny(8),
+        Form::Cookie(4),
+        Form::Circle,
+    ];
+
+    /// Seconds for each shape.
+    const EACH: f32 = 0.65;
+
+    let time = motion::seconds(true) / EACH;
+
+    let index = time as usize;
+
+    // changes quickly and then rests in its shape for a moment
+    let part = (time.fract() * 1.7).min(1.0);
+    let part = part * part * (3.0 - 2.0 * part);
+
+    let turn = (index % 360) as f32 * 90.0 + 90.0 * part + time * 10.0;
+
+    shapes::morph(FORMS[index % FORMS.len()], FORMS[(index + 1) % FORMS.len()], part, size, turn, color)
+}
+
+/// The thin edge that keeps a panel apart from a widget of the same colour under it.
+pub fn rim(c: &Scheme) -> Color {
+    alpha(c.outline_variant, 0.55)
+}
+
+/// The background of a panel. What belongs together sits on it in a [`group`] or in [`rows`].
+pub fn sheet(c: &Scheme, width: f32, height: f32, padding: f32) -> Rectangle {
+    Rectangle::new()
+        .width(width)
+        .height(height)
+        .radius(28.0)
+        .fill(surface::paint(c, c.surface_container_low))
+        .border(1.0, rim(c))
+        .on_hover(|_| motion::set_hovered("", true))
+        .on_click(|_| {})
+        .padding(padding)
+}
+
+/// The label of something that only shows an icon: its name, and what else can be done with it.
+pub fn label(c: &Scheme, name: &str) -> Rectangle {
+    let name = strong(name, SMALL, c.on_surface);
+
+    Rectangle::new()
+        .width(width_of(&name) + 24.0)
+        .height(30.0)
+        .radius(12.0)
+        .fill(c.surface_container_highest)
+        .border(1.0, rim(c))
+        .align_child(Center, Center)
+        .child(name)
+}
+
+pub fn stack_center(width: f32, height: f32, back: Canvas, front: Text) -> Stack {
+    Stack::new(children![back, boxed(width, height, front)]).width(width).height(height)
+}
+
+/// The first letter of a name, or its first digit.
+pub fn letter(name: &str) -> char {
+    name.chars().find(|letter| letter.is_alphanumeric()).unwrap_or('?').to_ascii_uppercase()
+}
+
+/// Stands in for the icon of a program that has none.
+pub fn initial(c: &Scheme, letter: char, size: f32) -> Rectangle {
+    let pairs = [
+        (c.primary_container, c.on_primary_container),
+        (c.secondary_container, c.on_secondary_container),
+        (c.tertiary_container, c.on_tertiary_container),
+    ];
+
+    let (fill, ink) = pairs[letter as usize % pairs.len()];
+
+    Rectangle::new()
+        .width(size)
+        .height(size)
+        .radius(size * 0.32)
+        .fill(fill)
+        .align_child(Center, Center)
+        .child(strong(letter.to_string(), (size * 0.46).round(), ink))
+}
+
+pub fn wifi_icon(strength: u8) -> &'static str {
+    match strength {
+        0..=10 => icons::SIGNAL_WIFI_0_BAR,
+        11..=35 => icons::NETWORK_WIFI_1_BAR,
+        36..=60 => icons::NETWORK_WIFI_2_BAR,
+        61..=80 => icons::NETWORK_WIFI_3_BAR,
+        _ => icons::SIGNAL_WIFI_4_BAR,
+    }
+}
+
+pub fn volume_icon(volume: u8, muted: bool) -> &'static str {
+    match volume {
+        _ if muted => icons::VOLUME_OFF,
+        0 => icons::VOLUME_MUTE,
+        1..=50 => icons::VOLUME_DOWN,
+        _ => icons::VOLUME_UP,
+    }
+}
+
+pub fn battery_icon(percent: u8, charging: bool) -> &'static str {
+    match percent {
+        _ if charging => icons::BATTERY_CHARGING_FULL,
+        0..=10 => icons::BATTERY_ALERT,
+        11..=30 => icons::BATTERY_1_BAR,
+        31..=55 => icons::BATTERY_3_BAR,
+        56..=85 => icons::BATTERY_5_BAR,
+        _ => icons::BATTERY_FULL,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // amane panics when a rectangle is rounded both as a whole and by corner
+    #[test]
+    fn cards_can_be_grouped() {
+        let c = crate::theme::ready_made("nord", crate::config::Mode::Dark).expect("the scheme is there");
+
+        let card = |id: &str| card_row(&c, id, false, 52.0, space(1.0, 1.0), |_| {});
+
+        rows(vec![card("one"), card("two"), card("three")]);
+    }
+}
