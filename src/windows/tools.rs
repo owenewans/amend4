@@ -149,6 +149,27 @@ fn timers(c: &Scheme, width: f32, height: f32) -> Rectangle {
         )));
     }
 
+    // the usual ones are a click away
+    const USUAL: [u64; 6] = [1, 5, 10, 15, 25, 60];
+
+    let each = ((width - 6.0 * (USUAL.len() - 1) as f32) / USUAL.len() as f32).floor();
+
+    let usual = USUAL.map(|minutes| {
+        let id = format!("tool usual {minutes}");
+
+        let chip = Rectangle::new()
+            .width(each)
+            .height(44.0)
+            .radius(ui::squeezed(&id, 22.0, 12.0))
+            .fill(ui::lit(&id, c.surface_container_high, c.on_surface))
+            .align_child(Center, Center)
+            .child(strong(format!("{minutes} {}", t("min", "мин")), BODY, c.on_surface));
+
+        Box::new(ui::tap(chip, &id, move || Timers::add("", std::time::Duration::from_secs(minutes * 60)))) as Box<dyn Widget>
+    });
+
+    rows.push(Box::new(Row::new(usual.into_iter().collect()).gap(6.0)));
+
     let mut cards: Vec<Rectangle> = Vec::new();
 
     for timer in &timers.list {

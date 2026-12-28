@@ -20,6 +20,9 @@ pub fn set_on(on: bool) {
 
 const SIZE: u32 = 128;
 
+/// Goes up when icons are redrawn in another way, so that the old ones are left behind.
+const KIND: u32 = 2;
+
 type Wanted = (PathBuf, [u8; 3], [u8; 3]);
 
 /// Which icons are ready, and where. None while one is being made, or when it cannot be.
@@ -88,7 +91,7 @@ fn make(wanted: &Wanted) -> Option<PathBuf> {
 
     let mut hasher = DefaultHasher::new();
 
-    (wanted, changed, SIZE).hash(&mut hasher);
+    (wanted, changed, SIZE, KIND).hash(&mut hasher);
 
     let target = paths::cache("icons").join(format!("{:016x}.png", hasher.finish()));
 
@@ -146,17 +149,27 @@ fn recolor(pixels: &mut [tiny_skia::PremultipliedColorU8], dark: [u8; 3], light:
         (0.299 * f32::from(pixel.red()) + 0.587 * f32::from(pixel.green()) + 0.114 * f32::from(pixel.blue())) / 255.0
     };
 
-    let seen = || pixels.iter().filter(|pixel| pixel.alpha() > 128).map(|pixel| brightness(pixel.demultiply()));
+    let mut seen: Vec<f32> =
+        pixels.iter().filter(|pixel| pixel.alpha() > 128).map(|pixel| brightness(pixel.demultiply())).collect();
 
-    let (low, high) = seen().fold((1.0_f32, 0.0_f32), |(low, high), value| (low.min(value), high.max(value)));
+    seen.sort_by(f32::total_cmp);
+
+    // a few stray pixels are not the range of an icon
+    let at = |share: f32| seen.get((seen.len().saturating_sub(1) as f32 * share).round() as usize).copied().unwrap_or(0.0);
+
+    let (low, high) = (at(0.02), at(0.98));
 
     let flat = high - low < 0.08;
+
+    // dark icons would come out as dull spots, so the middle of each is brought to the same level
+    let middle = ((at(0.5) - low) / (high - low).max(0.01)).clamp(0.05, 0.95);
+    let bend = (0.6_f32.ln() / middle.ln()).clamp(0.4, 1.6);
 
     for pixel in pixels {
         let whole = pixel.demultiply();
 
         // an icon of a single colour is all foreground
-        let part = if flat { 1.0 } else { ((brightness(whole) - low) / (high - low)).clamp(0.0, 1.0) };
+        let part = if flat { 1.0 } else { ((brightness(whole) - low) / (high - low)).clamp(0.0, 1.0).powf(bend) };
 
         let tone = |index: usize| (f32::from(dark[index]) + (f32::from(light[index]) - f32::from(dark[index])) * part) as u8;
 

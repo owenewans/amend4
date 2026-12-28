@@ -1,56 +1,82 @@
-//! The task manager: what is running, and how busy the machine is.
+//! The task manager: how busy the machine is, and what keeps it so.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Center, Column, End, Key, Padding, Parent, Rectangle, Row, ScrollArea, Service, Start, TextInput, Widget, Window,
-    children, close_window, open_window, window_size,
+    Apps, Center, Color, Column, End, Key, Padding, Parent, Rectangle, Row, ScrollArea, Service, Stack, Start, TextInput, Widget,
+    Window, children, close_window, open_window, window_size,
 };
 
-use crate::i18n::t;
-use crate::panels::resources::{charts, charts_height};
+use crate::i18n::{plural, russian, t};
+use crate::panels::resources::of;
 use crate::services::processes::{Process, Processes, end, keep_watching};
-use crate::services::stats::{Stats, size_text};
-use crate::theme::{Scheme, Theme};
-use crate::ui::{self, BODY, Items, Look, SMALL, icons, meter, segmented, strong, text};
+use crate::services::stats::{HISTORY, Stats, size_text};
+use crate::services::{app_icon, window_name};
+use crate::theme::{Scheme, Theme, alpha, mix};
+use crate::ui::motion::{self, QUICK, STEADY, glide};
+use crate::ui::shapes::{Form, graph};
+use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, lit, meter, segmented, strong, surface, text, width_of};
 
 const NAME: &str = "tasks";
 
-#[derive(Clone, Copy, PartialEq)]
-enum Page {
-    Programs,
-    Load,
-}
+const EDGE: f32 = 20.0;
+const GAP: f32 = 8.0;
+
+/// A card above the list, and a row in it.
+const CARD: f32 = 136.0;
+const ROW: f32 = 58.0;
+
+/// The columns with numbers.
+const NUMBER: f32 = 112.0;
+
+/// A process of an opened program.
+const PART: f32 = 34.0;
+
+/// More than these are a few hundred lines of the same.
+const PARTS: usize = 12;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Order {
     Processor,
     Memory,
-    Name,
 }
 
 pub struct Tasks {
-    page: Page,
+    /// Everything that runs, not only what has an icon.
+    all: bool,
     order: Order,
     query: String,
-    selected: Option<u32>,
+    opened: String,
     /// A program that was asked to close, and when, so it can be ended for good if it does not.
-    asked: Option<(u32, Instant)>,
+    asked: Option<(String, Instant)>,
 }
 
 impl Service for Tasks {
     fn new() -> Self {
-        Self { page: Page::Programs, order: Order::Processor, query: String::new(), selected: None, asked: None }
+        Self { all: false, order: Order::Processor, query: String::new(), opened: String::new(), asked: None }
     }
 
     fn listen() {}
 }
 
+thread_local! {
+    /// The programs in the order they were last drawn in.
+    static ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
 pub fn open() {
     TextInput::set_text("tasks search", "");
 
-    Tasks::write().query.clear();
+    let mut tasks = Tasks::write();
+
+    tasks.query.clear();
+    tasks.opened.clear();
+
+    drop(tasks);
 
     open_window(NAME, view);
 }
@@ -59,49 +85,41 @@ pub fn view() -> Window {
     keep_watching();
 
     let c = Theme::colors();
-    let page = Tasks::read().page;
+    let tasks = Tasks::read();
 
     let (width, height) = match window_size() {
         (width, height) if width > 1.0 => (width, height),
-        _ => (860.0, 620.0),
+        _ => (980.0, 700.0),
     };
 
-    // on a wide window a name would end up too far from its numbers
-    let inside = (width - 48.0).min(1000.0);
+    let inside = (width - EDGE * 2.0).min(1200.0);
 
-    let tabs = segmented(
+    let which = segmented(
         &c,
-        "tasks page",
-        &[
-            (Page::Programs, String::from(t("Programs", "Программы"))),
-            (Page::Load, String::from(t("Load", "Нагрузка"))),
-        ],
-        page,
-        |page| Tasks::write().page = page,
+        "tasks which",
+        &[(false, String::from(t("Apps", "Программы"))), (true, String::from(t("Everything", "Всё")))],
+        tasks.all,
+        |all| Tasks::write().all = all,
     );
 
-    let body: Rectangle = match page {
-        Page::Programs => programs(&c, inside, height - 40.0 - 16.0 - 48.0),
-        Page::Load => load(&c, inside, height - 40.0 - 16.0 - 48.0),
-    };
+    let search = ui::field(
+        &c,
+        Some(icons::SEARCH),
+        (inside - width_of(&which) - 16.0).clamp(120.0, 280.0),
+        40.0,
+        TextInput::new("tasks search").placeholder(t("Search", "Поиск")).on_change(|query| Tasks::write().query = query.to_lowercase()),
+    );
 
-    let search: Box<dyn Widget> = if page == Page::Programs {
-        Box::new(ui::field(
-            &c,
-            Some(icons::SEARCH),
-            260.0,
-            40.0,
-            TextInput::new("tasks search")
-                .placeholder(t("Search", "Поиск"))
-                .on_change(|query| Tasks::write().query = query.to_lowercase()),
-        ))
-    } else {
-        Box::new(ui::space(1.0, 40.0))
-    };
+    let (cards, cards_height) = cards(&c, inside, tasks.order);
+
+    let room = height - EDGE - cards_height - 14.0 - 40.0 - 12.0;
+
+    let body = Column::new(children![cards, ui::space(1.0, 14.0), ui::spread(which, search), ui::space(1.0, 12.0), programs(&c, inside, room)])
+        .width(Parent);
 
     Window::new()
         .title(t("Task manager", "Диспетчер задач"))
-        .size(860.0, 620.0)
+        .size(980.0, 700.0)
         .resizable(true)
         .on_key(|key| {
             if key == Key::Escape {
@@ -109,37 +127,231 @@ pub fn view() -> Window {
             }
         })
         .child(
-            Rectangle::new().width(Parent).height(Parent).fill(c.surface).padding(24.0).align_child(Center, Start).child(
-                Rectangle::new().width(inside).height(Parent).child(
-                    Column::new(vec![Box::new(ui::spread(tabs, Row::new(vec![search]))), Box::new(body)]).gap(16.0).width(Parent),
-                ),
-            ),
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .fill(c.surface)
+                .padding(Padding { top: EDGE, ..Default::default() })
+                .align_child(Center, Start)
+                .child(Rectangle::new().width(inside).height(Parent).child(body)),
         )
 }
 
-/// A share with one digit after the point, or the comma.
-fn decimal(share: f32) -> String {
-    let share = format!("{share:.1}%");
-
-    if crate::i18n::russian() { share.replace('.', ",") } else { share }
+struct Card<'a> {
+    name: &'a str,
+    symbol: &'a str,
+    form: Form,
+    level: String,
+    detail: String,
+    history: VecDeque<f32>,
+    color: Color,
+    ink: Color,
+    /// The list can be sorted by it.
+    order: Option<Order>,
+    cores: &'a [f32],
 }
 
-/// Programs with several processes count as one, like a browser and its tabs.
-fn grouped(list: &[Process]) -> Vec<(Process, usize)> {
-    let mut groups: Vec<(Process, usize)> = Vec::new();
+/// The load of everything there is to measure, side by side.
+fn cards(c: &Scheme, width: f32, order: Order) -> (Column, f32) {
+    let stats = Stats::read();
+    let processes = Processes::read();
+
+    let per_second = t("/s", "/с");
+
+    let speed = |bytes: f32| format!("{}{per_second}", size_text(f64::from(bytes)));
+
+    let degrees = |degrees: Option<f32>| degrees.map(|degrees| format!("{degrees:.0} °C"));
+
+    let clock = stats.clock.map(|clock| format!("{clock:.1} {}", t("GHz", "ГГц")));
+
+    let joined = |parts: [Option<String>; 2]| parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
+
+    // the network has no natural top, so the busiest moment sets it
+    let busiest = stats.received_history.iter().copied().fold(64.0 * 1024.0, f32::max);
+
+    let mut cards = vec![
+        Card {
+            name: t("CPU", "Процессор"),
+            symbol: icons::MEMORY,
+            form: Form::Cookie(9),
+            level: format!("{:.0}%", stats.cpu * 100.0),
+            detail: joined([degrees(stats.temperature), clock]),
+            history: stats.cpu_history.clone(),
+            color: c.primary,
+            ink: c.on_primary,
+            order: Some(Order::Processor),
+            cores: &stats.cores,
+        },
+        Card {
+            name: t("Memory", "Память"),
+            symbol: icons::MEMORY_ALT,
+            form: Form::Clover(4),
+            level: format!("{:.0}%", stats.memory() * 100.0),
+            detail: of(stats.memory_used, stats.memory_total),
+            history: stats.memory_history.clone(),
+            color: c.tertiary,
+            ink: c.on_tertiary,
+            order: Some(Order::Memory),
+            cores: &[],
+        },
+    ];
+
+    if let Some(card) = &processes.card {
+        cards.push(Card {
+            name: t("Graphics", "Видеокарта"),
+            symbol: icons::DEVELOPER_BOARD,
+            form: Form::Cookie(6),
+            level: format!("{:.0}%", card.load * 100.0),
+            detail: joined([degrees(card.temperature), (card.memory.1 > 0).then(|| of(card.memory.0, card.memory.1))]),
+            history: processes.card_history.clone(),
+            color: c.secondary,
+            ink: c.on_secondary,
+            order: None,
+            cores: &[],
+        });
+    }
+
+    cards.push(Card {
+        name: t("Network", "Сеть"),
+        symbol: icons::SWAP_VERT,
+        form: Form::Circle,
+        level: speed(stats.received),
+        detail: format!("↑ {}", speed(stats.sent)),
+        history: stats.received_history.iter().map(|value| value / busiest).collect(),
+        color: c.secondary,
+        ink: c.on_secondary,
+        order: None,
+        cores: &[],
+    });
+
+    // on a narrow window they stand in two rows
+    let across = if width >= cards.len() as f32 * 190.0 { cards.len() } else { 2 };
+
+    let mut rows: Items = Vec::new();
+    let mut cards = cards.into_iter().peekable();
+
+    while cards.peek().is_some() {
+        let row: Vec<Card> = cards.by_ref().take(across).collect();
+
+        // one that is left over takes the whole row
+        let each = ((width - GAP * (row.len() - 1) as f32) / row.len() as f32).floor();
+
+        let row = row.into_iter().map(|item| {
+            let chosen = item.order.is_some_and(|known| known == order);
+
+            Box::new(card(c, item, each, chosen)) as Box<dyn Widget>
+        });
+
+        rows.push(Box::new(Row::new(row.collect()).gap(GAP)));
+    }
+
+    let height = rows.len() as f32 * (CARD + GAP) - GAP;
+
+    (Column::new(rows).gap(GAP), height)
+}
+
+fn card(c: &Scheme, card: Card, width: f32, chosen: bool) -> Rectangle {
+    const PAD: f32 = 14.0;
+    const BADGE: f32 = 36.0;
+    const GRAPH: f32 = 46.0;
+
+    let id = format!("tasks card {}", card.name);
+
+    let part = glide(format!("{id} chosen"), if chosen { 1.0 } else { 0.0 }, QUICK);
+
+    let base = mix(surface::inner(c.surface_container), c.secondary_container, part);
+    let ink = mix(c.on_surface, c.on_secondary_container, part);
+    let quiet = mix(c.on_surface_variant, c.on_secondary_container, part);
+
+    let values: Vec<f32> = card.history.iter().copied().collect();
+
+    let badge = ui::badge(card.symbol, card.form, BADGE, card.color, card.ink);
+
+    let mut head: Items = vec![Box::new(badge), Box::new(strong(card.name, BODY, ink))];
+
+    // a bar for every thread, as long as they can be told apart
+    let room = width - PAD * 2.0 - BADGE - 10.0 - width_of(&strong(card.name, BODY, ink)) - 16.0;
+
+    if !card.cores.is_empty() && card.cores.len() as f32 * 6.0 <= room {
+        let bars = card.cores.iter().map(|load| {
+            let tall = 4.0 + load.clamp(0.0, 1.0) * 18.0;
+
+            let bar = Rectangle::new().width(4.0).height(tall).radius(2.0).fill(if *load > 0.9 { c.error } else { card.color });
+
+            Box::new(Rectangle::new().width(4.0).height(22.0).align_child(Center, End).child(bar)) as Box<dyn Widget>
+        });
+
+        let wide = card.cores.len() as f32 * 6.0 - 2.0;
+
+        head.push(Box::new(ui::space((room - 4.0 - wide).max(0.0), 1.0)));
+        head.push(Box::new(Row::new(bars.collect()).gap(2.0)));
+    }
+
+    let detail = text(card.detail, SMALL, quiet);
+
+    let number = strong(card.level, 26.0, ink);
+
+    let words = Rectangle::new().width(width - PAD * 2.0).height(32.0).child(
+        Row::new(children![number, Rectangle::new().width(Parent).height(20.0).align_child(End, Center).child(detail.elide())])
+            .gap(10.0)
+            .align(Center)
+            .width(Parent),
+    );
+
+    let layers = children![
+        ui::at(0.0, CARD - GRAPH, Rectangle::new().width(width).height(GRAPH).child(graph(&values, HISTORY, width, GRAPH, card.color, alpha(card.color, 0.22)))),
+        ui::at(PAD, 12.0, Rectangle::new().width(width - PAD * 2.0).height(BADGE).child(Row::new(head).gap(10.0).align(Center))),
+        ui::at(PAD, 12.0 + BADGE + 4.0, words),
+    ];
+
+    let body = Rectangle::new()
+        .width(width)
+        .height(CARD)
+        .radius(ui::squeezed(&id, 24.0, 16.0))
+        .clip()
+        .fill(if card.order.is_some() { lit(&id, base, ink) } else { base })
+        .child(Stack::new(layers));
+
+    match card.order {
+        Some(order) => ui::tap(body, &id, move || Tasks::write().order = order),
+        None => body,
+    }
+}
+
+/// A program with all its processes.
+#[derive(Clone)]
+struct Program {
+    key: String,
+    name: String,
+    icon: Option<PathBuf>,
+    cpu: f32,
+    memory: u64,
+    /// The busiest come first.
+    parts: Vec<Process>,
+}
+
+fn grouped(list: &[Process]) -> Vec<Program> {
+    let mut groups: Vec<Program> = Vec::new();
 
     for process in list {
-        match groups.iter_mut().find(|(known, _)| known.name == process.name) {
-            Some((known, count)) => {
-                known.cpu += process.cpu;
-                known.memory += process.memory;
-                // the oldest process is the one that owns the others
-                known.pid = known.pid.min(process.pid);
+        let at = groups.iter().position(|known| known.key == process.program).unwrap_or_else(|| {
+            groups.push(Program {
+                key: process.program.clone(),
+                name: process.program.clone(),
+                icon: None,
+                cpu: 0.0,
+                memory: 0,
+                parts: Vec::new(),
+            });
 
-                *count += 1;
-            }
-            None => groups.push((process.clone(), 1)),
-        }
+            groups.len() - 1
+        });
+
+        let group = &mut groups[at];
+
+        group.cpu += process.cpu;
+        group.memory += process.memory;
+        group.parts.push(process.clone());
     }
 
     groups
@@ -148,221 +360,247 @@ fn grouped(list: &[Process]) -> Vec<(Process, usize)> {
 fn programs(c: &Scheme, width: f32, height: f32) -> Rectangle {
     let tasks = Tasks::read();
     let processes = Processes::read();
-    let stats = Stats::read();
+    let apps = Apps::read();
 
-    let cores = stats.cores.len().max(1) as f32;
+    let cores = Stats::read().cores.len().max(1) as f32;
 
     let mut groups = grouped(&processes.list);
 
-    if !tasks.query.is_empty() {
-        groups.retain(|(process, _)| {
-            process.name.to_lowercase().contains(&tasks.query) || process.command.to_lowercase().contains(&tasks.query)
+    for group in &mut groups {
+        group.icon = app_icon(&apps, &group.key);
+
+        if group.icon.is_some() {
+            group.name = window_name(&apps, &group.key, "");
+        }
+
+        group.parts.sort_by(|one, other| {
+            let load = other.cpu.partial_cmp(&one.cpu).unwrap_or(Ordering::Equal);
+
+            if tasks.order == Order::Memory { other.memory.cmp(&one.memory) } else { load.then(other.memory.cmp(&one.memory)) }
         });
     }
 
-    groups.sort_by(|(first, _), (second, _)| {
-        let order = match tasks.order {
-            Order::Processor => second.cpu.partial_cmp(&first.cpu).unwrap_or(Ordering::Equal),
-            Order::Memory => second.memory.cmp(&first.memory),
-            Order::Name => Ordering::Equal,
-        };
+    // what was searched for is found wherever it is
+    if tasks.query.is_empty() {
+        let some = groups.iter().any(|group| group.icon.is_some());
 
-        order.then_with(|| first.name.to_lowercase().cmp(&second.name.to_lowercase()))
-    });
-
-    const NUMBER: f32 = 130.0;
-
-    let column = |order: Order, label: &str, size: Option<f32>| {
-        let id = format!("tasks order {label}");
-
-        let chosen = tasks.order == order;
-
-        let label = strong(label, SMALL, if chosen { c.primary } else { c.on_surface_variant });
-
-        // the arrow says which column the list is sorted by
-        let label: Box<dyn Widget> = if chosen {
-            Box::new(Row::new(children![label, ui::icon(icons::ARROW_DOWNWARD, 16.0, c.primary)]).gap(2.0).align(Center))
-        } else {
-            Box::new(label)
-        };
-
-        let cell = match size {
-            Some(size) => Rectangle::new().width(size).height(36.0).align_child(End, Center),
-            None => ui::fill_width(36.0).align_child(Start, Center),
-        };
-
-        ui::tap(cell.child(Row::new(vec![label])), &id, move || Tasks::write().order = order)
-    };
-
-    let header = Row::new(children![
-        ui::space(14.0, 1.0),
-        column(Order::Name, t("Name", "Название"), None),
-        column(Order::Processor, t("Processor", "Процессор"), Some(NUMBER)),
-        column(Order::Memory, t("Memory", "Память"), Some(NUMBER)),
-        ui::space(14.0, 1.0),
-    ])
-    .width(Parent);
-
-    let mut rows: Items = Vec::new();
-
-    let selected = tasks.selected.and_then(|pid| groups.iter().find(|(process, _)| process.pid == pid));
-
-    for (process, count) in groups.iter().take(200) {
-        let pid = process.pid;
-
-        let share = process.cpu / cores * 100.0;
-
-        let number = |text: String, strong: bool| {
-            Rectangle::new().width(NUMBER).height(24.0).align_child(End, Center).child(ui::text(
-                text,
-                BODY,
-                if strong { c.on_surface } else { c.on_surface_variant },
-            ))
-        };
-
-        let name = if *count > 1 { format!("{} ({count})", process.name) } else { process.name.clone() };
-
-        let row = Row::new(children![
-            ui::fill_width(24.0).align_child(Start, Center).child(text(name, BODY, c.on_surface).elide()),
-            number(decimal(share), share > 5.0),
-            number(size_text(process.memory as f64), process.memory > 1 << 30),
-        ])
-        .width(Parent);
-
-        rows.push(Box::new(ui::list_row(c, &format!("process {pid}"), tasks.selected == Some(pid), 42.0, row, move |_| {
-            let mut tasks = Tasks::write();
-
-            tasks.selected = if tasks.selected == Some(pid) { None } else { Some(pid) };
-        })));
-    }
-
-    let footer: Option<Rectangle> = selected.map(|(process, _)| {
-            let pid = process.pid;
-            let name = process.name.clone();
-
-            // a program that ignored the first request can be ended without asking
-            let stubborn = tasks.asked.is_some_and(|(asked, at)| asked == pid && at.elapsed() > Duration::from_secs(2));
-
-            let label = if stubborn { t("End without saving", "Завершить без сохранения") } else { t("End task", "Завершить") };
-
-            let finish = ui::button(c, "tasks end", None, label, Look::Filled, move || {
-                for process in Processes::read().list.iter().filter(|process| process.name == name) {
-                    if stubborn || process.pid == pid {
-                        end(process.pid, stubborn);
-                    }
-                }
-
-                Tasks::write().asked = Some((pid, Instant::now()));
-            });
-
-            ui::fill_width(ui::BUTTON).child(ui::spread(
-                Rectangle::new()
-                    .width(width - ui::width_of(&finish) - 20.0)
-                    .height(ui::BUTTON)
-                    .align_child(Start, Center)
-                    .child(text(process.command.as_str(), SMALL, c.on_surface_variant).elide()),
-                finish,
-            ))
-    });
-
-    // the card ends with its last row, and gives way to the button when a program is chosen
-    let most = height - if footer.is_some() { ui::BUTTON + 12.0 } else { 0.0 };
-
-    let table = if rows.is_empty() { 240.0 } else { 6.0 + 36.0 + rows.len() as f32 * 42.0 + 8.0 }.min(most);
-
-    let list: Box<dyn Widget> = if rows.is_empty() {
-        Box::new(ui::empty(c, icons::SEARCH, t("Nothing found", "Ничего не найдено"), ""))
+        groups.retain(|group| tasks.all || !some || group.icon.is_some());
     } else {
-        Box::new(ScrollArea::new("processes", Column::new(rows).width(Parent)))
-    };
+        groups.retain(|group| {
+            let fits = |text: &str| text.to_lowercase().contains(&tasks.query);
 
-    let table = Rectangle::new()
-        .width(width)
-        .height(table)
-        .radius(24.0)
-        .fill(ui::surface::inner(c.surface_container))
-        .clip()
-        .padding(Padding { top: 6.0, right: 8.0, bottom: 0.0, left: 8.0 })
-        .child(
-            Column::new(vec![
-                Box::new(header),
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(table - 6.0 - 36.0)
-                        .child(Column::new(vec![list]).width(Parent).height(Parent)),
-                ),
-            ])
-            .width(Parent),
-        );
-
-    let mut parts: Items = vec![Box::new(table)];
-
-    if let Some(footer) = footer {
-        parts.push(Box::new(footer));
+            fits(&group.name) || group.parts.iter().any(|part| fits(&part.name) || part.pid.to_string() == tasks.query)
+        });
     }
 
-    Rectangle::new().width(width).height(height).child(Column::new(parts).gap(12.0).width(Parent))
+    groups.sort_by(|one, other| {
+        let load = other.cpu.partial_cmp(&one.cpu).unwrap_or(Ordering::Equal);
+        let memory = other.memory.cmp(&one.memory);
+
+        let order = if tasks.order == Order::Memory { memory } else { load.then(memory) };
+
+        order.then_with(|| one.name.to_lowercase().cmp(&other.name.to_lowercase()))
+    });
+
+    // nothing jumps away from under the pointer
+    let steady = motion::hovered().starts_with("process ");
+
+    ORDER.with_borrow_mut(|order| {
+        if steady {
+            let place = |group: &Program| order.iter().position(|key| *key == group.key).unwrap_or(usize::MAX);
+
+            groups.sort_by_key(place);
+        } else {
+            *order = groups.iter().map(|group| group.key.clone()).collect();
+        }
+    });
+
+    if groups.is_empty() {
+        // the first look takes a moment, and then there is always something
+        let nothing: Rectangle = if processes.list.is_empty() {
+            ui::boxed(width, height.min(200.0), ui::loader(40.0, c.primary))
+        } else {
+            ui::empty(c, icons::SEARCH_OFF, t("Nothing found", "Ничего не найдено"), "")
+        };
+
+        return Rectangle::new().width(width).height(height).align_child(Center, Start).child(nothing);
+    }
+
+    let most = groups.iter().map(|group| group.memory).max().unwrap_or(1).max(1) as f32;
+
+    let rows: Vec<Rectangle> =
+        groups.iter().take(150).map(|group| program(c, group, width, (cores, most), tasks.opened == group.key, &tasks.asked)).collect();
+
+    let mut list: Items = vec![Box::new(ui::rows(rows))];
+
+    list.push(Box::new(ui::space(1.0, EDGE)));
+
+    Rectangle::new().width(width).height(height).child(ScrollArea::new("processes", Column::new(list).width(Parent)))
 }
 
-fn load(c: &Scheme, width: f32, height: f32) -> Rectangle {
-    const PADDING: f32 = 16.0;
-    const CORE: f32 = 28.0;
-    const GAP: f32 = 24.0;
+/// A share with one digit after the point, or the comma.
+fn decimal(share: f32) -> String {
+    let share = format!("{share:.1}%");
 
-    let stats = Stats::read();
+    if russian() { share.replace('.', ",") } else { share }
+}
 
-    let columns = if width > 700.0 { 4 } else { 2 };
+fn count_text(count: usize) -> String {
+    let word = if russian() { plural(count as u64, "процесс", "процесса", "процессов") } else { "processes" };
 
-    let inside = width - PADDING * 2.0;
-    let column_width = ((inside - GAP * (columns - 1) as f32) / columns as f32).floor();
+    format!("{count} {word}")
+}
 
-    let mut rows: Items = Vec::new();
+fn program(
+    c: &Scheme,
+    group: &Program,
+    width: f32,
+    (cores, most): (f32, f32),
+    opened: bool,
+    asked: &Option<(String, Instant)>,
+) -> Rectangle {
+    const PAD: f32 = 14.0;
+    const PICTURE: f32 = 32.0;
 
-    for (row_index, chunk) in stats.cores.chunks(columns).enumerate() {
-        let mut row: Items = Vec::new();
+    let id = format!("process {}", group.key);
 
-        for (index, load) in chunk.iter().enumerate() {
-            let number = row_index * columns + index + 1;
+    let picture = match &group.icon {
+        Some(path) => ui::tint::picture(c, path, PICTURE),
+        None => ui::stand_in(c, &group.key, PICTURE),
+    };
 
-            let load_text = text(format!("{:.0}%", load * 100.0), SMALL, c.on_surface);
+    // the number over a line that shows how much of all it is
+    let number = |value: String, share: f32, color: Color| {
+        let lively = share > 0.005;
 
-            row.push(Box::new(
-                Row::new(children![
-                    Rectangle::new().width(24.0).height(CORE).align_child(Start, Center).child(text(
-                        number.to_string(),
-                        SMALL,
-                        c.on_surface_variant
-                    )),
-                    meter(*load, column_width - 24.0 - 40.0, 6.0, c.primary, c.surface_container_highest),
-                    Rectangle::new().width(40.0).height(CORE).align_child(End, Center).child(load_text),
-                ])
-                .align(Center),
-            ));
-        }
+        let ink = if lively { c.on_surface } else { c.on_surface_variant };
 
-        rows.push(Box::new(Row::new(row).gap(GAP)));
+        Rectangle::new().width(NUMBER).height(ROW).align_child(End, Center).child(
+            Column::new(children![
+                Rectangle::new().width(NUMBER - 24.0).height(18.0).align_child(End, Center).child(strong(value, 14.0, ink)),
+                meter(share, NUMBER - 24.0, 4.0, color, c.surface_container_highest),
+            ])
+            .gap(4.0),
+        )
+    };
+
+    let share = group.cpu / cores;
+
+    let room = width - PAD * 2.0 - PICTURE - 14.0 - NUMBER * 2.0 - 40.0 - 8.0;
+
+    let count = if group.parts.len() > 1 { count_text(group.parts.len()) } else { String::new() };
+
+    let stubborn = asked.as_ref().is_some_and(|(key, at)| *key == group.key && at.elapsed() > Duration::from_secs(3));
+
+    // it only shows where it can be used, so the list stays calm
+    let near = motion::is_hovered(&id) || motion::is_hovered(&format!("{id} end")) || opened || stubborn;
+
+    let amount = glide(format!("{id} near"), if near { 1.0 } else { 0.0 }, QUICK);
+
+    let (key, pids) = (group.key.clone(), group.parts.iter().map(|part| part.pid).collect::<Vec<_>>());
+
+    let look = if stubborn { Look::Filled } else { Look::Plain };
+
+    let finish = ui::icon_button(c, &format!("{id} end"), if stubborn { icons::DANGEROUS } else { icons::CLOSE }, 36.0, look, move || {
+        close(&key, &pids, stubborn);
+    });
+
+    let line = Row::new(children![
+        picture,
+        ui::space(14.0, 1.0),
+        Rectangle::new().width(room).height(ROW).align_child(Start, Center).child(ui::two_lines(c, &group.name, &count)),
+        number(decimal(share * 100.0), share, if share > 0.5 { c.error } else { c.primary }),
+        number(size_text(group.memory as f64), group.memory as f32 / most, c.tertiary),
+        Rectangle::new().width(40.0).height(36.0).align_child(End, Center).opacity(amount).child(finish),
+    ])
+    .align(Center);
+
+    let line = Rectangle::new().width(width - PAD * 2.0).height(ROW).align_child(Start, Center).child(line);
+
+    let shown = group.parts.iter().take(PARTS);
+
+    let below = if opened { shown.len() as f32 * PART + 10.0 } else { 0.0 };
+    let height = ROW + glide(format!("{id} height"), below, STEADY);
+
+    let mut layers: Items = vec![Box::new(line)];
+
+    if height > ROW {
+        let parts = shown.map(|process| Box::new(part(c, process, width - PAD * 2.0, cores)) as Box<dyn Widget>);
+
+        layers.push(Box::new(Column::new(parts.collect())));
     }
 
-    let cores = PADDING * 2.0 + 20.0 + 8.0 + rows.len() as f32 * CORE;
+    let key = group.key.clone();
 
-    // the charts share what the cores leave
-    let graph = ((height - cores - 8.0 - charts_height(0.0)) / 3.0).max(48.0);
+    let base = surface::inner(if opened { c.surface_container_high } else { c.surface_container });
 
-    let title = format!("{}: {}", t("Threads", "Потоки"), stats.cores.len());
+    ui::tap(
+        ui::fill_width(height)
+            .clip()
+            .fill(lit(&id, base, c.on_surface))
+            .padding(Padding { left: PAD, right: PAD, ..Default::default() })
+            .align_child(Start, Start)
+            .child(Column::new(layers)),
+        &id,
+        move || {
+            let mut tasks = Tasks::write();
 
-    let cores = ui::group(c, width, cores, PADDING).child(
-        Column::new(children![
-            ui::fill_width(20.0).child(strong(title, BODY, c.on_surface)),
-            Column::new(rows),
+            tasks.opened = if tasks.opened == key { String::new() } else { key.clone() };
+        },
+    )
+}
+
+/// One process of a program that was opened up.
+fn part(c: &Scheme, process: &Process, width: f32, cores: f32) -> Rectangle {
+    const PID: f32 = 70.0;
+
+    let id = format!("process part {}", process.pid);
+    let pid = process.pid;
+
+    let number = |value: String| {
+        Rectangle::new().width(NUMBER).height(PART).align_child(End, Center).child(text(value, SMALL, c.on_surface_variant))
+    };
+
+    let finish = Rectangle::new()
+        .width(28.0)
+        .height(28.0)
+        .radius(ui::squeezed(&id, 14.0, 8.0))
+        .fill(lit(&id, alpha(c.on_surface, 0.0), c.on_surface))
+        .align_child(Center, Center)
+        .child(icon(icons::CLOSE, 16.0, c.on_surface_variant));
+
+    let finish = ui::tap(finish, &id, move || end(pid, false));
+
+    let said = if process.command.is_empty() { process.name.as_str() } else { process.command.as_str() };
+
+    Rectangle::new().width(width).height(PART).align_child(Start, Center).child(
+        Row::new(children![
+            Rectangle::new().width(PID).height(PART).align_child(Start, Center).child(text(pid.to_string(), SMALL, c.on_surface_variant)),
+            Rectangle::new()
+                .width(width - PID - NUMBER * 2.0 - 40.0)
+                .height(PART)
+                .align_child(Start, Center)
+                .child(text(said, SMALL, c.on_surface).elide()),
+            number(decimal(process.cpu / cores * 100.0)),
+            number(size_text(process.memory as f64)),
+            Rectangle::new().width(36.0).height(PART).align_child(End, Center).child(finish),
         ])
-        .gap(8.0),
-    );
+        .align(Center),
+    )
+}
 
-    Rectangle::new().width(width).height(height).child(ScrollArea::new(
-        "load",
-        Column::new(children![charts(c, width, graph), cores]).gap(8.0).width(Parent),
-    ))
+/// Asks a program to close, and ends all of it when it has been asked before.
+fn close(key: &str, pids: &[u32], stubborn: bool) {
+    // the oldest process is the one that owns the others
+    let first = pids.iter().min().copied();
+
+    for pid in pids {
+        if stubborn || Some(*pid) == first {
+            end(*pid, stubborn);
+        }
+    }
+
+    Tasks::write().asked = Some((String::from(key), Instant::now()));
 }
 
 #[cfg(test)]
@@ -371,17 +609,22 @@ mod tests {
 
     #[test]
     fn processes_of_one_program_add_up() {
-        let process = |pid, name: &str, cpu, memory| Process {
+        let process = |pid, name: &str, program: &str, cpu, memory| Process {
             pid,
             name: String::from(name),
+            program: String::from(program),
             command: String::new(),
             cpu,
             memory,
         };
 
-        let groups = grouped(&[process(20, "web", 0.5, 10), process(9, "web", 0.25, 5), process(3, "sh", 0.0, 1)]);
+        let groups = grouped(&[
+            process(20, "Isolated Web Co", "web", 0.5, 10),
+            process(9, "web", "web", 0.25, 5),
+            process(3, "sh", "sh", 0.0, 1),
+        ]);
 
         assert_eq!(groups.len(), 2);
-        assert_eq!((groups[0].0.pid, groups[0].0.memory, groups[0].1), (9, 15, 2));
+        assert_eq!((groups[0].memory, groups[0].parts.len(), groups[0].cpu), (15, 2, 0.75));
     }
 }

@@ -7,7 +7,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 
-# only the glyphs named in src/ui/icons.rs are kept
+# plugins may ask for any glyph, so the filled font keeps all of them, and the names to find them by.
+# Of the outlined one only what is named in src/ui/icons.rs is kept
+sort "$codepoints" >"$root/assets/symbols.txt"
 points=$(sed -n 's/.*"\(\\u{\([0-9a-f]*\)}\)".*/\2/p' "$root/src/ui/icons.rs" | sort -u | paste -sd,)
 
 # most icons are drawn at 18 to 24 pixels, so they are cut for that size: opsz 20, and heavy enough to
@@ -15,7 +17,8 @@ points=$(sed -n 's/.*"\(\\u{\([0-9a-f]*\)}\)".*/\2/p' "$root/src/ui/icons.rs" | 
 for style in Outline:0:500 Fill:1:600; do
     name=${style%%:*} weight=${style##*:} fill=${style#*:}
     fill=${fill%:*}
-    pyftsubset "$symbols" --unicodes="$points" --layout-features='' --output-file="$work/$name.ttf"
+    [ "$name" = Outline ] && kept=$points || kept=U+E000-F8FF,U+F0000-FFFFD
+    pyftsubset "$symbols" --unicodes="$kept" --layout-features='' --output-file="$work/$name.ttf"
     fonttools varLib.instancer -q "$work/$name.ttf" FILL="$fill" GRAD=0 opsz=20 wght="$weight" -o "$work/$name-static.ttf"
     python3 -I "$root/tools/rename-font.py" "$work/$name-static.ttf" "Amend4 Symbols $name" "$root/assets/fonts/Amend4Symbols-$name.ttf"
 done

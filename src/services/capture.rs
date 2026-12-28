@@ -1,24 +1,407 @@
-//! Screenshots, recordings, text and codes from the screen, with the usual Wayland programs.
+//! Screenshots, recordings, text, codes and colours from the screen. The screen is frozen first, so
+//! what is chosen on it is what was there, and choosing happens in [`crate::shell::capture`].
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use amane::Service;
+use amane::{Animation, Color, Service};
 use chrono::Local;
 
+use crate::config::Settings;
 use crate::i18n::t;
 use crate::paths;
+use crate::state::Panels;
+use crate::ui::motion;
 
-use super::{has, quote};
+use super::frames::{Area, Frame};
+use super::marks::{Mark, Tool, render};
+use super::notify::{self, Note};
+use super::places::{Place, places};
+use super::{has, quote, snapshots, windows};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// What the screen was frozen for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Shot {
+    #[default]
     Region,
     Screen,
     Edit,
     Text,
     Code,
+    Color,
+    Record,
+}
+
+/// What to do with the chosen area.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Act {
+    Copy,
+    Save,
+    Text,
+    Code,
+    Record,
+}
+
+/// A monitor as it was when it was frozen.
+#[derive(Clone)]
+pub struct Still {
+    pub path: PathBuf,
+    pub frame: Arc<Frame>,
+    pub size: (f32, f32),
+    pub places: Vec<Place>,
+}
+
+impl Still {
+    pub fn scale(&self) -> f32 {
+        self.frame.width as f32 / self.size.0
+    }
+
+    pub fn whole(&self) -> Area {
+        Area::new(0.0, 0.0, self.size.0, self.size.1)
+    }
+
+    /// The window in front at this point.
+    pub fn window_at(&self, x: f32, y: f32) -> Option<&Place> {
+        self.places.iter().rev().find(|place| place.area.holds(x, y))
+    }
+
+    pub fn color_at(&self, x: f32, y: f32) -> Color {
+        let at = |value: f32, most: usize| ((value * self.scale()) as usize).min(most.saturating_sub(1));
+
+        let [red, green, blue] = self.frame.at(at(x, self.frame.width), at(y, self.frame.height));
+
+        Color::rgb(red, green, blue)
+    }
+}
+
+/// The frozen screen, what is chosen on it and what is drawn there.
+pub struct Capture {
+    pub shot: Shot,
+    pub stills: HashMap<String, Still>,
+    /// The monitor the area is on.
+    pub output: String,
+    /// Nothing chosen means all of it.
+    pub area: Option<Area>,
+    pub tool: Option<Tool>,
+    pub ink: usize,
+    pub marks: Vec<Mark>,
+    pub shown: Animation,
+    busy: bool,
+}
+
+impl Service for Capture {
+    fn new() -> Self {
+        let _ = std::fs::remove_dir_all(folder());
+
+        Self {
+            shot: Shot::Region,
+            stills: HashMap::new(),
+            output: String::new(),
+            area: None,
+            tool: None,
+            ink: 0,
+            marks: Vec::new(),
+            shown: motion::animation(220),
+            busy: false,
+        }
+    }
+
+    fn listen() {}
+}
+
+fn folder() -> PathBuf {
+    paths::runtime("capture")
+}
+
+static SERIAL: AtomicU32 = AtomicU32::new(0);
+
+impl Capture {
+    pub fn open(&self) -> bool {
+        !self.stills.is_empty()
+    }
+
+    fn still(&self) -> Option<&Still> {
+        self.stills.get(&self.output).or_else(|| self.stills.values().next())
+    }
+
+    /// Lets go of the screen and hands over what was on it.
+    fn close() -> Self {
+        let mut capture = Self::write();
+
+        let mut taken = Self::new_like(&capture);
+
+        std::mem::swap(&mut *capture, &mut taken);
+
+        taken
+    }
+
+    // the files stay for as long as the picture may still be needed
+    fn new_like(old: &Self) -> Self {
+        Self {
+            shot: old.shot,
+            stills: HashMap::new(),
+            output: String::new(),
+            area: None,
+            tool: None,
+            ink: old.ink,
+            marks: Vec::new(),
+            shown: motion::animation(220),
+            busy: false,
+        }
+    }
+
+    fn clean(&self) {
+        for still in self.stills.values() {
+            let _ = std::fs::remove_file(&still.path);
+        }
+    }
+
+    pub fn cancel() {
+        let old = Self::close();
+
+        old.clean();
+    }
+}
+
+/// Freezes the screen, to choose something on it.
+fn freeze(shot: Shot) {
+    if missing(&["grim"]) {
+        return;
+    }
+
+    {
+        let mut capture = Capture::write();
+
+        if capture.busy || capture.open() {
+            return;
+        }
+
+        capture.busy = true;
+        capture.shot = shot;
+    }
+
+    std::thread::spawn(move || {
+        // whatever asked for this goes out of the picture first
+        Panels::clear();
+
+        let frames = snapshots::grab();
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+
+        let stills: HashMap<String, Still> = std::thread::scope(|scope| {
+            let threads: Vec<_> = frames
+                .into_iter()
+                .map(|(output, frame, size)| {
+                    scope.spawn(move || {
+                        let path = folder().join(format!("{serial}-{output}.png"));
+
+                        frame.save(&path, true).ok()?;
+
+                        let places = places(&output, &frame, size);
+
+                        Some((output, Still { path, frame: Arc::new(frame), size, places }))
+                    })
+                })
+                .collect();
+
+            threads.into_iter().filter_map(|thread| thread.join().ok().flatten()).collect()
+        });
+
+        let failed = stills.is_empty();
+
+        let mut capture = Capture::write();
+
+        capture.busy = false;
+        capture.output = crate::state::focused_output();
+        capture.stills = stills;
+        capture.tool = if shot == Shot::Edit { Some(Tool::Pen) } else { None };
+        capture.shown = motion::animation(220);
+        capture.shown.to(1.0);
+
+        drop(capture);
+
+        if failed {
+            tell(t("The screen could not be captured", "Не удалось снять экран"), "");
+        }
+    });
+}
+
+pub fn screenshot(shot: Shot) {
+    if shot != Shot::Screen {
+        freeze(shot);
+
+        return;
+    }
+
+    if missing(&["grim", "wl-copy"]) {
+        return;
+    }
+
+    // no need to show anything for this one
+    std::thread::spawn(move || {
+        Panels::clear();
+
+        let focused = crate::state::focused_output();
+
+        let mut frames = snapshots::grab();
+
+        let at = frames.iter().position(|(name, ..)| *name == focused).unwrap_or(0);
+
+        if at < frames.len() {
+            deliver(&frames.swap_remove(at).1, true);
+        }
+    });
+}
+
+/// Does something with the chosen area and lets go of the screen.
+pub fn finish(act: Act) {
+    let needed: &[&str] = match act {
+        Act::Copy => &["wl-copy"],
+        Act::Save => &[],
+        Act::Text => &["tesseract", "wl-copy"],
+        Act::Code => &["zbarimg", "wl-copy"],
+        Act::Record => &["wf-recorder"],
+    };
+
+    let absent = missing(needed);
+
+    let capture = Capture::close();
+
+    if absent {
+        capture.clean();
+
+        return;
+    }
+
+    std::thread::spawn(move || {
+        if let Some(still) = capture.still() {
+            let area = capture.area.unwrap_or(still.whole());
+
+            match act {
+                Act::Copy => deliver(&render(&still.frame, area, still.scale(), &capture.marks), true),
+                Act::Save => deliver(&render(&still.frame, area, still.scale(), &capture.marks), false),
+                Act::Text | Act::Code => read(&render(&still.frame, area, still.scale(), &[]), act),
+                Act::Record => record(&capture.output, capture.area),
+            }
+        }
+
+        capture.clean();
+    });
+}
+
+/// Copies a picture and saves it, as far as that is wanted, and says so.
+fn deliver(picture: &Frame, copy: bool) {
+    let settings = Settings::read().config.capture.clone();
+
+    let keep = settings.keep || !copy;
+
+    let folder = if keep { paths::expand(&settings.folder) } else { folder() };
+
+    let path = folder.join(format!("{}.png", stamp()));
+
+    if let Err(error) = picture.save(&path, false) {
+        tell(t("The screenshot could not be saved", "Не удалось сохранить снимок"), &error.to_string());
+
+        return;
+    }
+
+    let file = quote(&path.to_string_lossy());
+
+    if copy {
+        amane::spawn(&format!("wl-copy -t image/png < {file}"));
+    }
+
+    let title = if copy { t("Screenshot copied", "Снимок скопирован") } else { t("Screenshot saved", "Снимок сохранён") };
+
+    if !keep {
+        Note::new(title, "").picture(&path).send();
+
+        return;
+    }
+
+    let old = path.clone();
+
+    // only ever deletes the file that was just made
+    about(title, &path)
+        .picture(&path)
+        .action("delete", t("Delete", "Удалить"), move || drop(std::fs::remove_file(&old)))
+        .send();
+}
+
+/// Says that a file was made, with the ways to get to it.
+fn about(title: &str, file: &Path) -> Note {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+
+    let folder = file.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let file = file.to_path_buf();
+
+    Note::new(title, &name)
+        .action("default", t("Open", "Открыть"), move || notify::open(&file))
+        .action("folder", t("Show in folder", "Показать в папке"), move || notify::open(&folder))
+}
+
+/// Finds text or a code in a picture and copies it.
+fn read(picture: &Frame, act: Act) {
+    let path = folder().join("read.png");
+
+    if picture.save(&path, true).is_err() {
+        return;
+    }
+
+    let file = quote(&path.to_string_lossy());
+
+    // every language that is installed, apart from the one that only finds the direction of text
+    let command = if act == Act::Text {
+        format!("tesseract {file} - -l \"$(tesseract --list-langs | tail -n +2 | grep -vx osd | paste -sd+)\" 2>/dev/null")
+    } else {
+        format!("zbarimg -q --raw {file}")
+    };
+
+    let found = amane::output(&command);
+    let found = found.trim();
+
+    let _ = std::fs::remove_file(&path);
+
+    if found.is_empty() {
+        let nothing = if act == Act::Text { t("No text found", "Текст не найден") } else { t("No code found", "Код не найден") };
+
+        tell(nothing, "");
+
+        return;
+    }
+
+    amane::spawn(&format!("printf %s {} | wl-copy", quote(found)));
+
+    tell(if act == Act::Text { t("Text copied", "Текст скопирован") } else { t("Code copied", "Код скопирован") }, found);
+}
+
+/// Copies the colour of a point.
+pub fn take_color(color: Color) {
+    Capture::cancel();
+
+    if missing(&["wl-copy"]) {
+        return;
+    }
+
+    let hex = color.hex();
+
+    amane::spawn(&format!("printf %s {} | wl-copy", quote(&hex)));
+
+    // the colour itself says more than its name
+    let path = folder().join("color.png");
+
+    let picture = Frame { width: 64, height: 64, pixels: [color.red(), color.green(), color.blue()].repeat(64 * 64) };
+
+    if picture.save(&path, true).is_ok() {
+        Note::new(&hex, t("Copied", "Скопировано")).picture(&path).send();
+    }
+}
+
+pub fn pick_color() {
+    freeze(Shot::Color);
 }
 
 /// The recording in progress.
@@ -43,7 +426,7 @@ impl Service for Recording {
             return false;
         };
 
-        // the recorder can stop by itself, like when picking an area was cancelled
+        // the recorder can stop by itself, like when the disk is full
         if matches!(child.try_wait(), Ok(Some(_))) {
             self.child = None;
             self.started = None;
@@ -65,7 +448,7 @@ impl Recording {
 
 /// Shows a message as a notification of our own.
 pub fn tell(title: &str, body: &str) {
-    amane::spawn(&format!("notify-send -a amend4 {} {}", quote(title), quote(body)));
+    Note::new(title, body).send();
 }
 
 fn missing(programs: &[&str]) -> bool {
@@ -84,114 +467,90 @@ fn stamp() -> String {
     Local::now().format("%Y-%m-%d %H-%M-%S").to_string()
 }
 
-pub fn screenshot(shot: Shot) {
-    let needed: &[&str] = match shot {
-        Shot::Region => &["grim", "slurp", "wl-copy"],
-        Shot::Screen => &["grim", "wl-copy"],
-        Shot::Edit => &["grim", "slurp", "satty"],
-        Shot::Text => &["grim", "slurp", "tesseract", "wl-copy"],
-        Shot::Code => &["grim", "slurp", "zbarimg", "wl-copy"],
-    };
-
-    if missing(needed) {
-        return;
-    }
-
-    let folder = paths::home().join("Pictures/Screenshots");
-    let file = folder.join(format!("{}.png", stamp()));
-
-    let folder = quote(&folder.to_string_lossy());
-    let path = quote(&file.to_string_lossy());
-
-    let saved = quote(t("Screenshot copied", "Снимок скопирован"));
-    let copied = quote(t("Text copied", "Текст скопирован"));
-    let nothing = quote(t("Nothing recognised", "Ничего не распознано"));
-
-    // a moment for the panel that asked to fade away
-    let command = match shot {
-        Shot::Region => format!(
-            "area=$(slurp) && mkdir -p {folder} && grim -g \"$area\" {path} && wl-copy -t image/png < {path} && notify-send -a amend4 -i {path} {saved} {path}"
-        ),
-        Shot::Screen => format!(
-            "sleep 0.4; mkdir -p {folder} && grim {path} && wl-copy -t image/png < {path} && notify-send -a amend4 -i {path} {saved} {path}"
-        ),
-        Shot::Edit => {
-            format!("area=$(slurp) && mkdir -p {folder} && grim -g \"$area\" - | satty -f - -o {path} --copy-command wl-copy")
-        }
-        Shot::Text => format!(
-            "area=$(slurp) && text=$(grim -g \"$area\" - | tesseract - - -l \"$(tesseract --list-langs | grep -xE 'eng|rus' | paste -sd+)\" 2>/dev/null) && [ -n \"$text\" ] && printf %s \"$text\" | wl-copy && notify-send -a amend4 {copied} \"$text\" || {{ [ -n \"$area\" ] && notify-send -a amend4 {nothing}; }}"
-        ),
-        Shot::Code => format!(
-            "area=$(slurp) && text=$(grim -g \"$area\" - | zbarimg -q --raw -) && [ -n \"$text\" ] && printf %s \"$text\" | wl-copy && notify-send -a amend4 {copied} \"$text\" || {{ [ -n \"$area\" ] && notify-send -a amend4 {nothing}; }}"
-        ),
-    };
-
-    amane::spawn(&command);
-}
-
-pub fn pick_color() {
-    if missing(&["hyprpicker", "wl-copy"]) {
-        return;
-    }
-
-    amane::spawn(&format!(
-        "color=$(hyprpicker -a) && [ -n \"$color\" ] && notify-send -a amend4 {} \"$color\"",
-        quote(t("Color copied", "Цвет скопирован"))
-    ));
-}
-
 /// Starts recording the screen or an area, or stops the recording there is.
 pub fn toggle_recording(region: bool) {
-    let mut recording = Recording::write();
+    if stop_recording() {
+        return;
+    }
 
-    if let Some(mut child) = recording.child.take() {
-        recording.started = None;
+    if missing(&["wf-recorder"]) {
+        return;
+    }
 
-        let file = recording.file.clone();
-
-        drop(recording);
-
-        std::thread::spawn(move || {
-            // an interrupt lets the recorder finish the file
-            let _ = Command::new("kill").args(["-INT", &format!("-{}", child.id())]).status();
-            let _ = child.wait();
-
-            if file.is_file() {
-                tell(t("Recording saved", "Запись сохранена"), &file.to_string_lossy());
-            }
-        });
+    if region {
+        freeze(Shot::Record);
 
         return;
     }
+
+    std::thread::spawn(|| {
+        // the menu this was started from should not be the first thing in it
+        Panels::clear();
+
+        record(&crate::state::focused_output(), None);
+    });
+}
+
+fn stop_recording() -> bool {
+    let mut recording = Recording::write();
+
+    let Some(mut child) = recording.child.take() else {
+        return false;
+    };
+
+    recording.started = None;
+
+    let file = recording.file.clone();
 
     drop(recording);
 
-    if missing(if region { &["wf-recorder", "slurp"] } else { &["wf-recorder"] }) {
-        return;
-    }
+    std::thread::spawn(move || {
+        // an interrupt lets the recorder finish the file
+        let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).status();
+        let _ = child.wait();
 
-    let folder = paths::home().join("Videos/Recordings");
+        if file.is_file() {
+            about(t("Recording saved", "Запись сохранена"), &file).send();
+        }
+    });
+
+    true
+}
+
+/// The part of the screen to record, as the recorder wants it: whole numbers, and even sizes, which
+/// is all that video can have.
+fn geometry(area: Area, (x, y): (f64, f64), ours: f64) -> String {
+    let place = |value: f32, origin: f64| (f64::from(value) * ours + origin).round() as i64;
+    let size = |value: f32| ((f64::from(value) * ours).round() as i64 / 2 * 2).max(2);
+
+    format!("{},{} {}x{}", place(area.x, x), place(area.y, y), size(area.width), size(area.height))
+}
+
+fn record(output: &str, area: Option<Area>) {
+    let folder = paths::expand(&Settings::read().config.capture.videos);
     let file = folder.join(format!("{}.mp4", stamp()));
 
-    if std::fs::create_dir_all(&folder).is_err() {
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        tell(t("Recording did not start", "Запись не началась"), &error.to_string());
+
         return;
     }
 
-    let area = if region { "area=$(slurp) && " } else { "" };
-    let option = if region { "-g \"$area\" " } else { "" };
+    let mut command = Command::new("wf-recorder");
 
-    let mut command = Command::new("sh");
+    match area {
+        Some(area) => {
+            command.args(["-g", &geometry(area, windows::origin(output), f64::from(crate::config::scale()))]);
+        }
+        None if !output.is_empty() => {
+            command.args(["-o", output]);
+        }
+        None => {}
+    }
 
-    command
-        .args(["-c", &format!("{area}exec wf-recorder {option}-f {}", quote(&file.to_string_lossy()))])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    let child = command.arg("-f").arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 
-    // its own group, so the interrupt reaches the recorder and not the shell
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-
-    let Ok(child) = command.spawn() else {
+    let Ok(child) = child else {
         return;
     };
 
@@ -200,4 +559,15 @@ pub fn toggle_recording(region: bool) {
     recording.child = Some(child);
     recording.started = Some(Instant::now());
     recording.file = file;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_areas_are_even_and_start_where_the_monitor_does() {
+        assert_eq!(geometry(Area::new(10.0, 20.4, 301.0, 200.0), (1920.0, 0.0), 1.0), "1930,20 300x200");
+        assert_eq!(geometry(Area::new(10.0, 20.0, 100.0, 50.0), (0.0, 0.0), 1.5), "15,30 150x74");
+    }
 }

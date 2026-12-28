@@ -35,6 +35,10 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .keyboard(if panels.open() { Keyboard::Exclusive } else { Keyboard::None })
         .on_key(move |key| panels::key(current, key));
 
+    if panels.waiting() {
+        return window.child(Rectangle::new().width(1.0).height(1.0));
+    }
+
     drop(panels);
 
     let c = Theme::colors();
@@ -58,14 +62,29 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let height = height_of(&panel);
 
     let lift = match spot {
-        Spot::Bar(_) if bottom() => height * (1.0 - scale) / 2.0,
-        Spot::Bar(_) => -height * (1.0 - scale) / 2.0,
+        Spot::Above(_) => height * (1.0 - scale) / 2.0,
+        Spot::Bar(_) | Spot::Under(_) if bottom() => height * (1.0 - scale) / 2.0,
+        Spot::Bar(_) | Spot::Under(_) => -height * (1.0 - scale) / 2.0,
         _ => 0.0,
+    };
+
+    // a menu unfolds from the corner that is at the pointer
+    let (scale, aside, lift) = match spot {
+        Spot::Point(from_x, from_y) => {
+            let scale = 0.7 + 0.3 * motion::spatial(progress);
+
+            let width = crate::ui::width_of(&panel);
+
+            let towards = |at: f32, from: f32, size: f32| if at + 4.0 >= from { -1.0 } else { 1.0 } * size * (1.0 - scale) / 2.0;
+
+            (scale, towards(x, from_x, width), towards(y, from_y, height))
+        }
+        _ => (scale, 0.0, lift),
     };
 
     let place = surface::Spot { x, y, screen: (monitor.width as f32, monitor.height as f32) };
 
-    let panel = surface::mounted(&c, panel, place, 28.0, true).scale(scale).opacity(clear).translate(0.0, lift);
+    let panel = surface::mounted(&c, panel, place, panels::radius(current), true).scale(scale).opacity(clear).translate(aside, lift);
 
     window.child(Stack::new(children![
         Rectangle::new()

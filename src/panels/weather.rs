@@ -1,48 +1,27 @@
 //! The forecast: now, the next hours and the week.
 
-use amane::{Center, Column, End, Full, Padding, Parent, Rectangle, Row, Service, Start, Weight, Widget, children};
+use amane::{Center, Column, End, Full, Padding, Parent, Rectangle, Row, Service, Start, TextInput, Weight, Widget, children};
 
+use crate::config::Settings;
 use crate::i18n::{self, t};
 use crate::services::clock::time_text;
-use crate::services::weather::{Forecast, State, Weather, degrees, describe, state_icon, state_text};
+use crate::services::weather::{Forecast, State, Weather, degrees, describe, state_text};
 use crate::theme::Scheme;
 use crate::ui::sky::{live_sky, sky};
-use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icons, strong, text};
-use crate::windows;
+use crate::ui::{self, BODY, Items, SMALL, icons, strong, text};
 
 const WIDTH: f32 = 440.0;
 const PADDING: f32 = 16.0;
+
+/// The field for the city.
+const CITY: &str = "weather city";
 const INSIDE: f32 = WIDTH - PADDING * 2.0;
 
 pub fn view(c: &Scheme) -> Rectangle {
     let weather = Weather::read();
 
     let Some(now) = &weather.forecast else {
-        let title = state_text(weather.state);
-
-        if weather.state == State::Loading {
-            return ui::sheet(c, WIDTH, 230.0, 24.0).child(ui::waiting(c, title));
-        }
-
-        return ui::sheet(c, WIDTH, 230.0, 24.0).align_child(Center, Center).child(
-            Column::new(children![
-                ui::badge(
-                    state_icon(weather.state),
-                    ui::shapes::Form::Cookie(9),
-                    64.0,
-                    c.secondary_container,
-                    c.on_secondary_container
-                ),
-                strong(title, TITLE, c.on_surface),
-                ui::space(1.0, 6.0),
-                ui::button(c, "weather city", None, t("Choose a city", "Указать город"), Look::Filled, || {
-                    crate::state::Panels::close();
-                    windows::settings::open_at(windows::settings::Page::Weather);
-                }),
-            ])
-            .gap(6.0)
-            .align(Center),
-        );
+        return without(c, weather.state);
     };
 
     let facts = facts(c, now);
@@ -79,6 +58,31 @@ pub fn view(c: &Scheme) -> Rectangle {
     ui::sheet(c, WIDTH, height, PADDING).child(
         Column::new(children![current(c, now, INSIDE, true), facts, hours, days]).gap(8.0).width(Parent),
     )
+}
+
+/// Before there is a forecast: the city to ask about, and why there is none for it.
+fn without(c: &Scheme, state: State) -> Rectangle {
+    const WIDTH: f32 = 340.0;
+
+    if state == State::Loading {
+        return ui::sheet(c, WIDTH, 150.0, 24.0).child(ui::waiting(c, state_text(state)));
+    }
+
+    let input = TextInput::new(CITY).placeholder(t("City", "Город")).focused().on_submit(|city: String| {
+        Settings::change(|config| config.weather.city = String::from(city.trim()));
+    });
+
+    let field = ui::field(c, Some(icons::LOCATION_ON), Parent, 48.0, input);
+
+    let mut rows: Items = vec![Box::new(field)];
+
+    if state != State::NoCity {
+        rows.push(Box::new(strong(state_text(state), SMALL, c.error)));
+    }
+
+    let height = PADDING * 2.0 + 48.0 + if rows.len() > 1 { 28.0 } else { 0.0 };
+
+    ui::sheet(c, WIDTH, height, PADDING).child(Column::new(rows).gap(8.0).align(Center).width(Parent))
 }
 
 pub const NOW: f32 = 128.0;

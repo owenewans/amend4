@@ -1,63 +1,165 @@
 //! The desktop's right-click menu, and the menus of tray items.
 
-use amane::{Center, Column, Parent, Rectangle, Row, Service, Widget, children};
+use std::rc::Rc;
 
+use amane::{Rectangle, Service};
+
+use crate::config::{Edge, Mode, Settings};
 use crate::i18n::t;
-use crate::services::tray::{self, Entry, Tray};
+use crate::services::capture::{self, Recording, Shot};
+use crate::services::tray::{self, Entry as TrayEntry, Tray};
 use crate::services::wallpapers;
-use crate::shell::desktop as widgets;
+use crate::services::own_symbol;
+use crate::services::windows::{close, focus};
+use crate::shell::{arrange, desktop as widgets, dock, frame};
 use crate::state::{Panel, Panels};
-use crate::theme::{Scheme, alpha};
-use crate::ui::{self, BODY, Items, icon, icons, list_row, text};
+use crate::theme::Scheme;
+use crate::ui::icons;
+use crate::ui::menu::{Entry, Quick, Tail, menu};
 use crate::windows;
 
-const ROW: f32 = 44.0;
+const LEAST: f32 = 236.0;
+
+/// Closes the menu before doing what it was opened for.
+fn then(act: impl Fn() + 'static) -> impl Fn() + 'static {
+    move || {
+        Panels::close();
+
+        act();
+    }
+}
 
 pub fn desktop(c: &Scheme, output: &str) -> Rectangle {
-    const WIDTH: f32 = 270.0;
+    let show = |panel: Panel| {
+        let output = String::from(output);
 
-    type Act = Box<dyn Fn()>;
+        move || Panels::show(panel, &output)
+    };
 
-    let output = String::from(output);
+    let dark = Settings::read().config.theme.mode == Mode::Dark;
 
-    let choices: Vec<(&str, &str, Act)> = vec![
-        (icons::IMAGE, t("Choose a wallpaper", "Выбрать обои"), Box::new(move || Panels::show(Panel::Wallpapers, &output))),
-        (icons::SHUFFLE, t("Random wallpaper", "Случайные обои"), Box::new(|| {
-            Panels::close();
-            wallpapers::random();
-        })),
-        (icons::WIDGETS, t("Arrange widgets", "Расставить виджеты"), Box::new(|| {
-            Panels::close();
-            widgets::set_editing(true);
-        })),
-        (icons::TIMER, t("Tools", "Инструменты"), Box::new(|| {
-            Panels::close();
-            windows::tools::open();
-        })),
-        (icons::MONITORING, t("Task manager", "Диспетчер задач"), Box::new(|| {
-            Panels::close();
-            windows::tasks::open();
-        })),
-        (icons::SETTINGS, t("Settings", "Настройки"), Box::new(|| {
-            Panels::close();
-            windows::settings::open();
-        })),
+    let quick = vec![
+        Quick { symbol: icons::PHOTO_CAMERA, on: false, act: Box::new(then(|| capture::screenshot(Shot::Region))) },
+        Quick {
+            symbol: icons::VIDEOCAM,
+            on: Recording::read().active(),
+            act: Box::new(then(|| capture::toggle_recording(false))),
+        },
+        Quick { symbol: icons::COLORIZE, on: false, act: Box::new(then(capture::pick_color)) },
+        Quick {
+            symbol: icons::DARK_MODE,
+            on: dark,
+            act: Box::new(move || {
+                Settings::change(|config| config.theme.mode = if dark { Mode::Light } else { Mode::Dark });
+            }),
+        },
     ];
 
-    let height = choices.len() as f32 * ROW + 16.0;
+    let groups = vec![
+        vec![
+            Entry::new(icons::IMAGE, t("Wallpaper", "Обои"), show(Panel::Wallpapers))
+                .tail(Tail::Button(icons::SHUFFLE, Rc::new(wallpapers::random))),
+            Entry::new(icons::WIDGETS, t("Widgets", "Виджеты"), then(|| widgets::set_editing(true))),
+        ],
+        vec![
+            Entry::new(icons::TIMER, t("Tools", "Инструменты"), then(windows::tools::open)),
+            Entry::new(icons::MONITORING, t("Task manager", "Диспетчер задач"), then(windows::tasks::open)),
+            Entry::new(icons::SETTINGS, t("Settings", "Настройки"), then(windows::settings::open)),
+        ],
+        vec![Entry::new(icons::POWER_SETTINGS_NEW, t("Power", "Питание"), show(Panel::Power))],
+    ];
 
-    let mut rows: Items = Vec::new();
+    menu(c, LEAST, quick, groups)
+}
 
-    for (symbol, label, act) in choices {
-        let row = Row::new(children![icon(symbol, 20.0, c.on_surface_variant), text(label, BODY, c.on_surface).elide()])
-            .gap(12.0)
-            .align(Center)
-            .width(Parent);
+/// What a right click between the items of the bar opens.
+pub fn bar(c: &Scheme, _: &str) -> Rectangle {
+    let config = Settings::read().config.clone();
 
-        rows.push(Box::new(list_row(c, &format!("desktop menu {label}"), false, ROW, row, move |_| act())));
+    let bottom = config.bar.edge == Edge::Bottom;
+    let bordered = config.frame.width > 0.0;
+
+    let (symbol, name) = if bottom {
+        (icons::VERTICAL_ALIGN_TOP, t("Move to the top", "Перенести наверх"))
+    } else {
+        (icons::VERTICAL_ALIGN_BOTTOM, t("Move to the bottom", "Перенести вниз"))
+    };
+
+    let groups = vec![
+        vec![
+            Entry::new(icons::DASHBOARD_CUSTOMIZE, t("Arrange", "Расставить"), then(|| arrange::set(true))),
+            Entry::new(symbol, name, then(move || {
+                Settings::change(|config| config.bar.edge = if bottom { Edge::Top } else { Edge::Bottom });
+            })),
+            Entry::new(icons::BORDER_OUTER, t("Screen border", "Обводка экрана"), move || {
+                Settings::change(|config| config.frame.width = if bordered { 0.0 } else { frame::USUAL });
+            })
+            .tail(Tail::Check(bordered)),
+        ],
+        vec![Entry::new(icons::SETTINGS, t("Settings", "Настройки"), then(|| windows::settings::open_at(windows::settings::Page::Bar)))],
+    ];
+
+    menu(c, LEAST, Vec::new(), groups)
+}
+
+/// What a right click on a program in the dock opens: its windows, and what can be done with it.
+pub fn dock(c: &Scheme, app: &'static str) -> Rectangle {
+    if app.is_empty() {
+        return dock_itself(c);
     }
 
-    ui::sheet(c, WIDTH, height, 8.0).radius(24.0).child(Column::new(rows).width(Parent))
+    let windows = dock::windows_of(app);
+    let pinned = dock::is_pinned(app);
+
+    let several = windows.len() > 1;
+
+    let list = windows.iter().take(8).map(|window| {
+        let (id, other) = (window.id.clone(), window.id.clone());
+
+        let title = if window.title.is_empty() { window.app.as_str() } else { window.title.as_str() };
+
+        let mut entry = Entry::new(if window.focused { icons::CHECK } else { icons::WEB_ASSET }, title, then(move || focus(&id)));
+
+        entry.id = format!("dock window {}", window.id);
+
+        entry.tail(Tail::Button(icons::CLOSE, Rc::new(move || close(&other))))
+    });
+
+    let (symbol, name) =
+        if pinned { (icons::KEEP_OFF, t("Unpin", "Открепить")) } else { (icons::KEEP, t("Pin", "Закрепить")) };
+
+    let open = match windows.len() {
+        0 => Some((icons::OPEN_IN_NEW, t("Open", "Открыть"))),
+        // there is only one of each of ours
+        _ if own_symbol(app).is_some() => None,
+        _ => Some((icons::ADD, t("New window", "Новое окно"))),
+    };
+
+    let mut last: Vec<Entry> = open.map(|(symbol, name)| Entry::new(symbol, name, then(move || dock::launch(app)))).into_iter().collect();
+
+    last.push(Entry::new(symbol, name, then(move || dock::pin(app, !pinned))));
+
+    if several {
+        last.push(Entry::new(icons::CANCEL, t("Close all", "Закрыть все"), then(move || dock::close_all(app))));
+    }
+
+    menu(c, LEAST, Vec::new(), vec![list.collect(), last])
+}
+
+/// What a right click beside the programs opens.
+fn dock_itself(c: &Scheme) -> Rectangle {
+    let hides = Settings::read().config.dock.hide;
+
+    let hide = Entry::new(
+        icons::VISIBILITY_OFF,
+        t("Hide by itself", "Скрывать"),
+        then(move || Settings::change(|config| config.dock.hide = !hides)),
+    )
+    .tail(Tail::Check(hides));
+
+    let settings = Entry::new(icons::SETTINGS, t("Settings", "Настройки"), then(|| crate::windows::settings::open_at(crate::windows::settings::Page::Dock)));
+
+    menu(c, LEAST, Vec::new(), vec![vec![hide], vec![settings]])
 }
 
 /// Leaves a submenu. False when there is none to leave.
@@ -66,16 +168,14 @@ pub fn back() -> bool {
 }
 
 pub fn tray(c: &Scheme) -> Rectangle {
-    const WIDTH: f32 = 290.0;
-
     let tray = Tray::read();
 
     let Some((item, entries)) = &tray.menu else {
-        return ui::sheet(c, WIDTH, 60.0, 8.0);
+        return menu(c, LEAST, Vec::new(), Vec::new());
     };
 
-    let mut entries: &[Entry] = entries;
-    let mut title = item.title.as_str();
+    let mut entries: &[TrayEntry] = entries;
+    let mut title = "";
 
     for id in &tray.trail {
         if let Some(entry) = entries.iter().find(|entry| entry.id == *id) {
@@ -84,80 +184,43 @@ pub fn tray(c: &Scheme) -> Rectangle {
         }
     }
 
-    let inside = !tray.trail.is_empty();
+    let mut groups: Vec<Vec<Entry>> = Vec::new();
 
-    let heading = Row::new(children![
-        icon(if inside { icons::ARROW_BACK } else { icons::MORE_VERT }, 20.0, c.on_surface_variant),
-        ui::strong(title, BODY, c.on_surface_variant).elide(),
-    ])
-    .gap(12.0)
-    .align(Center)
-    .width(Parent);
-
-    let mut rows: Items = Vec::new();
-    let mut height = 16.0;
-
-    if inside {
-        rows.push(Box::new(list_row(c, "tray back", false, ROW, heading, |_| {
+    if !tray.trail.is_empty() {
+        groups.push(vec![Entry::new(icons::ARROW_BACK, title, || {
             back();
-        })));
-
-        height += ROW;
+        })]);
     }
 
-    for entry in entries {
-        if entry.separator {
-            rows.push(Box::new(ui::fill_width(9.0).align_child(Center, Center).child(ui::divider(c))));
-
-            height += 9.0;
-
-            continue;
-        }
-
-        height += ROW;
-
-        let ink = if entry.enabled { c.on_surface } else { alpha(c.on_surface, 0.45) };
-
-        let mut row: Items = Vec::new();
-
-        if let Some(checked) = entry.checked {
-            let symbol = if checked { icons::CHECK_CIRCLE } else { icons::RADIO_BUTTON_UNCHECKED };
-
-            row.push(Box::new(if checked { icon(symbol, 22.0, c.primary) } else { ui::line_icon(symbol, 22.0, c.outline) }) as Box<dyn Widget>);
-        }
-
-        row.push(Box::new(text(entry.label.as_str(), BODY, ink).elide()));
-
-        if !entry.children.is_empty() {
-            row.push(Box::new(icon(icons::CHEVRON_RIGHT, 20.0, ink)));
-        }
-
-        let (item, id) = (item.clone(), entry.id);
-        let (enabled, deeper) = (entry.enabled, !entry.children.is_empty());
-
-        rows.push(Box::new(list_row(
-            c,
-            &format!("tray entry {id}"),
-            false,
-            ROW,
-            Row::new(row).gap(12.0).align(Center).width(Parent),
-            move |_| {
-                if !enabled {
-                    return;
-                }
-
-                if deeper {
-                    Tray::write().trail.push(id);
-
-                    return;
-                }
-
-                tray::choose(&item, id);
-
-                Panels::close();
-            },
-        )));
+    // the program's separators become the gaps between groups
+    for part in entries.split(|entry| entry.separator) {
+        groups.push(part.iter().map(|entry| tray_row(item, entry)).collect());
     }
 
-    ui::sheet(c, WIDTH, height, 8.0).radius(24.0).child(Column::new(rows).width(Parent))
+    menu(c, LEAST, Vec::new(), groups)
+}
+
+fn tray_row(item: &tray::Item, entry: &TrayEntry) -> Entry {
+    let (item, id) = (item.clone(), entry.id);
+    let deeper = !entry.children.is_empty();
+
+    let row = Entry::bare(format!("tray entry {id}"), &entry.label, move || {
+        if deeper {
+            Tray::write().trail.push(id);
+
+            return;
+        }
+
+        tray::choose(&item, id);
+
+        Panels::close();
+    });
+
+    let tail = match entry.checked {
+        Some(checked) => Tail::Check(checked),
+        None if deeper => Tail::Deeper,
+        None => Tail::None,
+    };
+
+    row.tail(tail).enabled(entry.enabled)
 }

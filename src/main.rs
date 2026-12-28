@@ -5,6 +5,8 @@ mod config;
 mod i18n;
 mod panels;
 mod paths;
+mod picture;
+mod plugins;
 mod services;
 mod shell;
 mod state;
@@ -21,7 +23,8 @@ use std::process::ExitCode;
 use amane::{App, IpcCall, Service, ipc_socket};
 
 use config::Settings;
-use shell::{background, bar, corners, desktop, dock, frame, lock, overlay, toasts};
+use services::snapshots::Snapshots;
+use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, lock, overlay, toasts};
 
 const FONTS: [(&str, &[u8]); 4] = [
     ("Amend4Sans.ttf", include_bytes!("../assets/fonts/Amend4Sans.ttf")),
@@ -108,39 +111,48 @@ fn install_fonts() {
     }
 }
 
+/// Opens each view on every monitor, once it has something to show.
+macro_rules! windows {
+    ($app:expr, $($view:path),+ $(,)?) => {
+        $app$(.window_per_monitor(|monitor| shell::keep(stringify!($view), $view, monitor)))+
+    };
+}
+
 fn start() {
     install_fonts();
 
-    let settings = Settings::read();
+    Settings::read().apply();
 
-    settings.apply();
+    services::describe_notifications();
 
-    let scale = if settings.config.scale.is_finite() { settings.config.scale.clamp(0.5, 3.0) } else { 1.0 };
+    // looks at windows from the start on, so the switcher has pictures the first time it opens
+    drop(Snapshots::read());
 
-    drop(settings);
+    let app = App::new().font("Amend4 Sans").scale_factor(config::scale()).lock(lock::view);
 
-    let app = App::new()
-        .font("Amend4 Sans")
-        .scale_factor(scale)
-        .window_per_monitor(background::view)
-        .window_per_monitor(desktop::view)
-        .window_per_monitor(desktop::load)
-        .window_per_monitor(desktop::player)
-        .window_per_monitor(desktop::forecast)
-        .window_per_monitor(bar::view)
-        .window_per_monitor(frame::far_edge)
-        .window_per_monitor(frame::left_edge)
-        .window_per_monitor(frame::right_edge)
-        .window_per_monitor(dock::view)
-        // panels open over the popups, since what the user asked for matters more
-        .window_per_monitor(toasts::popups)
-        .window_per_monitor(overlay::view)
-        .window_per_monitor(toasts::osd)
-        .window_per_monitor(corners::top_left)
-        .window_per_monitor(corners::top_right)
-        .window_per_monitor(corners::bottom_left)
-        .window_per_monitor(corners::bottom_right)
-        .lock(lock::view);
+    // panels open over the popups, since what the user asked for matters more
+    let app = windows!(
+        app,
+        background::view,
+        desktop::view,
+        desktop::load,
+        desktop::player,
+        desktop::forecast,
+        bar::view,
+        frame::far_edge,
+        frame::left_edge,
+        frame::right_edge,
+        dock::view,
+        toasts::popups,
+        overlay::view,
+        toasts::osd,
+        arrange::view,
+        capture::view,
+        corners::top_left,
+        corners::top_right,
+        corners::bottom_left,
+        corners::bottom_right,
+    );
 
     commands::register(app).run();
 }

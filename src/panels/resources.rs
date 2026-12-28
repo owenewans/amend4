@@ -8,10 +8,10 @@ use crate::i18n::t;
 use crate::services::stats::{HISTORY, Stats, size_text};
 use crate::theme::{Scheme, alpha};
 use crate::ui::shapes::{Form, graph};
-use crate::ui::{self, BODY, Look, SMALL, icons, load_ring, strong, text};
+use crate::ui::{self, Look, icons, load_ring};
 use crate::windows;
 
-const WIDTH: f32 = 420.0;
+const WIDTH: f32 = 400.0;
 const PADDING: f32 = 16.0;
 
 /// "4.2 / 15.6 GB", with the unit once when both have the same.
@@ -27,8 +27,9 @@ pub fn of(used: u64, total: u64) -> String {
     format!("{used} / {total}")
 }
 
-const MARK: f32 = 72.0;
-const PADDING_IN: f32 = 14.0;
+const MARK: f32 = 60.0;
+const CARD: f32 = 84.0;
+const AROUND: f32 = 12.0;
 
 struct Chart<'a> {
     title: &'a str,
@@ -39,8 +40,10 @@ struct Chart<'a> {
     color: Color,
 }
 
-/// One card: how much it is now on the left, how that came about on the right.
-fn chart(c: &Scheme, chart: Chart, (width, height): (f32, f32)) -> Rectangle {
+/// One card: how much it is now, and how that came about.
+fn chart(c: &Scheme, chart: Chart, width: f32) -> Rectangle {
+    const GAP: f32 = 14.0;
+
     let values: Vec<f32> = chart.history.iter().copied().collect();
 
     let color = if chart.level.is_some_and(|level| level > 0.9) { c.error } else { chart.color };
@@ -52,25 +55,22 @@ fn chart(c: &Scheme, chart: Chart, (width, height): (f32, f32)) -> Rectangle {
         None => ui::badge(icons::SWAP_VERT, Form::Cookie(12), MARK, c.secondary_container, c.on_secondary_container),
     };
 
-    let room = width - PADDING_IN * 2.0 - MARK - 16.0;
+    let inside = width - AROUND * 2.0;
 
-    let words = ui::spread(strong(chart.title, BODY, c.on_surface), text(chart.detail, SMALL, c.on_surface_variant));
+    let drawn = inside * 0.42;
 
-    let right = Column::new(children![
-        Rectangle::new().width(room).height(20.0).child(words),
-        graph(&values, HISTORY, room, height - 28.0, color, alpha(color, 0.18)),
-    ])
-    .gap(8.0);
+    let words = Rectangle::new()
+        .width(inside - MARK - drawn - GAP * 2.0)
+        .height(MARK)
+        .align_child(amane::Start, Center)
+        .child(ui::two_lines(c, chart.title, &chart.detail));
 
-    ui::group(c, width, height + PADDING_IN * 2.0, PADDING_IN).child(Row::new(children![mark, right]).gap(16.0).align(Center))
+    ui::group(c, width, CARD, AROUND).child(
+        Row::new(children![mark, words, graph(&values, HISTORY, drawn, MARK - 4.0, color, alpha(color, 0.18))]).gap(GAP).align(Center),
+    )
 }
 
-pub fn charts_height(inside: f32) -> f32 {
-    (inside + PADDING_IN * 2.0) * 3.0 + 8.0 * 2.0
-}
-
-/// The three charts, shared with the task manager.
-pub fn charts(c: &Scheme, width: f32, height: f32) -> Column {
+fn charts(c: &Scheme, width: f32) -> Column {
     let stats = Stats::read();
 
     // the network has no natural top, so the busiest moment sets it
@@ -80,21 +80,13 @@ pub fn charts(c: &Scheme, width: f32, height: f32) -> Column {
 
     let per_second = t("/s", "/с");
 
-    let network = format!(
-        "{} {}{per_second}, {} {}{per_second}",
-        t("in", "приём"),
-        size_text(f64::from(stats.received)),
-        t("out", "отдача"),
-        size_text(f64::from(stats.sent)),
-    );
+    let network = format!("{}{per_second}", size_text(f64::from(stats.received + stats.sent)));
 
     let processor = match (stats.temperature, stats.clock) {
         (Some(degrees), _) => format!("{degrees:.0} °C"),
         (None, Some(clock)) => format!("{clock:.1} GHz"),
         _ => String::new(),
     };
-
-    let size = (width, height);
 
     Column::new(children![
         chart(
@@ -106,7 +98,7 @@ pub fn charts(c: &Scheme, width: f32, height: f32) -> Column {
                 history: &stats.cpu_history,
                 color: c.primary
             },
-            size
+            width
         ),
         chart(
             c,
@@ -117,12 +109,12 @@ pub fn charts(c: &Scheme, width: f32, height: f32) -> Column {
                 history: &stats.memory_history,
                 color: c.tertiary
             },
-            size
+            width
         ),
         chart(
             c,
             Chart { title: t("Network", "Сеть"), detail: network, level: None, history: &traffic, color: c.secondary },
-            size
+            width
         ),
     ])
     .gap(8.0)
@@ -130,18 +122,17 @@ pub fn charts(c: &Scheme, width: f32, height: f32) -> Column {
 
 pub fn view(c: &Scheme) -> Rectangle {
     const INSIDE: f32 = WIDTH - PADDING * 2.0;
-    const ROW: f32 = 76.0;
 
     let tasks = ui::button(c, "resources tasks", None, t("Task manager", "Диспетчер задач"), Look::Tonal, || {
         crate::state::Panels::close();
         windows::tasks::open();
     });
 
-    let height = PADDING * 2.0 + charts_height(ROW) + 12.0 + ui::BUTTON;
+    let height = PADDING * 2.0 + CARD * 3.0 + 8.0 * 2.0 + 12.0 + ui::BUTTON;
 
     ui::sheet(c, WIDTH, height, PADDING).child(
         Column::new(children![
-            charts(c, INSIDE, ROW),
+            charts(c, INSIDE),
             Row::new(children![tasks]).width(Parent).justify(amane::End),
         ])
         .gap(12.0)

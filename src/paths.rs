@@ -28,6 +28,14 @@ pub fn cache(name: &str) -> PathBuf {
     base("XDG_CACHE_HOME", ".cache").join(NAME).join(name)
 }
 
+/// Files that are gone with the session, and that nobody else can read.
+pub fn runtime(name: &str) -> PathBuf {
+    match env::var_os("XDG_RUNTIME_DIR") {
+        Some(path) if !path.is_empty() => PathBuf::from(path).join(NAME).join(name),
+        _ => cache(name),
+    }
+}
+
 pub fn fonts() -> PathBuf {
     base("XDG_DATA_HOME", ".local/share").join("fonts").join(NAME)
 }

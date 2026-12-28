@@ -73,7 +73,7 @@ fn flip(child: &mut Option<Child>, mut command: Command) {
 }
 
 pub fn toggle_awake() {
-    let mut command = Command::new("systemd-inhibit");
+    let mut command = Command::new(super::inhibitor());
 
     command.args(["--what=idle:sleep", "--who=amend4", "--why=Keep awake", "sleep", "infinity"]);
 

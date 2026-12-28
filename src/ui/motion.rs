@@ -142,6 +142,13 @@ fn travel(id: String, start: f32, target: f32, milliseconds: u64, curve: Curve) 
     })
 }
 
+/// Puts a value somewhere at once. What asks for it next moves on from there.
+pub fn put(id: &str, value: f32) {
+    VALUES.with_borrow_mut(|values| {
+        values.insert(String::from(id), Move { from: value, to: value, since: Instant::now(), length: Duration::ZERO, curve: EFFECTS });
+    });
+}
+
 pub fn forget(id: &str) {
     VALUES.with_borrow_mut(|values| values.remove(id));
 }
@@ -205,14 +212,25 @@ impl Beat {
     }
 }
 
+/// Exact at both ends, since something is only out of sight at a true zero.
+fn ends(curve: Curve, part: f32) -> f32 {
+    if part <= 0.0 {
+        0.0
+    } else if part >= 1.0 {
+        1.0
+    } else {
+        along(curve, part)
+    }
+}
+
 /// How far something opened this long ago has come, for size and place.
 pub fn spatial(part: f32) -> f32 {
-    if part >= 1.0 { 1.0 } else { along(SPATIAL, part.max(0.0)) }
+    ends(SPATIAL, part)
 }
 
 /// The same for opacity.
 pub fn effects(part: f32) -> f32 {
-    if part >= 1.0 { 1.0 } else { along(EFFECTS, part.max(0.0)) }
+    ends(EFFECTS, part)
 }
 
 /// An animation for things that keep their own. It follows the settings like everything else.
@@ -227,6 +245,11 @@ pub fn hover(id: &str) -> f32 {
     let target = if is_hovered(id) { 1.0 } else { 0.0 };
 
     glide(format!("hover {id}"), target, QUICK)
+}
+
+/// What the pointer is on, empty when that is nothing in particular.
+pub fn hovered() -> String {
+    HOVERED.with_borrow(|(hovered, _)| hovered.clone())
 }
 
 pub fn is_hovered(id: &str) -> bool {
@@ -311,6 +334,9 @@ mod tests {
             assert!(along(curve, 0.0).abs() < 0.01);
             assert!((along(curve, 1.0) - 1.0).abs() < 0.01);
         }
+
+        assert_eq!((effects(0.0), effects(1.0)), (0.0, 1.0));
+        assert_eq!((spatial(0.0), spatial(1.0)), (0.0, 1.0));
     }
 
     #[test]

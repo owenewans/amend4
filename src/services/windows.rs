@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use amane::Service;
 use serde_json::Value;
 
-use super::quote;
+use super::{own_id, quote};
 
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Window {
@@ -92,6 +92,10 @@ impl Windows {
     fn refresh() {
         let mut fresh = read_windows();
 
+        for window in &mut fresh {
+            window.app = own_id(std::mem::take(&mut window.app), &window.title);
+        }
+
         let known = Self::read().list.clone();
 
         // keeps the order they were used in: the focused one moves to the front
@@ -107,7 +111,7 @@ impl Windows {
     }
 }
 
-fn hyprland_events() -> Box<dyn Iterator<Item = String>> {
+pub fn hyprland_events() -> Box<dyn Iterator<Item = String>> {
     let path = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap_or_default())
         .join("hypr")
         .join(env::var_os("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default())
@@ -119,9 +123,25 @@ fn hyprland_events() -> Box<dyn Iterator<Item = String>> {
     }
 }
 
-fn read_windows() -> Vec<Window> {
-    let ask = |command: &str| serde_json::from_str::<Value>(&amane::output(command)).unwrap_or_default();
+pub fn ask(command: &str) -> Value {
+    serde_json::from_str(&amane::output(command)).unwrap_or_default()
+}
 
+/// Where a monitor begins among all of them, for programs that count from the first one.
+pub fn origin(output: &str) -> (f64, f64) {
+    let place = |of: &Value| (of["x"].as_f64().unwrap_or(0.0), of["y"].as_f64().unwrap_or(0.0));
+
+    let listed = |answer: &Value| answer.as_array().into_iter().flatten().find(|known| known["name"] == output).cloned().unwrap_or_default();
+
+    match compositor() {
+        Compositor::Niri => place(&ask("niri msg -j outputs")[output]["logical"]),
+        Compositor::Sway => place(&listed(&ask("swaymsg -r -t get_outputs"))["rect"]),
+        Compositor::Hyprland => place(&listed(&ask("hyprctl monitors -j"))),
+        Compositor::Mango | Compositor::Unknown => (0.0, 0.0),
+    }
+}
+
+fn read_windows() -> Vec<Window> {
     match compositor() {
         Compositor::Niri => parse_niri(&ask("niri msg -j windows")),
         Compositor::Hyprland => parse_hyprland(&ask("hyprctl clients -j")),
@@ -136,7 +156,7 @@ fn read_windows() -> Vec<Window> {
     }
 }
 
-fn text(value: &Value) -> String {
+pub fn text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Null => String::new(),

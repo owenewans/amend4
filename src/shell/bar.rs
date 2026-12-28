@@ -4,23 +4,31 @@
 //! round where the group ends, tight where it goes on. A segment lights up under the pointer,
 //! and rounds off completely while the panel it opens is there.
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
 use amane::{
     Align, Audio, Battery, Bluetooth, Button, Center, Color, Full, Image, Layer, LayerWindow, Link, Media,
     Monitor, Network, Notifications, Padding, Parent, Rectangle, Row, Scroll, Service, Stack, Vertical, Widget,
     Workspaces, Zone, children,
 };
 
-use crate::config::{BarItem, BarStyle, Edge, Numerals, Settings};
+use super::{arrange, frame};
+use crate::config::{BarItem, BarStyle, Edge, FrameColor, Numerals, Settings};
 use crate::i18n::t;
 use crate::services::capture::{self, Recording, Shot};
 use crate::services::clock::Clock;
+use crate::services::layout::{self, Layout};
 use crate::services::stats::Stats;
 use crate::services::track::{Playhead, Track, time_text};
 use crate::services::tray::{self, Tray};
 use crate::services::visualizer::Visualizer;
 use crate::services::weather::{self, Weather};
 use crate::services::windows::{Compositor, Windows, compositor};
-use crate::services::{app_icon, window_name};
+use crate::services::{app_icon, own_symbol, window_name};
+use crate::panels::control;
+use crate::plugins::{self, Plugins};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme, alpha, mix};
 use crate::ui::motion::{self, QUICK, glide, spring};
@@ -45,29 +53,43 @@ const APART: f32 = 8.0;
 /// Room under the bar for the label of what the pointer rests on.
 const LABELS: f32 = 72.0;
 
+thread_local! {
+    /// How far along the bar the pointer is.
+    static POINTER: Cell<f32> = const { Cell::new(0.0) };
+}
+
 /// The space the bar takes from its edge, frame included.
 pub fn thickness() -> f32 {
     let settings = Settings::read();
 
     let gap = if settings.config.bar.style == BarStyle::Float { FLOAT } else { 0.0 };
 
-    settings.config.frame.width + HEIGHT + gap
+    frame::thickness(&settings.config) + HEIGHT + gap
+}
+
+pub fn at_bottom() -> bool {
+    Settings::read().config.bar.edge == Edge::Bottom
 }
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
     let c = Theme::colors();
     let settings = Settings::read();
 
-    let bar = &settings.config.bar;
-    let frame = &settings.config.frame;
+    let config = &settings.config;
+    let bar = &config.bar;
+
+    let (thick, radius) = (frame::thickness(config), frame::radius(config));
 
     let bottom = bar.edge == Edge::Bottom;
     let width = monitor.width as f32;
 
     let reserved = thickness();
-    let height = reserved + frame.radius.max(LABELS);
+    let height = reserved + radius.max(LABELS);
 
-    let ground = alpha(c.surface, f32::from(bar.opacity) / 100.0);
+    let ground = frame::ground(&c, config);
+
+    // a border in the colour of the bar grows out of it, any other one goes around it
+    let grown = thick > 0.0 && config.frame.color == FrameColor::Bar;
 
     // everything is placed for a bar on top, and flipped for one at the bottom
     let place = |x: f32, y: f32, w: f32, h: f32| {
@@ -82,16 +104,29 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         place(x, y, size, size).child(inner_corner(size, side, color))
     };
 
-    let (from, to) = (frame.width, width - frame.width);
-    let radius = frame.radius;
+    let (from, to) = (thick, width - thick);
+
+    // where the bar itself starts, which covers the border when the two are one piece
+    let (outer, top) = if grown { (0.0, 0.0) } else { (from, from) };
+    let deep = from + HEIGHT - top;
 
     let mut layers: Items = Vec::new();
 
-    let [left, center, right] = fitting(&c, monitor, [&bar.left, &bar.center, &bar.right], width);
+    // while the bar is rearranged, the editor draws what is on it
+    let nothing: &[BarItem] = &[];
 
-    let left = draw(&c, left, Align::Start, bottom);
-    let center = draw(&c, center, Align::Center, bottom);
-    let right = draw(&c, right, Align::End, bottom);
+    let parts: [&[BarItem]; 3] = if arrange::on(&monitor.name) { [nothing; 3] } else { [&bar.left, &bar.center, &bar.right] };
+
+    let [left, center, right] = fitting(&c, monitor, parts, width - thick * 2.0);
+
+    let inset = 8.0 + if bar.style == BarStyle::Float { FLOAT } else { 0.0 };
+    let ends = (from + inset, to - inset);
+
+    places().retain(|id, _| !id.starts_with(monitor.name.as_str()));
+
+    let left = draw(&c, left, Align::Start, ends, bottom);
+    let center = draw(&c, center, Align::Center, ends, bottom);
+    let right = draw(&c, right, Align::End, ends, bottom);
 
     let (left_width, center_width, right_width) =
         (width_of(&left) + 16.0, width_of(&center) + 16.0, width_of(&right) + 16.0);
@@ -103,30 +138,42 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     // what stands outside the shape of a style gets a pill, or it is lost on a bright wallpaper
     let pill = |x: f32, width: f32| {
-        (width > 16.0).then(|| Box::new(place(x, from, width, HEIGHT).radius(Full).fill(ground)))
+        const TALL: f32 = SEGMENT + 6.0;
+
+        (width > 16.0).then(|| {
+            let (x, y) = (x + 5.0, from + (HEIGHT - TALL) / 2.0);
+
+            Box::new(place(x, y, width - 10.0, TALL).radius(Full).fill(ground))
+        })
     };
 
-    let (middle, end) = ((width - center_width) / 2.0, to - right_width - 6.0);
+    // the content of the parts starts 8 from the border, and so do their pieces
+    let (middle, end) = ((width - center_width) / 2.0, to - right_width);
+
+    // the strips of the border on this side, for styles that do not cover them
+    let mut bordered = !grown;
 
     match bar.style {
         BarStyle::Hug => {
-            layers.push(Box::new(place(from, from, to - from, HEIGHT).fill(ground)));
+            layers.push(Box::new(place(outer, top, width - outer * 2.0, deep).fill(ground)));
             layers.push(Box::new(corner(from, from + HEIGHT, radius, top_left(), ground)));
             layers.push(Box::new(corner(to - radius, from + HEIGHT, radius, top_right(), ground)));
         }
-        BarStyle::Panel => layers.push(Box::new(place(from, from, to - from, HEIGHT).fill(ground))),
+        BarStyle::Panel => layers.push(Box::new(place(outer, top, width - outer * 2.0, deep).fill(ground))),
         BarStyle::Float => {
             layers.push(Box::new(place(from + FLOAT, from + FLOAT, to - from - FLOAT * 2.0, HEIGHT).radius(Full).fill(ground)));
+
+            bordered = true;
         }
         BarStyle::Islands => {
-            let islands = [pill(from + 6.0, left_width), pill(middle, center_width), pill(end, right_width)];
-
-            for island in islands.into_iter().flatten() {
+            for island in [pill(from, left_width), pill(middle, center_width), pill(end, right_width)].into_iter().flatten() {
                 layers.push(island);
             }
+
+            bordered = true;
         }
         BarStyle::Notch => {
-            for island in [pill(from + 6.0, left_width), pill(end, right_width)].into_iter().flatten() {
+            for island in [pill(from, left_width), pill(end, right_width)].into_iter().flatten() {
                 layers.push(island);
             }
 
@@ -135,15 +182,25 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
                 layers.push(Box::new(corner(middle - radius, from, radius, top_right(), ground)));
                 layers.push(Box::new(corner(middle + center_width, from, radius, top_left(), ground)));
             }
+
+            bordered = true;
         }
         BarStyle::SplitHug => {
-            layers.push(Box::new(hanging(place(from, from, left_width, HEIGHT), bottom, false, true).fill(ground)));
+            let (left_deep, right_deep) = (from + left_width - outer, from + right_width - outer);
+
+            layers.push(Box::new(hanging(place(outer, top, left_deep, deep), bottom, false, true).fill(ground)));
             layers.push(Box::new(corner(from + left_width, from, radius, top_left(), ground)));
             layers.push(Box::new(corner(from, from + HEIGHT, radius, top_left(), ground)));
 
-            layers.push(Box::new(hanging(place(to - right_width, from, right_width, HEIGHT), bottom, true, false).fill(ground)));
+            layers.push(Box::new(hanging(place(to - right_width, top, right_deep, deep), bottom, true, false).fill(ground)));
             layers.push(Box::new(corner(to - right_width - radius, from, radius, top_right(), ground)));
             layers.push(Box::new(corner(to - radius, from + HEIGHT, radius, top_right(), ground)));
+
+            if grown {
+                let between = to - right_width - from - left_width;
+
+                layers.push(Box::new(place(from + left_width, 0.0, between, thick).fill(ground)));
+            }
 
             if let Some(island) = pill(middle, center_width) {
                 layers.push(island);
@@ -151,19 +208,34 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         }
     }
 
-    // the frame goes over the bar, so its corners round the bar as well
-    if frame.width > 0.0 {
-        layers.push(Box::new(place(0.0, 0.0, width, frame.width).fill(Color::BLACK)));
-        layers.push(Box::new(place(0.0, 0.0, frame.width, height).fill(Color::BLACK)));
-        layers.push(Box::new(place(to, 0.0, frame.width, height).fill(Color::BLACK)));
+    // a border of another colour goes over the bar, so its corners round the bar as well
+    if bordered && thick > 0.0 {
+        let paint = frame::color(&c, config);
+
+        layers.push(Box::new(place(0.0, 0.0, width, thick).fill(paint)));
+        layers.push(Box::new(place(0.0, thick, thick, reserved - thick).fill(paint)));
+        layers.push(Box::new(place(to, thick, thick, reserved - thick).fill(paint)));
+
+        layers.push(Box::new(corner(from, from, radius, top_left(), paint)));
+        layers.push(Box::new(corner(to - radius, from, radius, top_right(), paint)));
     }
 
-    if radius > 0.0 && frame.width > 0.0 {
-        layers.push(Box::new(corner(from, from, radius, top_left(), Color::BLACK)));
-        layers.push(Box::new(corner(to - radius, from, radius, top_right(), Color::BLACK)));
-    }
+    // a right click beside the items is meant for the bar itself
+    let output = monitor.name.clone();
+    let screen = monitor.height as f32;
 
-    let inset = 8.0 + float;
+    layers.push(Box::new(
+        place(0.0, 0.0, width, reserved).on_move(|point| POINTER.set(point.x)).on_click(move |button| {
+            if button != Button::Right {
+                return;
+            }
+
+            let x = POINTER.get() - thick;
+            let y = if bottom { screen - reserved - thick - 6.0 } else { 6.0 };
+
+            Panels::show_at(Panel::BarMenu, &output, (x, y));
+        }),
+    ));
 
     for (row, align) in [(left, Align::Start), (center, Align::Center), (right, Align::End)] {
         layers.push(Box::new(
@@ -216,6 +288,7 @@ enum Family {
     Capture,
     Tray,
     System,
+    Plugin(&'static str),
 }
 
 fn family(item: BarItem) -> Family {
@@ -224,8 +297,9 @@ fn family(item: BarItem) -> Family {
         BarItem::ActiveWindow => Family::Window,
         BarItem::Weather | BarItem::Resources => Family::Facts,
         BarItem::Media | BarItem::Visualizer => Family::Player,
-        BarItem::Actions => Family::Capture,
+        BarItem::Screenshot | BarItem::Record | BarItem::Picker | BarItem::Wallpapers => Family::Capture,
         BarItem::Tray => Family::Tray,
+        BarItem::Plugin(name) => Family::Plugin(name.split('/').next().unwrap_or(name)),
         _ => Family::System,
     }
 }
@@ -320,23 +394,154 @@ fn is_open(output: &str, panel: Panel) -> bool {
 
 type Groups = Vec<Vec<Segment>>;
 
+/// One item by itself as it looks in the bar, for the editor. Nothing when it has nothing to show.
+pub fn sample(c: &Scheme, output: &str, item: BarItem) -> Option<Row> {
+    let segments: Vec<Segment> =
+        if is_status(item) { status(c, output, &[item]).into_iter().collect() } else { build(c, output, item, true) };
+
+    (!segments.is_empty()).then(|| connected(c, segments, |_, _| (0.0, 0.0), false))
+}
+
+pub fn name_of(item: BarItem) -> String {
+    let name = match item {
+        BarItem::Launcher => t("Search", "Поиск"),
+        BarItem::Workspaces => t("Workspaces", "Рабочие столы"),
+        BarItem::ActiveWindow => t("Active program", "Активная программа"),
+        BarItem::Weather => t("Weather", "Погода"),
+        BarItem::Resources => t("Load", "Нагрузка"),
+        BarItem::Media => t("Player", "Плеер"),
+        BarItem::Visualizer => t("Visualizer", "Визуализатор"),
+        BarItem::Screenshot => t("Screenshot", "Снимок экрана"),
+        BarItem::Record => t("Record", "Запись экрана"),
+        BarItem::Picker => t("Color picker", "Пипетка"),
+        BarItem::Wallpapers => t("Wallpapers", "Обои"),
+        BarItem::Tray => t("Tray", "Трей"),
+        BarItem::Layout => t("Keyboard layout", "Раскладка"),
+        BarItem::Volume => t("Volume", "Громкость"),
+        BarItem::Network => t("Network", "Сеть"),
+        BarItem::Bluetooth => "Bluetooth",
+        BarItem::Battery => t("Battery", "Батарея"),
+        BarItem::Clock => t("Clock", "Часы"),
+        BarItem::Notifications => t("Notifications", "Уведомления"),
+        BarItem::Settings => t("Settings", "Настройки"),
+        BarItem::Power => t("Power", "Питание"),
+        BarItem::Plugin(name) => return plugins::item_name(name),
+    };
+
+    String::from(name)
+}
+
+pub fn symbol_of(item: BarItem) -> String {
+    let symbol = match item {
+        BarItem::Launcher => icons::SEARCH,
+        BarItem::Workspaces => icons::GRID_VIEW,
+        BarItem::ActiveWindow => icons::WEB_ASSET,
+        BarItem::Weather => icons::PARTLY_CLOUDY_DAY,
+        BarItem::Resources => icons::MEMORY,
+        BarItem::Media => icons::MUSIC_NOTE,
+        BarItem::Visualizer => icons::GRAPHIC_EQ,
+        BarItem::Screenshot => icons::SCREENSHOT_REGION,
+        BarItem::Record => icons::VIDEOCAM,
+        BarItem::Picker => icons::COLORIZE,
+        BarItem::Wallpapers => icons::WALLPAPER,
+        BarItem::Tray => icons::WIDGETS,
+        BarItem::Layout => icons::LANGUAGE,
+        BarItem::Volume => icons::VOLUME_UP,
+        BarItem::Network => icons::WIFI,
+        BarItem::Bluetooth => icons::BLUETOOTH,
+        BarItem::Battery => icons::BATTERY_FULL,
+        BarItem::Clock => icons::SCHEDULE,
+        BarItem::Notifications => icons::NOTIFICATIONS,
+        BarItem::Settings => icons::SETTINGS,
+        BarItem::Power => icons::POWER_SETTINGS_NEW,
+        BarItem::Plugin(name) => return plugins::item_symbol(name),
+    };
+
+    String::from(symbol)
+}
+
+fn plugin(c: &Scheme, output: &str, name: &'static str) -> Option<Segment> {
+    let plugins = Plugins::read();
+
+    let item = plugins.item(name).filter(|item| item.visible)?;
+
+    let ink = plugins::color(c, &item.color, c.on_surface);
+
+    let mut row: Items = plugins::sign(c, item, ICON, ink).into_iter().collect();
+
+    if !item.text.is_empty() {
+        row.push(Box::new(strong(item.text.as_str(), 14.0, ink)));
+    }
+
+    if row.is_empty() {
+        return None;
+    }
+
+    let mut segment = Segment::new(c, format!("{output} plugin {name}"), Row::new(row).gap(6.0).align(Center)).label(item.label.as_str());
+
+    let (has_panel, clicks) = (item.panel.is_some(), item.clicks);
+
+    if has_panel {
+        segment = segment.opens(c, output, Panel::Plugin(name));
+    }
+
+    if item.active && !segment.round {
+        segment.round = true;
+        segment.fill = c.secondary_container;
+    }
+
+    if has_panel || clicks {
+        let target = String::from(output);
+
+        segment = segment.press(move |button| {
+            if button == Button::Left && has_panel {
+                Panels::toggle(Panel::Plugin(name), &target);
+            }
+
+            let called = match button {
+                Button::Left => "left",
+                Button::Right => "right",
+                Button::Middle => "middle",
+            };
+
+            if clicks {
+                plugins::send(name, |item| plugins::Event::Press(item, called));
+            }
+        });
+    }
+
+    if item.scrolls {
+        segment = segment.scroll(move |scroll| plugins::send(name, |item| plugins::Event::Scroll(item, -scroll.y.signum())));
+    }
+
+    Some(segment)
+}
+
 /// The three parts of the bar, with the least needed things left out until they do not meet.
 fn fitting(c: &Scheme, monitor: &Monitor, parts: [&[BarItem]; 3], width: f32) -> [Groups; 3] {
+    use BarItem::*;
+
     /// What goes first when there is no room. All of it can still be reached another way.
     const SPARE: [&[BarItem]; 4] = [
         &[],
-        &[BarItem::Visualizer, BarItem::Actions],
-        &[BarItem::Visualizer, BarItem::Actions, BarItem::ActiveWindow, BarItem::Resources],
-        &[BarItem::Visualizer, BarItem::Actions, BarItem::ActiveWindow, BarItem::Resources, BarItem::Weather, BarItem::Media],
+        &[Visualizer, Screenshot, Record, Picker, Wallpapers],
+        &[Visualizer, Screenshot, Record, Picker, Wallpapers, ActiveWindow, Resources],
+        &[Visualizer, Screenshot, Record, Picker, Wallpapers, ActiveWindow, Resources, Weather, Media],
     ];
 
     let output = monitor.name.as_str();
 
-    let build = |spare: &[BarItem], short: bool| {
-        parts.map(|items| {
-            let kept: Vec<BarItem> = items.iter().copied().filter(|item| !spare.contains(item)).collect();
+    // nobody should be recorded without seeing it, so then the button is there in any case
+    let recording = Recording::read().active();
+    let missing = recording && !parts.iter().any(|items| items.contains(&Record));
 
-            segments(c, output, &kept, short)
+    let build = |spare: &[BarItem], short: bool| {
+        [0, 1, 2].map(|part| {
+            let extra = (missing && part == 2).then_some(Record);
+
+            let kept = parts[part].iter().copied().filter(|item| !spare.contains(item) || (recording && *item == Record));
+
+            segments(c, output, &extra.into_iter().chain(kept).collect::<Vec<_>>(), short)
         })
     };
 
@@ -373,17 +578,13 @@ fn segments(c: &Scheme, output: &str, items: &[BarItem], short: bool) -> Groups 
         let length = items[at..].iter().take_while(|item| family(**item) == kind).count();
 
         let mut segments: Vec<Segment> = Vec::new();
-        let mut told = false;
 
-        for (index, item) in items[at..at + length].iter().enumerate() {
-            if is_status(*item) {
-                if !told {
-                    segments.extend(status(c, output, &items[at..at + length]));
-                }
-
-                told = true;
+        // what tells the state of the machine is one button for as long as nothing stands between
+        for run in items[at..at + length].chunk_by(|one, other| is_status(*one) && is_status(*other)) {
+            if is_status(run[0]) {
+                segments.extend(status(c, output, run));
             } else {
-                segments.extend(build(c, output, *item, at + index, short));
+                segments.extend(build(c, output, run[0], short));
             }
         }
 
@@ -401,8 +602,74 @@ fn whole_of(groups: &Groups) -> f32 {
     groups.iter().map(|group| length_of(group)).sum::<f32>() + APART * groups.len().saturating_sub(1) as f32
 }
 
-fn draw(c: &Scheme, groups: Groups, side: Align, bottom: bool) -> Row {
+/// The middle of every item on the screen, so that a panel opens where its item is.
+static PLACES: Mutex<BTreeMap<String, f32>> = Mutex::new(BTreeMap::new());
+
+fn places() -> std::sync::MutexGuard<'static, BTreeMap<String, f32>> {
+    PLACES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The button that was pressed last.
+static PRESSED: Mutex<String> = Mutex::new(String::new());
+
+fn pressed() -> String {
+    PRESSED.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Remembers where something else is that panels open at.
+pub fn note_place(output: &str, id: &str, at: f32) {
+    places().insert(format!("{id} on {output}"), at);
+}
+
+pub fn known_place(output: &str, id: &str) -> Option<f32> {
+    places().get(&format!("{id} on {output}")).copied()
+}
+
+/// How far along the screen the item is that a panel belongs to.
+pub fn place_of(output: &str, panel: Panel) -> Option<f32> {
+    let name = match panel {
+        Panel::Control => String::from("status"),
+        Panel::Notifications => String::from("notifications"),
+        Panel::Media => String::from("media"),
+        Panel::Calendar => String::from("clock"),
+        Panel::Weather => String::from("weather"),
+        Panel::Resources => String::from("resources"),
+        Panel::TrayMenu => Tray::read().menu.as_ref().map(|(item, _)| format!("tray {}{}", item.service, item.path))?,
+        Panel::Plugin(name) => format!("plugin {name}"),
+        _ => return None,
+    };
+
+    let id = format!("{output} {name}");
+
+    // the state of the machine can be told in several places, and opens where it was pressed
+    let id = if panel == Panel::Control && pressed().starts_with(&id) { pressed() } else { id };
+
+    places().iter().find(|(known, _)| **known == id || (panel == Panel::Control && known.starts_with(&id))).map(|(_, at)| *at)
+}
+
+/// Draws a part of the bar that takes the room between `from` and `to`.
+fn draw(c: &Scheme, groups: Groups, side: Align, (from, to): (f32, f32), bottom: bool) -> Row {
     let whole = whole_of(&groups);
+
+    let mut at = match side {
+        Align::Start => from,
+        Align::End => to - whole,
+        _ => (from + to - whole) / 2.0,
+    };
+
+    let mut known = places();
+
+    for group in &groups {
+        for segment in group {
+            known.insert(segment.id.clone(), at + segment.width / 2.0);
+
+            at += segment.width + JOINT;
+        }
+
+        at += APART - JOINT;
+    }
+
+    drop(known);
 
     let mut before = 0.0;
 
@@ -459,7 +726,13 @@ fn connected(c: &Scheme, segments: Vec<Segment>, room: impl Fn(f32, f32) -> (f32
         let mut body = joined(body, (index == 0, index == last), outer, inner);
 
         if let Some(press) = press {
-            body = tap_with(body, &id, press);
+            let pressed = id.clone();
+
+            body = tap_with(body, &id, move |button| {
+                *PRESSED.lock().unwrap_or_else(PoisonError::into_inner) = pressed.clone();
+
+                press(button);
+            });
         }
 
         if let Some(scroll) = scroll {
@@ -492,7 +765,7 @@ fn connected(c: &Scheme, segments: Vec<Segment>, room: impl Fn(f32, f32) -> (f32
     Row::new(row.collect()).gap(JOINT).align(Center)
 }
 
-fn build(c: &Scheme, output: &str, item: BarItem, index: usize, short: bool) -> Vec<Segment> {
+fn build(c: &Scheme, output: &str, item: BarItem, short: bool) -> Vec<Segment> {
     let id = |name: &str| format!("{output} {name}");
 
     let one = |segment: Option<Segment>| segment.into_iter().collect::<Vec<_>>();
@@ -508,12 +781,40 @@ fn build(c: &Scheme, output: &str, item: BarItem, index: usize, short: bool) -> 
         BarItem::Weather => one(weather_item(c, output)),
         BarItem::Resources => vec![resources(c, output)],
         BarItem::Media => media(c, output, short),
-        BarItem::Visualizer => one(visualizer(c, output, index)),
-        BarItem::Actions => actions(c, output),
+        BarItem::Visualizer => one(visualizer(c, output)),
+        BarItem::Screenshot => vec![
+            Segment::new(c, id("screenshot"), icon(icons::SCREENSHOT_REGION, ICON, c.on_surface))
+                .label(t("Screenshot", "Снимок экрана"))
+                .press(|button| capture::screenshot(if button == Button::Right { Shot::Screen } else { Shot::Region })),
+        ],
+        BarItem::Record => vec![record(c, output)],
+        BarItem::Picker => vec![
+            Segment::new(c, id("picker"), icon(icons::COLORIZE, ICON, c.on_surface))
+                .label(t("Color picker", "Пипетка"))
+                .press(|_| capture::pick_color()),
+        ],
+        BarItem::Wallpapers => {
+            let target = String::from(output);
+
+            vec![
+                Segment::new(c, id("wallpaper"), icon(icons::WALLPAPER, ICON, c.on_surface))
+                    .label(t("Wallpapers", "Обои"))
+                    .opens(c, output, Panel::Wallpapers)
+                    .press(move |button| {
+                        if button == Button::Right {
+                            crate::services::wallpapers::random();
+                        } else {
+                            Panels::toggle(Panel::Wallpapers, &target);
+                        }
+                    }),
+            ]
+        }
+        BarItem::Layout => one(layout(c, output)),
+        BarItem::Plugin(name) => one(plugin(c, output, name)),
         BarItem::Tray => tray_items(c, output),
         BarItem::Clock => vec![clock(c, output)],
         BarItem::Notifications => vec![notifications(c, output)],
-        BarItem::Tools | BarItem::Settings => vec![
+        BarItem::Settings => vec![
             Segment::new(c, id("settings"), icon(icons::SETTINGS, ICON, c.on_surface))
                 .label(t("Settings", "Настройки"))
                 .press(|button| {
@@ -700,8 +1001,8 @@ fn active_window(c: &Scheme, output: &str) -> Option<Segment> {
 
     let mut row: Items = Vec::new();
 
-    if let Some(path) = app_icon(&apps, &window.app) {
-        row.push(Box::new(ui::tint::picture(c, &path, ICON)));
+    if app_icon(&apps, &window.app).is_some() || own_symbol(&window.app).is_some() {
+        row.push(Box::new(ui::app(c, &window.app, ICON)));
     }
 
     let label = strong(name.as_str(), 14.0, c.on_surface);
@@ -856,17 +1157,13 @@ fn media(c: &Scheme, output: &str, short: bool) -> Vec<Segment> {
     ]
 }
 
-/// The sound's bands as upright bars, highest frequencies outside so both sides mirror each other.
-fn visualizer(c: &Scheme, output: &str, index: usize) -> Option<Segment> {
+/// The sound's bands as upright bars.
+fn visualizer(c: &Scheme, output: &str) -> Option<Segment> {
     if !Media::read().playing() {
         return None;
     }
 
-    let mut bands = Visualizer::read().bands;
-
-    if index == 0 {
-        bands.reverse();
-    }
+    let bands = Visualizer::read().bands;
 
     let bars: Items = bands
         .iter()
@@ -877,67 +1174,41 @@ fn visualizer(c: &Scheme, output: &str, index: usize) -> Option<Segment> {
         })
         .collect();
 
-    Some(Segment::new(c, format!("{output} visualizer {index}"), Row::new(bars).gap(3.0).align(Center)))
+    Some(Segment::new(c, format!("{output} visualizer"), Row::new(bars).gap(3.0).align(Center)))
 }
 
-fn actions(c: &Scheme, output: &str) -> Vec<Segment> {
+fn record(c: &Scheme, output: &str) -> Segment {
     let recording = Recording::read();
 
-    let action = |name: &str, symbol: &str, says: &str, action: fn(Button, &str)| {
-        let target = String::from(output);
+    let id = format!("{output} record");
 
-        Segment::new(c, format!("{output} {name}"), icon(symbol, ICON, c.on_surface))
-            .label(says)
-            .press(move |button| action(button, &target))
-    };
+    if !recording.active() {
+        return Segment::new(c, id, icon(icons::VIDEOCAM, ICON, c.on_surface))
+            .label(t("Record", "Запись экрана"))
+            .press(|button| capture::toggle_recording(button == Button::Right));
+    }
 
-    let record = if recording.active() {
-        let ink = c.on_error_container;
+    let ink = c.on_error_container;
 
-        let row = Row::new(children![icon(icons::STOP, ICON, ink), strong(time_text(recording.elapsed()), SMALL, ink)])
-            .gap(5.0)
-            .align(Center);
+    let row = Row::new(children![icon(icons::STOP, ICON, ink), strong(time_text(recording.elapsed()), SMALL, ink)])
+        .gap(5.0)
+        .align(Center);
 
-        let mut segment = Segment::new(c, format!("{output} record"), row)
-            .colored((c.error_container, ink))
-            .press(|_| capture::toggle_recording(false));
+    let mut segment =
+        Segment::new(c, id, row).colored((c.error_container, ink)).press(|_| capture::toggle_recording(false));
 
-        segment.round = true;
+    segment.round = true;
 
-        segment
-    } else {
-        action(
-            "record",
-            icons::VIDEOCAM,
-            t("Record", "Запись экрана"),
-            |button, _| capture::toggle_recording(button == Button::Right),
-        )
-    };
+    segment
+}
 
-    let wallpapers = action(
-        "wallpaper",
-        icons::IMAGE,
-        t("Wallpapers", "Обои"),
-        |button, output| {
-            if button == Button::Right {
-                crate::services::wallpapers::random();
-            } else {
-                Panels::toggle(Panel::Wallpapers, output);
-            }
-        },
-    );
+fn layout(c: &Scheme, output: &str) -> Option<Segment> {
+    let layout = Layout::read();
+    let name = layout.name()?;
 
-    vec![
-        action(
-            "screenshot",
-            icons::PHOTO_CAMERA,
-            t("Screenshot", "Снимок экрана"),
-            |button, _| capture::screenshot(if button == Button::Right { Shot::Screen } else { Shot::Region }),
-        ),
-        record,
-        action("picker", icons::COLORIZE, t("Color picker", "Пипетка"), |_, _| capture::pick_color()),
-        wallpapers,
-    ]
+    let sign = strong(layout::short(name), 14.0, c.on_surface);
+
+    Some(Segment::new(c, format!("{output} layout"), sign).label(name).press(|_| Layout::next()))
 }
 
 fn tray_items(c: &Scheme, output: &str) -> Vec<Segment> {
@@ -1037,13 +1308,32 @@ fn status(c: &Scheme, output: &str, items: &[BarItem]) -> Option<Segment> {
 
     let target = String::from(output);
 
-    let segment = Segment::new(c, format!("{output} status"), Row::new(row).gap(10.0).align(Center))
-        .label(clipped(&says.join(", "), 60))
-        .opens(c, output, Panel::Control)
-        .press(move |button| match button {
-            Button::Left => Panels::toggle(Panel::Control, &target),
-            _ => Audio::toggle_mute(),
-        });
+    // one that stands by itself is about nothing else
+    let page = match items {
+        [BarItem::Volume] => control::Page::Sound,
+        [BarItem::Bluetooth] => control::Page::Bluetooth,
+        _ => control::Page::Main,
+    };
+
+    let id = format!("{output} status {}", items[0].key());
+
+    let mut segment = Segment::new(c, id.clone(), Row::new(row).gap(10.0).align(Center)).label(clipped(&says.join(", "), 60));
+
+    if !pressed().starts_with(&format!("{output} status")) || pressed() == id {
+        segment = segment.opens(c, output, Panel::Control);
+    }
+
+    let segment = segment.press(move |button| {
+        if button != Button::Left {
+            return Audio::toggle_mute();
+        }
+
+        Panels::toggle(Panel::Control, &target);
+
+        if Panels::read().is_open(Panel::Control) {
+            control::go(page);
+        }
+    });
 
     Some(if items.contains(&BarItem::Volume) {
         segment.scroll(|scroll: Scroll| {

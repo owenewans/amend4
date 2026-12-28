@@ -1,17 +1,22 @@
-//! Open windows, most recently used first.
+//! Open windows as pictures, most recently used first.
 
-use amane::{Apps, Center, Column, Key, Parent, Rectangle, Row, Service, Widget, children};
+use amane::{Apps, Center, Column, Image, Key, Rectangle, Row, Service, Stack, Widget, children};
 
 use crate::i18n::t;
-use crate::services::{app_icon, window_name};
-use crate::services::windows::{Compositor, Windows, close, compositor, focus};
+use crate::services::snapshots::Snapshots;
+use crate::services::windows::{Compositor, Window, Windows, close, compositor, focus};
+use crate::services::window_name;
 use crate::state::Panels;
 use crate::theme::Scheme;
-use crate::ui::{self, Items, SMALL, icons};
+use crate::ui::motion::{self, spring};
+use crate::ui::{self, BODY, Items, SMALL, icons, strong, text};
 
-const WIDTH: f32 = 560.0;
-const ROW: f32 = 56.0;
-const SHOWN: usize = 10;
+const PAD: f32 = 16.0;
+const GAP: f32 = 6.0;
+
+/// Around the picture in a card, and the line with the title under it.
+const EDGE: f32 = 8.0;
+const TITLE: f32 = 40.0;
 
 #[derive(Default)]
 pub struct Chosen {
@@ -63,25 +68,135 @@ pub fn commit() {
 
 pub fn key(key: Key) {
     match key {
-        Key::Down | Key::Tab | Key::Right => step(1),
-        Key::Up | Key::Left => step(-1),
+        Key::Tab | Key::Right => step(1),
+        Key::Left => step(-1),
+        Key::Down => row(1),
+        Key::Up => row(-1),
         Key::Enter | Key::Space => commit(),
+        Key::Backspace => {
+            let index = Chosen::read().index;
+
+            if let Some(window) = Windows::read().list.get(index) {
+                close(&window.id);
+            }
+        }
         _ => {}
     }
 }
 
-/// The program and the workspace a window is on.
-fn place(apps: &Apps, window: &crate::services::windows::Window) -> String {
-    let name = if window.app == "amane" { String::from("amend4") } else { window_name(apps, &window.app, &window.title) };
+/// Goes to the card above or below, whichever is closest to the middle of this one.
+fn row(by: isize) {
+    let output = Panels::read().output.clone();
 
-    if window.workspace.is_empty() {
-        return name;
+    let monitors = crate::shell::monitors();
+
+    let Some((_, screen)) = monitors.iter().find(|(name, _)| *name == output).or(monitors.first()) else {
+        return;
+    };
+
+    let plan = plan(&shapes(), *screen);
+    let index = Chosen::read().index;
+
+    if let Some(next) = beside(&plan.rows, index, by) {
+        Chosen::write().index = next;
     }
-
-    format!("{name}, {} {}", t("workspace", "стол"), window.workspace)
 }
 
-pub fn view(c: &Scheme) -> Rectangle {
+fn beside(rows: &[Vec<Card>], index: usize, by: isize) -> Option<usize> {
+    let at = rows.iter().position(|row| row.iter().any(|card| card.index == index))?;
+    let card = rows[at].iter().find(|card| card.index == index)?;
+
+    let next = rows.get(at.checked_add_signed(by)?)?;
+
+    next.iter().min_by(|a, b| (a.middle - card.middle).abs().total_cmp(&(b.middle - card.middle).abs())).map(|card| card.index)
+}
+
+struct Card {
+    index: usize,
+    /// How wide the picture is, and where the middle of the card is, counted from that of its row.
+    width: f32,
+    middle: f32,
+}
+
+struct Plan {
+    rows: Vec<Vec<Card>>,
+    /// The height of every picture.
+    height: f32,
+    /// The widest row.
+    width: f32,
+}
+
+/// The shape of every window, 16 to 10 for one that has no picture yet.
+fn shapes() -> Vec<f32> {
+    let snapshots = Snapshots::read();
+
+    Windows::read().list.iter().map(|window| snapshots.0.get(&window.id).map_or(1.6, |snapshot| snapshot.shape)).collect()
+}
+
+/// Lays the windows out in rows, as large as they fit on the screen.
+fn plan(shapes: &[f32], screen: (f32, f32)) -> Plan {
+    let (most, tall) = ((screen.0 * 0.84).min(1640.0), screen.1 * 0.8);
+
+    let mut best = None;
+
+    for height in [208.0, 176.0, 148.0, 124.0, 102.0, 84.0_f32] {
+        let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
+        let mut along = 0.0;
+
+        for (index, shape) in shapes.iter().enumerate() {
+            let width = (height * shape).clamp(height * 0.8, height * 2.4).round();
+            let step = width + EDGE * 2.0 + GAP;
+
+            if along + step > most && !rows[rows.len() - 1].is_empty() {
+                rows.push(Vec::new());
+
+                along = 0.0;
+            }
+
+            let last = rows.len() - 1;
+
+            rows[last].push((index, width));
+
+            along += step;
+        }
+
+        let fits = rows.len() as f32 * (height + TITLE + EDGE * 2.0 + GAP) <= tall;
+
+        best = Some((rows, height));
+
+        if fits {
+            break;
+        }
+    }
+
+    let (rows, height) = best.unwrap_or_default();
+
+    let length = |row: &[(usize, f32)]| row.iter().map(|(_, width)| width + EDGE * 2.0 + GAP).sum::<f32>() - GAP;
+
+    let width = rows.iter().map(|row| length(row)).fold(0.0, f32::max);
+
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let mut x = -length(&row) / 2.0;
+
+            row.into_iter()
+                .map(|(index, width)| {
+                    let whole = width + EDGE * 2.0;
+                    let middle = x + whole / 2.0;
+
+                    x += whole + GAP;
+
+                    Card { index, width, middle }
+                })
+                .collect()
+        })
+        .collect();
+
+    Plan { rows, height, width }
+}
+
+pub fn view(c: &Scheme, screen: (f32, f32)) -> Rectangle {
     let windows = Windows::read();
     let apps = Apps::read();
 
@@ -95,48 +210,132 @@ pub fn view(c: &Scheme) -> Rectangle {
             _ => "",
         };
 
-        return ui::sheet(c, WIDTH, 180.0, 12.0).child(ui::empty(c, icons::WINDOW, t("No open windows", "Нет открытых окон"), detail));
+        return ui::sheet(c, 420.0, 200.0, 12.0).child(ui::empty(c, icons::WINDOW, t("No open windows", "Нет открытых окон"), detail));
     }
 
-    let top = (chosen + 1).saturating_sub(SHOWN);
+    let plan = plan(&shapes(), screen);
 
-    let mut rows: Items = Vec::new();
+    let rows: Items = plan
+        .rows
+        .iter()
+        .map(|row| {
+            let cards = row.iter().map(|card| {
+                Box::new(tile(c, &apps, &windows.list[card.index], card, plan.height, card.index == chosen)) as Box<dyn Widget>
+            });
 
-    for (index, window) in windows.list.iter().enumerate().skip(top).take(SHOWN) {
-        let id = format!("window {}", window.id);
+            Box::new(Row::new(cards.collect()).gap(GAP)) as Box<dyn Widget>
+        })
+        .collect();
 
-        let picture: Box<dyn Widget> = match app_icon(&apps, &window.app) {
-            Some(path) => Box::new(ui::tint::picture(c, &path, 32.0)),
-            None => Box::new(ui::initial(c, ui::letter(&window_name(&apps, &window.app, &window.title)), 32.0)),
-        };
+    let height = rows.len() as f32 * (plan.height + TITLE + EDGE * 2.0 + GAP) - GAP + PAD * 2.0;
 
-        let (target, closing) = (window.id.clone(), window.id.clone());
+    let height = motion::glide("windows height", height, motion::STEADY);
+    let width = motion::glide("windows width", plan.width.max(280.0) + PAD * 2.0, motion::STEADY);
 
-        let row = Row::new(children![
-            Row::new(vec![picture]),
-            ui::two_lines(c, &window.title, &place(&apps, window)),
-            ui::icon_button(c, &format!("{id} close"), icons::CLOSE, 34.0, ui::Look::Plain, move || close(&closing)),
-        ])
-        .gap(14.0)
-        .align(Center)
-        .width(Parent);
+    ui::sheet(c, width, height, PAD).align_child(Center, amane::Start).child(Column::new(rows).gap(GAP).align(Center))
+}
 
-        rows.push(Box::new(ui::list_row(c, &id, index == chosen, ROW, row, move |_| pick(&target))));
+fn tile(c: &Scheme, apps: &Apps, window: &Window, card: &Card, height: f32, chosen: bool) -> Rectangle {
+    let id = format!("window {}", window.id);
+
+    let on = spring(format!("chosen {id}"), if chosen { 1.0 } else { 0.0 });
+    let amount = on.clamp(0.0, 1.0);
+
+    let icon = |size: f32| ui::app(c, &window.app, size);
+
+    let snapshots = Snapshots::read();
+
+    let picture = Rectangle::new().width(card.width).height(height).radius(12.0);
+
+    let picture = match snapshots.0.get(&window.id).filter(|snapshot| Image::loaded(&snapshot.path)) {
+        Some(snapshot) => picture.fill(Image::cover(&snapshot.path)),
+        None => picture.fill(c.surface_container_highest).align_child(Center, Center).child(icon((height * 0.36).round())),
+    };
+
+    let mut layers: Items = vec![Box::new(picture)];
+
+    let closing = format!("{id} close");
+
+    // comes up under the pointer, and stays while the pointer is on it
+    let near = motion::hover(&id).max(motion::hover(&closing));
+
+    if near > 0.0 {
+        let target = window.id.clone();
+
+        let button = Rectangle::new()
+            .width(32.0)
+            .height(32.0)
+            .radius(ui::squeezed(&closing, 16.0, 10.0))
+            .fill(ui::lit(&closing, c.surface_container, c.on_surface))
+            .align_child(Center, Center)
+            .child(ui::icon(icons::CLOSE, 20.0, c.on_surface));
+
+        layers.push(Box::new(ui::at(card.width - 40.0, 8.0, ui::tap(button, &closing, move || close(&target)).opacity(near))));
     }
 
-    let hidden = windows.list.len().saturating_sub(SHOWN);
+    let ink = crate::theme::mix(c.on_surface, c.on_secondary_container, amount);
+    let quiet = crate::theme::mix(c.on_surface_variant, c.on_secondary_container, amount);
 
-    let mut height = rows.len() as f32 * ROW + 24.0;
+    let title = if window.title.is_empty() { window_name(apps, &window.app, &window.title) } else { window.title.clone() };
 
-    if hidden > 0 {
-        height += 26.0;
+    let mut line: Items = vec![Box::new(icon(22.0)), Box::new(strong(title, BODY, ink).elide())];
 
-        rows.push(Box::new(ui::boxed(
-            WIDTH - 24.0,
-            26.0,
-            ui::text(format!("+{hidden}"), SMALL, c.on_surface_variant),
-        )));
+    if !window.workspace.is_empty() {
+        line.push(Box::new(text(window.workspace.as_str(), SMALL, quiet)));
     }
 
-    ui::sheet(c, WIDTH, height, 12.0).child(Column::new(rows).width(Parent))
+    let line = Rectangle::new()
+        .width(card.width)
+        .height(TITLE)
+        .padding(amane::Padding { top: EDGE, right: 6.0, bottom: 0.0, left: 4.0 })
+        .align_child(amane::Start, Center)
+        .child(Row::new(line).gap(10.0).align(Center).width(card.width - 10.0));
+
+    let target = window.id.clone();
+
+    let body = Rectangle::new()
+        .width(card.width + EDGE * 2.0)
+        .height(height + TITLE + EDGE * 2.0)
+        .radius(ui::squeezed(&id, 14.0 + 8.0 * on.max(0.0), 14.0))
+        .fill(crate::theme::mix(ui::lit(&id, crate::theme::alpha(c.on_surface, 0.0), c.on_surface), c.secondary_container, amount))
+        .padding(EDGE)
+        .child(Column::new(children![Stack::new(layers).width(card.width).height(height), line]));
+
+    ui::tap(body, &id, move || pick(&target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_few_windows_stand_in_one_row() {
+        let plan = plan(&[1.6, 1.0, 1.6], (1920.0, 1080.0));
+
+        assert_eq!(plan.rows.len(), 1);
+        assert_eq!(plan.height, 208.0);
+    }
+
+    #[test]
+    fn many_windows_still_fit_on_the_screen() {
+        let screen = (1920.0, 1080.0);
+
+        let plan = plan(&[1.6; 24], screen);
+
+        assert!(plan.rows.len() as f32 * (plan.height + TITLE + EDGE * 2.0 + GAP) <= screen.1);
+        assert_eq!(plan.rows.iter().map(Vec::len).sum::<usize>(), 24);
+    }
+
+    #[test]
+    fn up_and_down_go_to_the_nearest_card() {
+        let plan = plan(&[1.6; 9], (1300.0, 1080.0));
+
+        assert!(plan.rows.len() > 1);
+
+        let below = beside(&plan.rows, 0, 1).unwrap();
+
+        assert_eq!(below, plan.rows[1][0].index);
+        assert_eq!(beside(&plan.rows, below, -1), Some(0));
+        assert_eq!(beside(&plan.rows, 0, -1), None);
+    }
 }

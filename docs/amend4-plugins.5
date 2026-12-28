@@ -1,0 +1,283 @@
+.TH AMEND4-PLUGINS 5 2026-12-28 "amend4 0.1.0"
+.SH NAME
+amend4-plugins \- Lua plugins for amend4
+.SH SYNOPSIS
+.I ~/.config/amend4/plugins/\fIname\fB.lua
+.br
+.I ~/.config/amend4/plugins/\fIname\fB/init.lua
+.SH DESCRIPTION
+A plugin is a Lua 5.4 script.
+It can put items on the bar, open a panel under them, add results to the launcher, have settings and answer commands.
+Three come with the shell, and the Plugins page of the settings adds them to the folder:
+.BR pomodoro ", " ssh " and " updates .
+.PP
+The folder is watched: a plugin starts when its file appears and starts again when the file is saved.
+A plugin in a folder of its own can load its other files with
+.BR require .
+.PP
+Plugins are programs. They can read files and run commands as you, so read one before you add it.
+.PP
+Each plugin runs by itself.
+One that takes longer than 3 seconds for a step is stopped, and it can use up to 128 MB of memory.
+What goes wrong is shown on the Plugins page and printed by
+.BR amend4 .
+.SH EXAMPLE
+.EX
+amend4.plugin { name = "Load", icon = "speed" }
+
+local item = amend4.item {
+    icon = "speed",
+    width = 240,
+    view = function()
+        return amend4.ui.column {
+            amend4.ui.text("Load", { style = "title" }),
+            amend4.ui.button { text = "Tasks", on_click = function() amend4.call("tasks") end },
+        }
+    end,
+}
+
+amend4.every(5, function()
+    local file = io.open("/proc/loadavg")
+    item:set { text = file:read("n") }
+    file:close()
+end)
+.EE
+.SH THE PLUGIN
+.TP
+.BI amend4.plugin " { name, icon }"
+What the settings call the plugin.
+.TP
+.BI amend4.option " { id, name, default, min, max, step, choices }"
+A setting, shown on the Plugins page.
+A default of
+.B true
+or
+.B false
+makes a switch, a number a slider from
+.IR min " to " max ,
+a text a field.
+.I choices
+is a list of words, or of pairs of what is kept and what is shown.
+.TP
+.BI amend4.options. id
+The value of a setting. It can also be set.
+.TP
+.B amend4.store
+A table that is kept between starts. It is saved after every step that changes it.
+.TP
+.B amend4.folder
+The folder the plugin is in.
+.SH ITEMS
+.TP
+.BI amend4.item " { ... }"
+Puts an item on the bar and returns it.
+The first time it goes to the side it asks for; afterwards it stays where it is put with Arrange.
+.RS
+.TP
+.B id
+Needed when a plugin has several items.
+.TP
+.BR name ", " tooltip
+What the editor of the bar and the label under the item call it.
+.TP
+.BR text ", " icon
+What it shows.
+An icon is the name of a Material symbol, or the path of a picture.
+.TP
+.B color
+.BR primary ", " secondary ", " tertiary ", " error ", " muted ", " text
+or a colour like
+.BR #7aa2f7 .
+.TP
+.B progress
+From 0 to 1, as a ring around the icon.
+.B false
+takes it away.
+.TP
+.BR active ", " visible
+Whether it is highlighted, and whether it is there.
+.TP
+.B side
+.BR left ", " center " or " right .
+.TP
+.BI on_click( button )
+.BR left ", " right " or " middle .
+With a panel the left button opens it.
+.TP
+.BI on_scroll( direction )
+1 up, \-1 down.
+.TP
+.B view()
+Returns what is in the panel.
+It is called while the panel is open, after every step of the plugin.
+.TP
+.B width
+The width of the panel, 320 without it.
+.RE
+.TP
+.BI item:set " { ... }"
+Changes some of these.
+.TP
+.BR item:open() ", " item:close()
+Open and close the panel.
+.SH PANELS
+A panel is made of pieces from
+.BR amend4.ui .
+Text can be given first, with the rest after it:
+.BR "ui.text(\(dqhello\(dq, { bold = true })" .
+Pieces inside a piece are written in the same table.
+.B false
+and
+.B nil
+are left out, so
+.B condition and piece
+works.
+.TP
+.BR ui.column ", " ui.row ", " ui.card
+.IR gap ", " align " (" start ", " center ", " end ,
+for a row also
+.IR spread "), " width .
+A card also has
+.IR color " and " on_click .
+.TP
+.B ui.text
+.IR text ", " style " (" small ", " title ", " large "), " bold ", " size ", " color .
+.TP
+.B ui.icon
+.IR icon ", " size ", " color .
+.TP
+.B ui.image
+.IR path ", " width ", " height .
+.TP
+.B ui.button
+.IR text ", " icon ", " style " (" filled ", " plain "), " size " for one that is only an icon, " on_click .
+.TP
+.B ui.entry
+A line of a list:
+.IR text ", " detail ", " icon ", " on_click .
+Pieces inside it stand at its end.
+.TP
+.B ui.switch
+.IR text ", " on ", " on_change(on) .
+.TP
+.B ui.slider
+.IR value " from 0 to 1, " on_change(value) .
+.TP
+.BR ui.progress ", " ui.ring
+.IR value " from 0 to 1, " color .
+A ring also has
+.IR text " and " size .
+.TP
+.B ui.graph
+.IR values ", each from 0 to 1, " height ", " color .
+.TP
+.B ui.input
+.IR id ", " text " for the hint, " icon ", " on_submit(text) .
+.TP
+.BR ui.space ", " ui.spacer
+A gap of a
+.IR height " or " width ,
+and one that takes the room that is left in a row.
+.SH TIME AND SIGNALS
+.TP
+.BI amend4.every( seconds ", " function )
+Runs right away and then again and again. Returns a timer with
+.BR stop() .
+.TP
+.BI amend4.after( seconds ", " function )
+Runs once.
+.TP
+.BI amend4.on( signal ", " function )
+Runs when something changes, with the same table that
+.B amend4.state
+gives.
+.B options
+comes when a setting of the plugin was changed, and
+.B minute
+with the time.
+.TP
+.BI amend4.state( name )
+.RS
+.TP
+.B window
+.IR app ", " title ", " name
+.TP
+.B workspace
+.IR index ", " name ", " output
+.TP
+.B media
+.IR title ", " artist ", " playing
+.TP
+.B volume
+.IR level ", " muted
+.TP
+.B battery
+.IR present ", " percent ", " charging
+.TP
+.B network
+.IR link " (" wifi ", " wired ", " other ", " offline "), " connected ", " name
+.TP
+.B theme
+.IR mode ", " primary ", " secondary ", " tertiary ", " error ", " surface ", " text
+.RE
+.SH PROGRAMS AND THE NETWORK
+.TP
+.BI amend4.spawn( command )
+Starts a program and goes on.
+.TP
+.BI amend4.run( command ", " "function(output, status)" )
+Runs a command in
+.BR sh (1)
+and hands over what it printed. The shell does not wait for it meanwhile.
+.TP
+.BI amend4.fetch( address ", " "function(text, status)" )
+Gets a page. The status is 0 when there was no answer.
+.TP
+.BI amend4.quote( text )
+Makes a text safe to put in a command.
+.SH LAUNCHER
+.TP
+.BI amend4.launcher " { prefix, search }"
+.I search(query)
+returns a list of
+.BR "{ title, detail, icon, on_click }" .
+With a
+.I prefix
+it is only asked when that is typed first, without one always.
+.SH COMMANDS
+.TP
+.BI amend4.command( name ", " function )
+Lets
+.BI "amend4 plugin " "file name"
+call the function, for a key of the compositor. More words become its arguments, and what it returns is printed.
+.TP
+.BI amend4.call( word ", ...)"
+Runs a command of
+.BR amend4 (1),
+as in
+.BR "amend4.call(\(dqvolume\(dq, \(dq+5\(dq)" .
+.SH THE REST
+.TP
+.BI amend4.notify " { title, text }"
+Shows a notification.
+.TP
+.BI amend4.copy( text )
+Puts a text on the clipboard.
+.TP
+.BI amend4.t( english ", " russian )
+The one for the language of the shell.
+.TP
+.BR print() ", " amend4.log()
+Write to the output of the shell.
+.TP
+.BR amend4.json.encode() ", " amend4.json.decode()
+Turn a value into JSON and back. Text that is not JSON gives
+.B nil
+and the reason.
+.SH FILES
+.TP
+.I ~/.local/state/amend4/plugins/\fIname\fB.json
+What the plugin keeps in
+.BR amend4.store .
+.SH SEE ALSO
+.BR amend4 (1)

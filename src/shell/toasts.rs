@@ -12,7 +12,8 @@ use crate::config::{Edge, Settings, Side};
 use crate::panels::notifications::contents;
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::Theme;
-use crate::ui::motion::{STEADY, glide_from};
+use crate::ui::grip::{self, Release};
+use crate::ui::motion::{STEADY, glide, glide_from};
 use crate::ui::{self, Items, icon, icons, strong};
 
 use super::bar;
@@ -21,9 +22,14 @@ use super::bar;
 #[derive(Default)]
 pub struct Popups {
     shown: Vec<u32>,
+    /// The ones on their way out, and since when.
+    leaving: HashMap<u32, Instant>,
     held: Option<u32>,
     until: HashMap<u32, Instant>,
 }
+
+/// How long a popup takes to fade away.
+const FADES: Duration = Duration::from_millis(220);
 
 impl Service for Popups {
     fn new() -> Self {
@@ -68,7 +74,15 @@ impl Service for Popups {
 
         self.until.retain(|id, _| notifications.list().iter().any(|note| note.id() == *id));
 
-        let changed = shown != self.shown;
+        let gone: Vec<u32> = self.shown.iter().copied().filter(|id| !shown.contains(id)).collect();
+
+        let before = self.leaving.len();
+
+        self.leaving.retain(|id, since| since.elapsed() < FADES && !shown.contains(id));
+
+        let changed = shown != self.shown || self.leaving.len() != before;
+
+        self.leaving.extend(gone.into_iter().map(|id| (id, now)));
 
         self.shown = shown;
 
@@ -76,8 +90,13 @@ impl Service for Popups {
     }
 }
 
-const WIDTH: f32 = 400.0;
-const GAP: f32 = 10.0;
+const WIDTH: f32 = 380.0;
+const PAD: f32 = 14.0;
+const GAP: f32 = 8.0;
+const RADIUS: f32 = 16.0;
+
+/// Room beside the popups to throw them into.
+const ROOM: f32 = 180.0;
 
 /// Whether this monitor is the one to show things on.
 fn is_here(monitor: &Monitor) -> bool {
@@ -95,7 +114,7 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
     // these open where the popups are
     let covered = [Panel::Notifications, Panel::Control, Panel::Calendar].iter().any(|panel| Panels::read().is_open(*panel));
 
-    if popups.shown.is_empty() || covered || !is_here(monitor) {
+    if (popups.shown.is_empty() && popups.leaving.is_empty()) || covered || !is_here(monitor) {
         return super::away("amend4-popups", Layer::Overlay);
     }
 
@@ -103,22 +122,31 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
 
     // where they come in from
     let from = match side {
-        Side::Left => (-40.0, 0.0),
-        Side::Center => (0.0, -24.0),
-        Side::Right => (40.0, 0.0),
+        Side::Left => (-WIDTH, 0.0),
+        Side::Center => (0.0, -40.0),
+        Side::Right => (WIDTH, 0.0),
     };
 
     let top = settings.config.bar.edge == Edge::Top;
-    let frame = settings.config.frame.width;
+    let frame = super::frame::width();
 
     let edge = if top { bar::thickness() } else { frame } + 12.0;
 
     let screen = (monitor.width as f32, monitor.height as f32);
 
+    // the window reaches to the edge of the screen, so nothing is cut off on the way out
+    let beside = frame + 12.0;
+
+    let (window, inset) = match side {
+        Side::Left => (WIDTH + ROOM + beside, beside),
+        Side::Center => (WIDTH + ROOM * 2.0, ROOM),
+        Side::Right => (WIDTH + ROOM + beside, ROOM),
+    };
+
     let x = match side {
-        Side::Left => frame + 12.0,
+        Side::Left => beside,
         Side::Center => (screen.0 - WIDTH) / 2.0,
-        Side::Right => screen.0 - WIDTH - frame - 12.0,
+        Side::Right => screen.0 - WIDTH - beside,
     };
 
     let place = ui::surface::Spot { x, y: edge, screen };
@@ -127,66 +155,106 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
     let mut areas = Vec::new();
     let mut y = 0.0;
 
-    for note in notifications.list().iter().rev().filter(|note| popups.shown.contains(&note.id())).take(5) {
+    let on_screen = |id: u32| popups.shown.contains(&id) || popups.leaving.contains_key(&id);
+
+    for note in notifications.list().iter().rev().filter(|note| on_screen(note.id())).take(5) {
         let id = note.id();
+        let name = popup_name(id);
 
-        let (body, height) = contents(&c, note, WIDTH - 36.0, "popup", 3);
+        let (body, height) = contents(&c, note, WIDTH - PAD * 2.0, "popup", 3);
 
-        let height = height + 32.0;
+        let height = height + PAD * 2.0;
 
-        let come = glide_from(format!("popup {id}"), 0.0, 1.0, STEADY);
+        let stays = popups.shown.contains(&id);
+
+        let come = glide_from(format!("come {name}"), 0.0, if stays { 1.0 } else { 0.0 }, STEADY);
+        let down = glide(format!("down {name}"), y, STEADY);
+        let aside = grip::swiped(&name, WIDTH);
+
+        let hovered = name.clone();
 
         let card = Rectangle::new()
-                .width(WIDTH)
-                .height(height)
-                .radius(24.0)
-                .fill(ui::surface::paint(&c, c.surface_container_low))
-                .border(1.0, ui::rim(&c))
-                .padding(amane::Padding { top: 16.0, right: 18.0, bottom: 16.0, left: 18.0 })
-                .cursor(amane::Pointer)
-                .on_hover(move |inside| Popups::write().held = inside.then_some(id))
-                .on_click(move |button| {
-                    if button == amane::Button::Left {
-                        Notifications::click(id);
-                    } else {
-                        Notifications::dismiss(id);
-                    }
-                })
-                .child(body);
+            .width(WIDTH)
+            .height(height)
+            .radius(RADIUS)
+            .fill(ui::surface::paint(&c, ui::lit(&name, c.surface_container, c.on_surface)))
+            .border(1.0, ui::rim(&c))
+            .padding(PAD)
+            .cursor(amane::Pointer)
+            .on_hover(move |inside| {
+                ui::motion::set_hovered(&hovered, inside);
 
-        let spot = place.moved(0.0, y);
+                Popups::write().held = inside.then_some(id);
+            })
+            .child(body);
 
-        cards.push(Box::new(
-            ui::surface::mounted(&c, card, spot, 24.0, false)
-                .opacity(come)
-                .translate(from.0 * (1.0 - come), y + from.1 * (1.0 - come)),
-        ));
+        let spot = place.moved(aside, down);
 
-        areas.push(InputArea { x: 0, y: y as i32, width: WIDTH as i32, height: height as i32 });
+        let card = ui::surface::mounted(&c, card, spot, RADIUS, false)
+            .opacity(come * (1.0 - aside.abs() / WIDTH).clamp(0.0, 1.0).sqrt())
+            .translate(aside + if stays { from.0 * (1.0 - come) } else { 0.0 }, from.1 * (1.0 - come));
+
+        // stays where it is while the card on it is pulled aside
+        let holder = grip::piece(Rectangle::new().width(WIDTH).height(height), &name).child(card);
+
+        cards.push(Box::new(ui::at(inset, down, holder)));
+
+        if stays {
+            areas.push(InputArea { x: inset as i32, y: down as i32, width: WIDTH as i32, height: height as i32 });
+        }
 
         y += height + GAP;
     }
 
+    let tall = (y - GAP).max(1.0);
+
+    // keeps its height until the last card has moved up
+    let tall = tall.max(glide("popups height", tall, STEADY));
+
     LayerWindow::new()
-        .width(WIDTH)
-        .height((y - GAP).max(1.0))
+        .width(window)
+        .height(tall)
         .anchor_vertical(Vertical::Top)
         .anchor_horizontal(match side {
             Side::Left => Horizontal::Left,
             Side::Center => Horizontal::Middle,
             Side::Right => Horizontal::Right,
         })
-        .margin(Margin {
-            top: edge as i32,
-            right: if side == Side::Right { (frame + 12.0) as i32 } else { 0 },
-            bottom: 0,
-            left: if side == Side::Left { (frame + 12.0) as i32 } else { 0 },
-        })
+        .margin(Margin { top: edge as i32, right: 0, bottom: 0, left: 0 })
         .layer(Layer::Overlay)
         .space(Zone::Ignore)
         .namespace("amend4-popups")
         .input_region(areas)
-        .child(Stack::new(cards))
+        .child(grip::ground(Rectangle::new().width(window).height(tall), let_go).child(Stack::new(cards)))
+}
+
+fn popup_name(id: u32) -> String {
+    format!("popup {id}")
+}
+
+fn let_go(release: Release) {
+    let number = |name: &str| name.strip_prefix("popup ").and_then(|id| id.parse::<u32>().ok());
+
+    match release {
+        Release::Click { button: amane::Button::Left, id: name, .. } => {
+            if let Some(id) = number(&name) {
+                Notifications::click(id);
+            }
+        }
+        // only the left button takes hold of a card, but the pointer is on one either way
+        Release::Click { .. } => {
+            let held = Popups::read().held;
+
+            if let Some(id) = held {
+                Notifications::dismiss(id);
+            }
+        }
+        Release::Drop { id: name, from, at, speed, .. } => {
+            if let Some(id) = number(&name) {
+                grip::threw(&name, at.x - from.x, speed, WIDTH, move || Notifications::dismiss(id));
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -269,7 +337,7 @@ pub fn osd(monitor: &Monitor) -> LayerWindow {
 
     let osd = Osd::read();
     let c = Theme::colors();
-    let frame = Settings::read().config.frame.width;
+    let frame = super::frame::width();
 
     let amount = ui::motion::effects(osd.shown.value());
 

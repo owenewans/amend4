@@ -1,62 +1,87 @@
 //! Settings. Every change shows and is saved at once.
 
+use std::sync::LazyLock;
+
 use amane::{
-    Center, Column, Image, Key, Parent, Rectangle, Row, ScrollArea, Service, Stack, Start, TextInput, Widget, Window, children,
-    close_window, open_window, window_size,
+    Center, Color, Column, End, Full, Image, Key, Padding, Parent, Rectangle, Row, ScrollArea, Service, Stack, Start, TextInput,
+    Widget, Window, children, close_window, open_window, window_size,
 };
+use serde_json::json;
 
 use crate::config::{
-    BarItem, BarStyle, Config, Corner, Edge, Gradients, Language, LoadStyle, Mode, Numerals, Pace, Settings, Side, Transition,
+    BarStyle, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, LoadStyle, Mode, Numerals, Pace, Settings, Side,
+    Transition, keep,
 };
 use crate::i18n::t;
-use crate::panels::wallpapers::swatches;
-use crate::shell::desktop;
+use crate::panels::wallpapers::{seeds, swatches, variant_name};
+use crate::plugins::{self, ChoiceKind, Plugins, State as Running};
+use crate::services::quote;
+use crate::services::wallpapers::random;
+use crate::shell::{arrange, desktop, frame};
 use crate::state::{Panel, Panels, focused_output};
-use crate::theme::{SCHEMES, Scheme, Theme, alpha, mix, parse_hex};
-use crate::ui::motion::{QUICK, glide};
+use crate::theme::{SCHEMES, Scheme, Theme, alpha, mix, parse_hex, ready_made};
+use crate::ui::motion::{QUICK, glide, spring};
 use crate::ui::{
     self, BODY, Items, Look, SMALL, icon, icons, line_icon, lit, segmented, slider, squeezed, strong, surface, switch, tap, text,
+    width_of,
 };
 
 const NAME: &str = "settings";
 
 /// The list of pages, and what is left of it in a narrow window.
-const SIDEBAR: f32 = 212.0;
-const RAIL: f32 = 72.0;
+const SIDEBAR: f32 = 264.0;
+const RAIL: f32 = 76.0;
 
-/// Cards stand in as many columns as fit at this width.
-const COLUMN: f32 = 420.0;
-const WIDEST: f32 = 600.0;
-const GAP: f32 = 16.0;
+/// Lines longer than this are hard to follow from the name to the control.
+const WIDEST: f32 = 720.0;
+
+const EDGE: f32 = 20.0;
+
+/// The height of a row, and the room at its ends.
+const ROW: f32 = 60.0;
+const PAD: f32 = 16.0;
+
+/// Where the text of a row starts, after its symbol.
+const TEXT: f32 = 24.0 + 16.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
-    Look,
-    Wallpaper,
+    Style,
+    Surfaces,
     Bar,
     Desktop,
+    Dock,
     Notifications,
-    Weather,
+    Capture,
+    Plugins,
     General,
 }
 
-const PAGES: [(Page, &str, &str, &str); 7] = [
-    (Page::Look, icons::PALETTE, "Appearance", "Вид"),
-    (Page::Wallpaper, icons::IMAGE, "Wallpaper", "Обои"),
-    (Page::Bar, icons::TOOLBAR, "Bar", "Панель"),
+const PAGES: [(Page, &str, &str, &str); 9] = [
+    (Page::Style, icons::PALETTE, "Wallpaper and colors", "Обои и цвета"),
+    (Page::Surfaces, icons::ANIMATION, "Surfaces and motion", "Поверхности и движение"),
+    (Page::Bar, icons::TOOLBAR, "Bar and border", "Панель и обводка"),
     (Page::Desktop, icons::WIDGETS, "Desktop", "Рабочий стол"),
+    (Page::Dock, icons::DOCK_TO_BOTTOM, "Dock", "Док"),
     (Page::Notifications, icons::NOTIFICATIONS, "Notifications", "Уведомления"),
-    (Page::Weather, icons::PARTLY_CLOUDY_DAY, "Weather", "Погода"),
+    (Page::Capture, icons::SCREENSHOT_REGION, "Screenshots", "Снимки экрана"),
+    (Page::Plugins, icons::EXTENSION, "Plugins", "Плагины"),
     (Page::General, icons::TUNE, "General", "Общие"),
 ];
 
+/// Pages that are about the same thing stand together in the list.
+const GROUPS: [usize; 4] = [2, 3, 2, 2];
+
 pub struct Shown {
     page: Page,
+    query: String,
+    /// The corner of the screen whose action is being chosen.
+    corner: usize,
 }
 
 impl Service for Shown {
     fn new() -> Self {
-        Self { page: Page::Look }
+        Self { page: Page::Style, query: String::new(), corner: 0 }
     }
 
     fn listen() {}
@@ -64,13 +89,17 @@ impl Service for Shown {
 
 pub fn open() {
     let settings = Settings::read();
+    let config = &settings.config;
 
     let fields = [
-        ("settings accent", settings.config.theme.accent.clone()),
-        ("settings folder", settings.config.wallpaper.folder.clone()),
-        ("settings city", settings.config.weather.city.clone()),
-        ("settings search", settings.config.search_url.clone()),
-        ("settings hook", settings.config.theme.hook.clone()),
+        ("settings accent", config.theme.accent.clone()),
+        ("settings folder", config.wallpaper.folder.clone()),
+        ("settings city", config.weather.city.clone()),
+        ("settings search", config.search_url.clone()),
+        ("settings hook", config.theme.hook.clone()),
+        ("settings shots", config.capture.folder.clone()),
+        ("settings videos", config.capture.videos.clone()),
+        ("settings find", String::new()),
     ];
 
     drop(settings);
@@ -78,6 +107,14 @@ pub fn open() {
     for (field, value) in fields {
         TextInput::set_text(field, &value);
     }
+
+    for plugin in &Plugins::read().list {
+        for option in plugin.options.iter().filter(|option| option.kind == ChoiceKind::Text) {
+            TextInput::set_text(option_field(&plugin.name, &option.id), plugins::option(&plugin.name, option).as_str().unwrap_or(""));
+        }
+    }
+
+    Shown::write().query.clear();
 
     open_window(NAME, view);
 }
@@ -90,339 +127,665 @@ pub fn open_at(page: Page) {
 
 pub fn view() -> Window {
     let c = Theme::colors();
-    let page = Shown::read().page;
+    let shown = Shown::read();
 
     let (width, height) = match window_size() {
         (width, height) if width > 1.0 => (width, height),
-        _ => (900.0, 640.0),
+        _ => (1040.0, 740.0),
     };
 
-    let narrow = width < 720.0;
+    let narrow = width < 760.0;
     let side = if narrow { RAIL } else { SIDEBAR };
 
-    let mut names: Items = Vec::new();
+    let room = width - side;
+    let inside = (room - EDGE * 2.0).min(WIDEST);
 
-    for (known, symbol, english, russian) in PAGES {
-        let id = format!("settings {known:?}");
+    let searching = !shown.query.is_empty() && !narrow;
 
-        let chosen = known == page;
+    let pen = Pen { c: &c, width: inside };
 
-        let ink = if chosen { c.on_secondary_container } else { c.on_surface_variant };
+    let (title, sections) = if searching {
+        (t("Search", "Поиск"), found(pen, &shown.query))
+    } else {
+        let name = PAGES.iter().find(|(page, ..)| *page == shown.page).map_or("", |(_, _, english, russian)| t(english, russian));
 
-        let amount = glide(format!("{id} chosen"), if chosen { 1.0 } else { 0.0 }, QUICK);
-
-        let symbol = if chosen { icon(symbol, 24.0, ink) } else { line_icon(symbol, 24.0, ink) };
-
-        let mut inside: Items = vec![Box::new(symbol)];
-
-        if !narrow {
-            inside.push(Box::new(strong(t(english, russian), BODY, ink)));
-        }
-
-        let row = Rectangle::new()
-            .width(side - 24.0)
-            .height(48.0)
-            .radius(squeezed(&id, 24.0, 14.0))
-            .fill(if amount > 0.0 { mix(lit(&id, c.surface_container_low, c.on_surface), c.secondary_container, amount) } else { lit(&id, alpha(c.surface, 0.0), c.on_surface) })
-            .padding(amane::Padding { left: 12.0, right: 12.0, ..Default::default() })
-            .align_child(Start, Center)
-            .child(Row::new(inside).gap(12.0).align(Center));
-
-        names.push(Box::new(tap(row, &id, move || Shown::write().page = known)));
-    }
-
-    let sidebar = Rectangle::new().width(side).height(height).padding(amane::Padding { top: 16.0, right: 12.0, bottom: 12.0, left: 12.0 }).child(
-        Column::new(names).gap(2.0),
-    );
-
-    let room = width - side - GAP;
-
-    let columns = (((room + GAP) / (COLUMN + GAP)).floor() as usize).clamp(1, 3);
-
-    let make = |width: f32| match page {
-        Page::Look => look(&c, width),
-        Page::Wallpaper => wallpaper(&c, width),
-        Page::Bar => bar(&c, width),
-        Page::Desktop => desk(&c, width),
-        Page::Notifications => notifications(&c, width),
-        Page::Weather => weather(&c, width),
-        Page::General => general(&c, width),
+        (name, page(pen, shown.page))
     };
 
-    // a page with one card has no use for a second column
-    let first = make(COLUMN);
-    let columns = columns.min(first.len()).max(1);
+    let mut parts: Items = vec![Box::new(
+        Rectangle::new()
+            .width(inside)
+            .height(64.0)
+            .padding(Padding { left: 4.0, top: 10.0, ..Default::default() })
+            .align_child(Start, Center)
+            .child(strong(title, 26.0, c.on_surface)),
+    )];
 
-    let each = ((room - GAP * (columns - 1) as f32) / columns as f32).min(WIDEST).floor();
+    if sections.is_empty() {
+        parts.push(Box::new(ui::boxed(inside, 240.0, ui::empty(&c, icons::SEARCH_OFF, t("Nothing found", "Ничего не найдено"), ""))));
+    }
 
-    let content = flow(&c, make(each), columns, each);
+    for Section { name, rows } in sections {
+        if !name.is_empty() {
+            parts.push(Box::new(
+                Rectangle::new()
+                    .width(inside)
+                    .height(34.0)
+                    .padding(Padding { left: 4.0, bottom: 6.0, ..Default::default() })
+                    .align_child(Start, End)
+                    .child(strong(name, 14.0, c.primary)),
+            ));
+        }
 
-    let total = each * columns as f32 + GAP * (columns - 1) as f32;
+        parts.push(Box::new(ui::rows(rows.into_iter().map(|part| part.body).collect())));
+        parts.push(Box::new(ui::space(1.0, 12.0)));
+    }
 
-    let page = Rectangle::new()
-        .width(room)
-        .height(height)
-        .child(Rectangle::new().width(total).height(height).child(ScrollArea::new(scroll_name(page), content)));
+    parts.push(Box::new(ui::space(1.0, EDGE - 12.0)));
+
+    let scroll = if searching { "settings found" } else { keep(&format!("settings page {:?}", shown.page)) };
+
+    let content = Rectangle::new().width(room).height(height).align_child(Center, Start).child(
+        Rectangle::new().width(inside).height(height).child(ScrollArea::new(scroll, Column::new(parts).width(Parent))),
+    );
+
+    let sidebar = sidebar(&c, &shown, side, height, narrow, searching);
 
     Window::new()
         .title(t("Settings", "Настройки"))
-        .size(1120.0, 720.0)
+        .size(1040.0, 740.0)
         .resizable(true)
         .on_key(|key| {
             if key == Key::Escape {
                 close_window(NAME);
             }
         })
-        .child(
-            Rectangle::new()
-                .width(Parent)
-                .height(Parent)
-                .fill(c.surface)
-                .child(Row::new(children![sidebar, page])),
-        )
+        .child(Rectangle::new().width(Parent).height(Parent).fill(c.surface).child(Row::new(children![sidebar, content])))
 }
 
-fn scroll_name(page: Page) -> &'static str {
-    match page {
-        Page::Look => "settings look",
-        Page::Wallpaper => "settings wallpaper",
-        Page::Bar => "settings bar",
-        Page::Desktop => "settings desktop",
-        Page::Notifications => "settings notifications",
-        Page::Weather => "settings weather",
-        Page::General => "settings general",
+fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, searching: bool) -> Rectangle {
+    const BADGE: f32 = 36.0;
+    const TALL: f32 = 56.0;
+
+    let inside = side - 24.0;
+
+    // each page keeps its colour, so it is found before its name is read
+    let colors = [
+        (c.primary_container, c.on_primary_container),
+        (c.tertiary_container, c.on_tertiary_container),
+        (c.secondary_container, c.on_secondary_container),
+    ];
+
+    let mut parts: Items = vec![Box::new(ui::space(1.0, 16.0))];
+
+    if !narrow {
+        let input = TextInput::new("settings find")
+            .placeholder(t("Search", "Поиск"))
+            .on_change(|query| Shown::write().query = query.trim().to_lowercase());
+
+        parts.push(Box::new(ui::field(c, Some(icons::SEARCH), inside, 48.0, input)));
+        parts.push(Box::new(ui::space(1.0, 12.0)));
     }
+
+    let mut index = 0;
+
+    for count in GROUPS {
+        let rows = PAGES[index..index + count].iter().enumerate().map(|(place, (known, symbol, english, russian))| {
+            let known = *known;
+
+            let id = format!("settings {known:?}");
+
+            let chosen = known == shown.page && !searching;
+
+            let part = glide(format!("{id} chosen"), if chosen { 1.0 } else { 0.0 }, QUICK);
+
+            let (fill, ink) = colors[(index + place) % colors.len()];
+
+            let badge = Rectangle::new()
+                .width(BADGE)
+                .height(BADGE)
+                .radius(Full)
+                .fill(mix(fill, c.primary, part))
+                .align_child(Center, Center)
+                .child(icon(symbol, 20.0, mix(ink, c.on_primary, part)));
+
+            let mut row: Items = vec![Box::new(badge)];
+
+            if !narrow {
+                row.push(Box::new(strong(t(english, russian), BODY, mix(c.on_surface, c.on_secondary_container, part)).elide()));
+            }
+
+            let base = mix(surface::inner(c.surface_container), c.secondary_container, part);
+
+            let body = ui::fill_width(TALL)
+                .fill(lit(&id, base, c.on_surface))
+                .padding(Padding { left: if narrow { (inside - BADGE) / 2.0 } else { 12.0 }, right: 10.0, ..Default::default() })
+                .align_child(Start, Center)
+                .child(Row::new(row).gap(12.0).align(Center).width(Parent));
+
+            tap(body, &id, move || {
+                TextInput::set_text("settings find", "");
+
+                let mut shown = Shown::write();
+
+                shown.page = known;
+                shown.query.clear();
+            })
+        });
+
+        parts.push(Box::new(ui::rows(rows.collect())));
+        parts.push(Box::new(ui::space(1.0, 10.0)));
+
+        index += count;
+    }
+
+    Rectangle::new()
+        .width(side)
+        .height(height)
+        .padding(Padding { left: 16.0, right: 8.0, ..Default::default() })
+        .child(ScrollArea::new("settings pages", Column::new(parts).width(Parent)))
 }
 
-/// Settings that belong together: one card, with a name unless it is the only one.
+/// A row, with the words the search finds it by.
+struct Part {
+    words: String,
+    body: Rectangle,
+}
+
+/// Settings that belong together.
 struct Section {
     name: &'static str,
-    rows: Vec<Rectangle>,
+    rows: Vec<Part>,
 }
 
-fn section(name: &'static str, rows: Vec<Rectangle>) -> Section {
+fn section(name: &'static str, rows: Vec<Part>) -> Section {
     Section { name, rows }
 }
 
-/// Puts each card into the column that is the shortest so far.
-fn flow(c: &Scheme, sections: Vec<Section>, columns: usize, width: f32) -> Row {
-    const HEADING: f32 = 32.0;
+fn page(pen: Pen, page: Page) -> Vec<Section> {
+    match page {
+        Page::Style => style(pen),
+        Page::Surfaces => surfaces(pen),
+        Page::Bar => bar(pen),
+        Page::Desktop => desk(pen),
+        Page::Dock => dock(pen),
+        Page::Notifications => notifications(pen),
+        Page::Capture => capture(pen),
+        Page::Plugins => plugged(pen),
+        Page::General => general(pen),
+    }
+}
 
-    let mut stacks: Vec<(f32, Items)> = (0..columns).map(|_| (GAP, vec![Box::new(ui::space(1.0, GAP)) as Box<dyn Widget>])).collect();
+/// The rows of all pages that fit what was typed, under the names of their pages.
+fn found(pen: Pen, query: &str) -> Vec<Section> {
+    PAGES
+        .iter()
+        .filter_map(|(known, _, english, russian)| {
+            let name = t(english, russian);
 
-    for Section { name, rows } in sections {
-        let Some((height, items)) = stacks.iter_mut().min_by(|a, b| a.0.total_cmp(&b.0)) else {
-            continue;
+            let whole = name.to_lowercase().contains(query);
+
+            let rows: Vec<Part> = page(pen, *known)
+                .into_iter()
+                .flat_map(|section| {
+                    let whole = whole || section.name.to_lowercase().contains(query);
+
+                    section.rows.into_iter().filter(move |part| {
+                        !part.words.is_empty() && (whole || part.words.to_lowercase().contains(query))
+                    })
+                })
+                .collect();
+
+            (!rows.is_empty()).then_some(Section { name, rows })
+        })
+        .collect()
+}
+
+/// What rows are drawn with, and how wide.
+#[derive(Clone, Copy)]
+struct Pen<'a> {
+    c: &'a Scheme,
+    width: f32,
+}
+
+type Edit<T> = fn(&mut Config, T);
+
+impl Pen<'_> {
+    /// The box a setting stands in.
+    fn cell(self, height: f32) -> Rectangle {
+        ui::fill_width(height)
+            .fill(surface::inner(self.c.surface_container))
+            .padding(Padding { left: PAD, right: PAD, ..Default::default() })
+            .align_child(Start, Center)
+    }
+
+    /// The symbol and the name of a setting, with something small under it when there is any.
+    fn words(self, symbol: &str, name: &str, detail: &str, width: f32) -> Rectangle {
+        Rectangle::new().width(width).height(44.0).align_child(Start, Center).child(
+            Row::new(children![
+                Rectangle::new().width(24.0).height(24.0).align_child(Center, Center).child(line_icon(symbol, 24.0, self.c.on_surface_variant)),
+                Rectangle::new()
+                    .width((width - TEXT).max(0.0))
+                    .height(44.0)
+                    .align_child(Start, Center)
+                    .child(ui::two_lines(self.c, name, detail)),
+            ])
+            .gap(TEXT - 24.0)
+            .align(Center),
+        )
+    }
+
+    /// A setting: its name, and the control beside it, or below when they do not fit on one line.
+    fn line(self, symbol: &str, name: &str, control: Rectangle) -> Part {
+        self.detailed(symbol, name, "", control)
+    }
+
+    fn detailed(self, symbol: &str, name: &str, detail: &str, control: Rectangle) -> Part {
+        let inside = self.width - PAD * 2.0;
+
+        let (wide, tall) = (width_of(&control), ui::height_of(&control));
+
+        let least = TEXT + width_of(&strong(name, BODY, self.c.on_surface)).max(width_of(&text(detail, SMALL, self.c.on_surface))) + 16.0;
+
+        let body = if least + wide <= inside {
+            self.cell(ROW).child(Row::new(children![self.words(symbol, name, detail, inside - wide), control]).align(Center))
+        } else {
+            self.cell(44.0 + tall + 8.0 + 14.0).child(
+                Column::new(children![
+                    self.words(symbol, name, detail, inside),
+                    Rectangle::new()
+                        .width(inside)
+                        .height(tall)
+                        .padding(Padding { left: if TEXT + wide <= inside { TEXT } else { 0.0 }, ..Default::default() })
+                        .child(control),
+                ])
+                .gap(2.0),
+            )
         };
 
-        if !name.is_empty() {
-            let heading = Rectangle::new()
-                .width(width)
-                .height(HEADING)
-                .padding(amane::Padding { left: 4.0, bottom: 6.0, ..Default::default() })
-                .align_child(Start, Center)
-                .child(strong(name, BODY, c.primary));
+        Part { words: format!("{name} {detail}"), body }
+    }
 
-            items.push(Box::new(heading));
+    /// A row that is a switch as a whole.
+    fn toggle(self, id: &str, symbol: &str, name: &str, on: bool, change: Edit<bool>) -> Part {
+        self.switched(id, symbol, name, "", on, move |on| Settings::change(|config| change(config, on)))
+    }
 
-            *height += HEADING;
+    fn switched(self, id: &str, symbol: &str, name: &str, detail: &str, on: bool, change: impl Fn(bool) + Clone + 'static) -> Part {
+        let row = format!("row {id}");
+
+        let toggle = change.clone();
+
+        let Part { words, body } = self.detailed(symbol, name, detail, switch(self.c, id, on, change));
+
+        let body = body.fill(lit(&row, surface::inner(self.c.surface_container), self.c.on_surface));
+
+        Part { words, body: tap(body, &row, move || toggle(!on)) }
+    }
+
+    /// A few choices beside a name.
+    fn pick<T: Copy + PartialEq + 'static>(self, id: &str, symbol: &str, name: &str, list: &[(T, &str)], chosen: T, change: Edit<T>) -> Part {
+        let list: Vec<(T, String)> = list.iter().map(|(value, label)| (*value, String::from(*label))).collect();
+
+        self.line(symbol, name, segmented(self.c, id, &list, chosen, move |value| Settings::change(|config| change(config, value))))
+    }
+
+    /// A number between two others.
+    fn number(
+        self,
+        id: &'static str,
+        symbol: &str,
+        name: &str,
+        (value, least, most): (f32, f32, f32),
+        unit: &str,
+        change: impl Fn(f32) + Clone + 'static,
+    ) -> Part {
+        const NUMBER: f32 = 64.0;
+
+        let long = ((self.width - PAD * 2.0) * 0.4).clamp(140.0, 280.0);
+
+        let slider = slider(self.c, id, (value - least) / (most - least), long, 16.0, move |part| change(least + part * (most - least)));
+
+        let number = Rectangle::new()
+            .width(NUMBER)
+            .height(20.0)
+            .align_child(End, Center)
+            .child(strong(format!("{value:.0}{unit}"), BODY, self.c.on_surface_variant));
+
+        let control =
+            Rectangle::new().width(long + NUMBER).height(40.0).align_child(Start, Center).child(Row::new(children![slider, number]).align(Center));
+
+        self.line(symbol, name, control)
+    }
+
+    fn percent(self, id: &'static str, symbol: &str, name: &str, value: u8, from: u8, change: Edit<u8>) -> Part {
+        self.number(id, symbol, name, (f32::from(value), f32::from(from), 100.0), "%", move |value| {
+            Settings::change(|config| change(config, value.round() as u8));
+        })
+    }
+
+    /// Choices that go on to the next line when they run out of room.
+    fn options<T: Copy + PartialEq + 'static>(
+        self,
+        id: &str,
+        symbol: &str,
+        name: &str,
+        list: &[(T, &str)],
+        chosen: T,
+        choose: impl Fn(T) + Clone + 'static,
+    ) -> Part {
+        let chips = list
+            .iter()
+            .map(|(value, label)| {
+                let (choose, value) = (choose.clone(), *value);
+
+                ui::choice(self.c, &format!("{id} {label}"), label, value == chosen, move || choose(value))
+            })
+            .collect();
+
+        self.chips(symbol, name, chips)
+    }
+
+    fn chips(self, symbol: &str, name: &str, chips: Vec<Rectangle>) -> Part {
+        const GAP: f32 = 6.0;
+
+        let inside = self.width - PAD * 2.0 - TEXT;
+
+        let mut lines: Vec<(Items, f32)> = vec![(Vec::new(), 0.0)];
+
+        for chip in chips {
+            let size = width_of(&chip);
+
+            if lines.last().is_some_and(|(line, used)| !line.is_empty() && used + size > inside) {
+                lines.push((Vec::new(), 0.0));
+            }
+
+            if let Some((line, used)) = lines.last_mut() {
+                line.push(Box::new(chip));
+
+                *used += size + GAP;
+            }
         }
 
-        *height += ui::rows_height(&rows) + GAP;
+        let tall = lines.len() as f32 * (36.0 + GAP) - GAP;
 
-        items.push(Box::new(ui::rows(rows)));
-        items.push(Box::new(ui::space(1.0, GAP)));
+        let lines = lines.into_iter().map(|(line, _)| Box::new(Row::new(line).gap(GAP)) as Box<dyn Widget>);
+
+        let body = self.cell(44.0 + tall + 24.0).child(
+            Column::new(children![
+                self.words(symbol, name, "", self.width - PAD * 2.0),
+                Rectangle::new()
+                    .width(self.width - PAD * 2.0)
+                    .height(tall)
+                    .padding(Padding { left: TEXT, ..Default::default() })
+                    .child(Column::new(lines.collect()).gap(GAP)),
+            ])
+            .gap(4.0),
+        );
+
+        Part { words: String::from(name), body }
     }
 
-    let stacks = stacks.into_iter().map(|(_, items)| Box::new(Column::new(items).width(width)) as Box<dyn Widget>);
-
-    Row::new(stacks.collect()).gap(GAP)
-}
-
-/// The box a setting stands in.
-fn cell(c: &Scheme, height: f32) -> Rectangle {
-    ui::fill_width(height)
-        .fill(surface::inner(c.surface_container))
-        .padding(amane::Padding { left: 18.0, right: 14.0, ..Default::default() })
-        .align_child(Start, Center)
-}
-
-/// A setting: its name, and the control beside it, or below when they do not fit on one line.
-fn line(c: &Scheme, width: f32, name: &str, control: Rectangle) -> Rectangle {
-    detailed(c, width, name, "", control)
-}
-
-fn detailed(c: &Scheme, width: f32, name: &str, detail: &str, control: Rectangle) -> Rectangle {
-    let inside = width - 32.0;
-
-    let title = strong(name, BODY, c.on_surface);
-
-    if ui::width_of(&title) + 16.0 + ui::width_of(&control) <= inside {
-        let words = ui::two_lines(c, name, detail);
-
-        return cell(c, if detail.is_empty() { 58.0 } else { 66.0 })
-            .child(Row::new(children![words, control]).width(Parent).gap(16.0).align(Center));
+    fn input(self, id: &'static str, placeholder: &str, width: f32, save: impl Fn(String) + 'static) -> Rectangle {
+        ui::field(self.c, None, width, 40.0, TextInput::new(id).placeholder(placeholder).on_submit(save))
     }
 
-    let (title_height, control_height) = (ui::height_of(&title), ui::height_of(&control));
+    /// The width of a field that stands beside its name.
+    fn beside(self) -> f32 {
+        (self.width * 0.5).min(320.0)
+    }
 
-    cell(c, title_height + control_height + 10.0 + 28.0).child(Column::new(children![title, control]).gap(10.0))
+    /// Something that is only told.
+    fn fact(self, symbol: &str, name: &str, value: &str) -> Part {
+        let value = text(value, BODY, self.c.on_surface_variant);
+
+        self.line(symbol, name, Rectangle::new().width(width_of(&value) + 1.0).height(ui::height_of(&value)).child(value))
+    }
+
+    fn button(self, id: &str, symbol: &str, name: &str, label: &str, look: Look, act: impl Fn() + 'static) -> Part {
+        self.line(symbol, name, ui::button(self.c, id, None, label, look, act))
+    }
 }
 
-fn toggle(c: &Scheme, width: f32, id: &str, name: &str, on: bool, change: fn(&mut Config, bool)) -> Rectangle {
-    line(c, width, name, switch(c, id, on, move |on| Settings::change(|config| change(config, on))))
-}
+/// The colours of the ready-made schemes, for the dots on their chips.
+static READY: LazyLock<Vec<(&str, &str, [Color; 3])>> = LazyLock::new(|| {
+    SCHEMES
+        .iter()
+        .filter_map(|(id, name, _)| {
+            let scheme = ready_made(id, Mode::Dark)?;
 
-/// A few choices beside a name.
-fn pick<T: Copy + PartialEq + 'static>(
-    c: &Scheme,
-    width: f32,
-    id: &str,
-    name: &str,
-    list: &[(T, &str)],
-    chosen: T,
-    change: fn(&mut Config, T),
-) -> Rectangle {
-    let list: Vec<(T, String)> = list.iter().map(|(value, label)| (*value, String::from(*label))).collect();
+            Some((*id, *name, [scheme.primary, scheme.secondary, scheme.tertiary]))
+        })
+        .collect()
+});
 
-    line(c, width, name, segmented(c, id, &list, chosen, move |value| Settings::change(|config| change(config, value))))
-}
+/// The wallpaper as it is, with what can be done to it lying on it.
+fn picture(pen: Pen, path: &str) -> Part {
+    let c = pen.c;
 
-/// A share from `from` to 100 percent.
-fn percent(c: &Scheme, width: f32, id: &'static str, name: &str, value: u8, from: u8, change: fn(&mut Config, u8)) -> Rectangle {
-    const NUMBER: f32 = 52.0;
+    let height = (pen.width * 0.4).min(280.0).floor();
 
-    let long = (width * 0.42).clamp(140.0, 240.0);
-
-    let (low, span) = (f32::from(from), 100.0 - f32::from(from));
-
-    let slider = slider(c, id, (f32::from(value) - low) / span, long, 16.0, move |part| {
-        Settings::change(|config| change(config, (low + part * span).round() as u8));
+    let change = ui::button(c, "settings choose", Some(icons::IMAGE), t("Change", "Сменить"), Look::Filled, || {
+        Panels::show(Panel::Wallpapers, &focused_output());
     });
 
-    let number = Rectangle::new()
-        .width(NUMBER)
-        .height(20.0)
-        .align_child(amane::End, Center)
-        .child(text(format!("{value}%"), BODY, c.on_surface_variant));
+    let shuffle = ui::icon_button(c, "settings shuffle", icons::SHUFFLE, 40.0, Look::Tonal, random);
 
-    let control = Rectangle::new()
-        .width(long + NUMBER)
-        .height(40.0)
-        .align_child(Start, Center)
-        .child(Row::new(children![slider, number]).align(Center));
+    let buttons = Row::new(children![shuffle, change]).gap(8.0);
 
-    line(c, width, name, control)
+    let body = ui::fill_width(height).clip().padding(14.0).align_child(End, End).child(buttons);
+
+    let body = if path.is_empty() {
+        body.fill(c.surface_container_high)
+    } else {
+        body.fill(Image::cover(crate::paths::expand(path)).thumbnail(1440, 580))
+    };
+
+    Part { words: String::from(t("Wallpaper", "Обои")), body }
 }
 
-/// Choices that go on to the next line when they run out of room.
-fn options<T: Copy + PartialEq + 'static>(
-    c: &Scheme,
-    id: &str,
-    title: &str,
-    list: &[(T, &str)],
-    chosen: T,
-    width: f32,
-    choose: impl Fn(T) + Clone + 'static,
-) -> Rectangle {
-    const PADDING: f32 = 14.0;
-    const GAP: f32 = 6.0;
+/// Dark or light, as two large buttons in the colours they would bring.
+fn modes(pen: Pen, mode: Mode) -> Part {
+    const TALL: f32 = 72.0;
 
-    let mut rows: Items = Vec::new();
-    let mut row: Items = Vec::new();
-    let mut used = 0.0;
-    let mut height = PADDING * 2.0;
+    let c = pen.c;
 
-    if !title.is_empty() {
-        rows.push(Box::new(ui::fill_width(24.0).padding(amane::Padding { left: 4.0, ..Default::default() }).child(strong(title, BODY, c.on_surface))));
+    let each = ((pen.width - PAD * 2.0 - 8.0) / 2.0).floor();
 
-        height += 24.0 + GAP;
+    let buttons = [(Mode::Light, icons::LIGHT_MODE, t("Light", "Светлая")), (Mode::Dark, icons::DARK_MODE, t("Dark", "Тёмная"))].map(
+        |(known, symbol, name)| {
+            let id = format!("settings mode {known:?}");
+
+            let part = glide(format!("{id} chosen"), if known == mode { 1.0 } else { 0.0 }, QUICK);
+            let shape = spring(format!("{id} shape"), if known == mode { 1.0 } else { 0.0 });
+
+            let ink = mix(c.on_surface_variant, c.on_primary, part);
+
+            let button = Rectangle::new()
+                .width(each)
+                .height(TALL)
+                .radius(squeezed(&id, 16.0 + 20.0 * shape, 12.0))
+                .fill(lit(&id, mix(c.surface_container_highest, c.primary, part), ink))
+                .align_child(Center, Center)
+                .child(Row::new(children![icon(symbol, 26.0, ink), strong(name, BODY, ink)]).gap(12.0).align(Center));
+
+            Box::new(tap(button, &id, move || Settings::change(|config| config.theme.mode = known))) as Box<dyn Widget>
+        },
+    );
+
+    Part {
+        words: String::from(t("Theme dark light", "Тема тёмная светлая")),
+        body: pen.cell(TALL + PAD * 2.0).child(Row::new(Vec::from(buttons)).gap(8.0)),
     }
-
-    let mut lines = 1.0;
-
-    for (value, label) in list {
-        let choose = choose.clone();
-        let value = *value;
-
-        let button = ui::choice(c, &format!("{id} {label}"), label, value == chosen, move || choose(value));
-
-        let size = ui::width_of(&button);
-
-        if used + size > width - PADDING * 2.0 && !row.is_empty() {
-            rows.push(Box::new(Row::new(std::mem::take(&mut row)).gap(GAP)));
-
-            used = 0.0;
-            lines += 1.0;
-        }
-
-        used += size + GAP;
-
-        row.push(Box::new(button));
-    }
-
-    rows.push(Box::new(Row::new(row).gap(GAP)));
-
-    height += lines * 36.0 + (lines - 1.0) * GAP;
-
-    ui::fill_width(height).fill(surface::inner(c.surface_container)).padding(PADDING).child(Column::new(rows).gap(GAP))
 }
 
-fn input(c: &Scheme, id: &'static str, placeholder: &str, width: f32, save: impl Fn(String) + 'static) -> Rectangle {
-    ui::field(c, None, width, 40.0, TextInput::new(id).placeholder(placeholder).on_submit(save))
-}
+fn style(pen: Pen) -> Vec<Section> {
+    let c = pen.c;
 
-/// The width of a field that stands beside its name.
-fn beside(width: f32) -> f32 {
-    (width * 0.55).min(320.0)
-}
-
-fn look(c: &Scheme, width: f32) -> Vec<Section> {
     let settings = Settings::read();
     let config = &settings.config;
-    let theme = &config.theme;
-    let made_of = &config.surface;
+    let (theme, wallpaper) = (&config.theme, &config.wallpaper);
 
-    let mut schemes: Vec<(&'static str, &str)> = vec![("", t("Wallpaper", "Из обоев"))];
+    let mut colors = vec![modes(pen, theme.mode)];
 
-    schemes.extend(SCHEMES.iter().map(|(id, name, _)| (*id, *name)));
+    if let Some(seeds) = seeds("settings") {
+        let wide = width_of(&seeds);
 
-    let scheme = SCHEMES.iter().map(|(id, ..)| *id).find(|id| *id == theme.scheme).unwrap_or("");
+        colors.push(pen.line(
+            icons::COLORIZE,
+            t("From the wallpaper", "Из обоев"),
+            Rectangle::new().width(wide).height(40.0).child(seeds),
+        ));
+    }
+
+    let inside = pen.width - PAD * 2.0;
+
+    let palettes = swatches(c, "settings", inside - TEXT);
+
+    colors.push(Part {
+        words: String::from(t("Palette", "Палитра")),
+        body: pen.cell(44.0 + 40.0 + 24.0).child(
+            Column::new(children![
+                pen.words(icons::FORMAT_PAINT, t("Palette", "Палитра"), if theme.scheme.is_empty() { variant_name(theme.variant) } else { "" }, inside),
+                Rectangle::new().width(inside).height(40.0).padding(Padding { left: TEXT, ..Default::default() }).child(palettes),
+            ])
+            .gap(4.0),
+        ),
+    });
+
+    let chips = READY
+        .iter()
+        .map(|(id, name, dots)| {
+            let chosen = theme.scheme == *id;
+            let ready = *id;
+
+            scheme_chip(c, name, *dots, chosen, move || {
+                Settings::change(|config| config.theme.scheme = if chosen { String::new() } else { String::from(ready) });
+            })
+        })
+        .collect();
+
+    colors.push(pen.chips(icons::CONTRAST, t("Ready-made", "Готовые"), chips));
+
+    colors.push(pen.line(
+        icons::EDIT,
+        t("Accent", "Акцент"),
+        pen.input("settings accent", "#7aa2f7", 150.0, |accent| {
+            if accent.trim().is_empty() || parse_hex(&accent).is_some() {
+                Settings::change(|config| {
+                    config.theme.accent = String::from(accent.trim());
+
+                    // a scheme has its own accent, and nothing would be seen of this one
+                    config.theme.scheme.clear();
+                });
+            }
+        }),
+    ));
+
+    colors.push(pen.toggle("tint icons", icons::APPS, t("Tint app icons", "Перекрашивать иконки программ"), config.tint_icons, |config, on| {
+        config.tint_icons = on;
+    }));
 
     vec![
-        section(t("Colors", "Цвета"), vec![
-            pick(
-                c,
-                width,
-                "settings mode",
-                t("Theme", "Тема"),
-                &[(Mode::Dark, t("Dark", "Тёмная")), (Mode::Light, t("Light", "Светлая"))],
-                theme.mode,
-                |config, mode| config.theme.mode = mode,
+        section("", vec![picture(pen, &wallpaper.path)]),
+        section(t("Colors", "Цвета"), colors),
+        section(t("Wallpaper", "Обои"), vec![
+            pen.line(
+                icons::FOLDER,
+                t("Folder", "Папка"),
+                pen.input("settings folder", "~/Pictures", pen.beside(), |folder| Settings::change(|config| config.wallpaper.folder = folder)),
             ),
-            cell(c, 68.0).child(swatches(c, "settings", width - 32.0)),
-            options(c, "scheme", "", &schemes, scheme, width, |scheme| {
-                Settings::change(|config| config.theme.scheme = String::from(scheme));
-            }),
-            line(
-                c,
-                width,
-                t("Accent", "Акцент"),
-                input(c, "settings accent", "#7aa2f7", 150.0, |accent| {
-                    if accent.trim().is_empty() || parse_hex(&accent).is_some() {
-                        Settings::change(|config| config.theme.accent = String::from(accent.trim()));
-                    }
-                }),
+            pen.pick(
+                "transition",
+                icons::ANIMATION,
+                t("Transition", "Переход"),
+                &[
+                    (Transition::Grow, t("Circle", "Круг")),
+                    (Transition::Fade, t("Fade", "Растворение")),
+                    (Transition::Slide, t("Slide", "Сдвиг")),
+                    (Transition::None, t("None", "Нет")),
+                ],
+                wallpaper.transition,
+                |config, transition| config.wallpaper.transition = transition,
             ),
-            toggle(c, width, "tint icons", t("Tint app icons", "Перекрашивать иконки программ"), config.tint_icons, |config, on| {
-                config.tint_icons = on;
+            pen.pick(
+                "rotate",
+                icons::SHUFFLE,
+                t("Shuffle every", "Менять каждые"),
+                &[
+                    (0, t("Never", "Никогда")),
+                    (10, t("10 min", "10 мин")),
+                    (30, t("30 min", "30 мин")),
+                    (60, t("1 h", "1 ч")),
+                    (180, t("3 h", "3 ч")),
+                ],
+                wallpaper.rotate,
+                |config, minutes| config.wallpaper.rotate = minutes,
+            ),
+            pen.toggle("draw", icons::WALLPAPER, t("Drawn by amend4", "Рисует amend4"), wallpaper.draw, |config, on| {
+                config.wallpaper.draw = on;
             }),
         ]),
+        section(t("Other apps", "Другие программы"), vec![
+            pen.toggle("sync apps", icons::CONTRAST, t("Follow light and dark", "Следуют за темой"), theme.sync_apps, |config, on| {
+                config.theme.sync_apps = on;
+            }),
+            pen.line(
+                icons::TERMINAL,
+                t("Theme hook", "Команда при смене"),
+                pen.input("settings hook", "pkill -USR1 kitty", pen.beside(), |hook| Settings::change(|config| config.theme.hook = hook)),
+            ),
+        ]),
+    ]
+}
+
+/// A scheme with its three colours in front of its name.
+fn scheme_chip(c: &Scheme, name: &str, dots: [Color; 3], chosen: bool, act: impl Fn() + 'static) -> Rectangle {
+    const DOT: f32 = 14.0;
+
+    let id = format!("scheme {name}");
+
+    let square = spring(format!("choice {id}"), if chosen { 1.0 } else { 0.0 });
+
+    let (fill, ink) = if chosen { (c.primary, c.on_primary) } else { (c.surface_container_highest, c.on_surface_variant) };
+
+    // they lie on each other like coins
+    let coins = dots.into_iter().enumerate().map(|(index, color)| {
+        Box::new(
+            Rectangle::new().width(DOT).height(DOT).radius(Full).fill(color).border(1.5, fill).translate(index as f32 * 8.0, 0.0),
+        ) as Box<dyn Widget>
+    });
+
+    let coins = Rectangle::new().width(DOT + 16.0).height(DOT).child(Stack::new(coins.collect()));
+
+    let label = strong(name, BODY, ink);
+
+    let chip = Rectangle::new()
+        .width(width_of(&label) + DOT + 16.0 + 10.0 + 28.0)
+        .height(36.0)
+        .radius(squeezed(&id, 18.0 - 7.0 * square, 8.0))
+        .fill(lit(&id, fill, ink))
+        .align_child(Center, Center)
+        .child(Row::new(children![coins, label]).gap(10.0).align(Center));
+
+    tap(chip, &id, act)
+}
+
+fn surfaces(pen: Pen) -> Vec<Section> {
+    let settings = Settings::read();
+    let config = &settings.config;
+    let made_of = &config.surface;
+
+    vec![
         section(t("Surfaces", "Поверхности"), vec![
-            pick(
-                c,
-                width,
+            pen.percent("surface opacity", icons::OPACITY, t("Opacity", "Непрозрачность"), made_of.opacity.max(30), 30, |config, value| {
+                config.surface.opacity = value;
+            }),
+            pen.toggle("surface blur", icons::BLUR_ON, t("Blur", "Размытие"), made_of.blur, |config, on| config.surface.blur = on),
+            pen.toggle("surface shadows", icons::SHADOW, t("Shadows", "Тени"), made_of.shadows, |config, on| config.surface.shadows = on),
+            pen.pick(
                 "gradients",
+                icons::GRADIENT,
                 t("Gradients", "Градиенты"),
                 &[
                     (Gradients::Off, t("Off", "Нет")),
@@ -432,27 +795,20 @@ fn look(c: &Scheme, width: f32) -> Vec<Section> {
                 made_of.gradients,
                 |config, gradients| config.surface.gradients = gradients,
             ),
-            percent(c, width, "surface opacity", t("Opacity", "Непрозрачность"), made_of.opacity.max(30), 30, |config, value| {
-                config.surface.opacity = value;
-            }),
-            toggle(c, width, "surface blur", t("Blur", "Размытие"), made_of.blur, |config, on| config.surface.blur = on),
-            toggle(c, width, "surface shadows", t("Shadows", "Тени"), made_of.shadows, |config, on| config.surface.shadows = on),
         ]),
         section(t("Motion", "Движение"), vec![
-            toggle(c, width, "motion", t("Animations", "Анимации"), config.motion, |config, on| config.motion = on),
-            pick(
-                c,
-                width,
+            pen.toggle("motion", icons::ANIMATION, t("Animations", "Анимации"), config.motion, |config, on| config.motion = on),
+            pen.pick(
                 "pace",
+                icons::SPEED,
                 t("Speed", "Скорость"),
                 &[(Pace::Slow, t("Slow", "Медленно")), (Pace::Normal, t("Normal", "Обычно")), (Pace::Fast, t("Fast", "Быстро"))],
                 config.pace,
                 |config, pace| config.pace = pace,
             ),
-            pick(
-                c,
-                width,
+            pen.pick(
                 "waves",
+                icons::BUBBLE_CHART,
                 t("Live widgets", "Живые виджеты"),
                 &[
                     ((false, false), t("Off", "Нет")),
@@ -462,86 +818,6 @@ fn look(c: &Scheme, width: f32) -> Vec<Section> {
                 (config.waves, config.waves && config.waves_covered),
                 |config, waves| (config.waves, config.waves_covered) = waves,
             ),
-        ]),
-        section(t("Other apps", "Другие программы"), vec![
-            toggle(c, width, "sync apps", t("Follow light and dark", "Следуют за темой"), theme.sync_apps, |config, on| {
-                config.theme.sync_apps = on;
-            }),
-            line(
-                c,
-                width,
-                t("Theme hook", "Команда при смене"),
-                input(c, "settings hook", "pkill -USR1 kitty", beside(width), |hook| {
-                    Settings::change(|config| config.theme.hook = hook);
-                }),
-            ),
-        ]),
-    ]
-}
-
-fn wallpaper(c: &Scheme, width: f32) -> Vec<Section> {
-    let settings = Settings::read();
-    let wallpaper = &settings.config.wallpaper;
-
-    let name = wallpaper.path.rsplit('/').next().unwrap_or("");
-
-    let height = (width * 0.5).min(260.0).floor();
-
-    let choose = ui::button(c, "settings choose", None, t("Change", "Сменить"), Look::Filled, || {
-        Panels::show(Panel::Wallpapers, &focused_output());
-    });
-
-    let mut current: Vec<Rectangle> = Vec::new();
-
-    if !name.is_empty() {
-        current.push(
-            ui::fill_width(height).clip().fill(Image::cover(crate::paths::expand(&wallpaper.path)).thumbnail(1200, 600)),
-        );
-    }
-
-    current.push(line(c, width, if name.is_empty() { t("Wallpaper", "Обои") } else { name }, choose));
-
-    vec![
-        section("", current),
-        section("", vec![
-            line(
-                c,
-                width,
-                t("Folder", "Папка"),
-                input(c, "settings folder", "~/Pictures", beside(width), |folder| {
-                    Settings::change(|config| config.wallpaper.folder = folder);
-                }),
-            ),
-            options(
-                c,
-                "transition",
-                t("Transition", "Переход"),
-                &[
-                    (Transition::Grow, t("Circle", "Круг")),
-                    (Transition::Fade, t("Fade", "Растворение")),
-                    (Transition::Slide, t("Slide", "Сдвиг")),
-                    (Transition::None, t("None", "Нет")),
-                ],
-                wallpaper.transition,
-                width,
-                |transition| Settings::change(|config| config.wallpaper.transition = transition),
-            ),
-            options(
-                c,
-                "rotate",
-                t("Shuffle", "Менять каждые"),
-                &[
-                    (0, t("Never", "Никогда")),
-                    (10, t("10 min", "10 мин")),
-                    (30, t("30 min", "30 мин")),
-                    (60, t("1 h", "1 ч")),
-                    (180, t("3 h", "3 ч")),
-                ],
-                wallpaper.rotate,
-                width,
-                |minutes| Settings::change(|config| config.wallpaper.rotate = minutes),
-            ),
-            toggle(c, width, "draw", t("Drawn by amend4", "Рисует amend4"), wallpaper.draw, |config, on| config.wallpaper.draw = on),
         ]),
     ]
 }
@@ -613,76 +889,6 @@ fn sketch(c: &Scheme, style: BarStyle, name: &str, chosen: bool, width: f32) -> 
     .gap(4.0)
 }
 
-fn item_name(item: BarItem) -> &'static str {
-    match item {
-        BarItem::Launcher => t("Search", "Поиск"),
-        BarItem::Workspaces => t("Workspaces", "Рабочие столы"),
-        BarItem::ActiveWindow => t("Active program", "Активная программа"),
-        BarItem::Weather => t("Weather", "Погода"),
-        BarItem::Resources => t("Load", "Нагрузка"),
-        BarItem::Media => t("Player", "Плеер"),
-        BarItem::Visualizer => t("Visualizer", "Визуализатор"),
-        BarItem::Actions => t("Capture tools", "Захват экрана"),
-        BarItem::Tray => t("Tray", "Трей"),
-        BarItem::Volume => t("Volume", "Громкость"),
-        BarItem::Network => t("Network", "Сеть"),
-        BarItem::Bluetooth => "Bluetooth",
-        BarItem::Battery => t("Battery", "Батарея"),
-        BarItem::Clock => t("Clock", "Часы"),
-        BarItem::Notifications => t("Notifications", "Уведомления"),
-        BarItem::Tools => t("Settings and tools", "Настройки и инструменты"),
-        BarItem::Settings => t("Settings", "Настройки"),
-        BarItem::Power => t("Power", "Питание"),
-    }
-}
-
-/// Items that can be switched on and off, and the side they come back to.
-const ITEMS: [(BarItem, usize); 14] = [
-    (BarItem::ActiveWindow, 0),
-    (BarItem::Weather, 0),
-    (BarItem::Resources, 0),
-    (BarItem::Media, 1),
-    (BarItem::Visualizer, 1),
-    (BarItem::Actions, 2),
-    (BarItem::Tray, 2),
-    (BarItem::Network, 2),
-    (BarItem::Bluetooth, 2),
-    (BarItem::Volume, 2),
-    (BarItem::Battery, 2),
-    (BarItem::Clock, 2),
-    (BarItem::Notifications, 2),
-    (BarItem::Power, 2),
-];
-
-fn toggle_item(item: BarItem, side: usize, on: bool) {
-    Settings::change(|config| {
-        let default = crate::config::Bar::default();
-
-        let bar = &mut config.bar;
-
-        if !on {
-            for list in [&mut bar.left, &mut bar.center, &mut bar.right] {
-                list.retain(|known| *known != item);
-            }
-
-            return;
-        }
-
-        let (list, order) = match side {
-            0 => (&mut bar.left, default.left),
-            1 => (&mut bar.center, default.center),
-            _ => (&mut bar.right, default.right),
-        };
-
-        // goes back next to its old neighbours, or to the end when it never had any
-        let place = order.iter().position(|known| *known == item).map_or(list.len(), |at| {
-            order[..at].iter().rev().find_map(|before| list.iter().position(|known| known == before)).map_or(0, |at| at + 1)
-        });
-
-        list.insert(place, item);
-    });
-}
-
 /// A number with a button on each side.
 fn stepper(c: &Scheme, id: &str, value: u32, range: (u32, u32), change: fn(&mut Config, u32)) -> Rectangle {
     let button = |name: &str, symbol: &str, next: Option<u32>| {
@@ -720,7 +926,9 @@ fn stepper(c: &Scheme, id: &str, value: u32, range: (u32, u32), change: fn(&mut 
     Rectangle::new().width(136.0).height(36.0).child(Row::new(children![less, number, more]).gap(2.0))
 }
 
-fn bar(c: &Scheme, width: f32) -> Vec<Section> {
+fn bar(pen: Pen) -> Vec<Section> {
+    let c = pen.c;
+
     let settings = Settings::read();
     let config = &settings.config;
     let bar = &config.bar;
@@ -736,8 +944,8 @@ fn bar(c: &Scheme, width: f32) -> Vec<Section> {
 
     const APART: f32 = 10.0;
 
-    let across = if width >= 560.0 { 6 } else { 3 };
-    let sketch_width = ((width - 32.0 - (across - 1) as f32 * APART) / across as f32).floor();
+    let across = if pen.width >= 620.0 { 6 } else { 3 };
+    let sketch_width = ((pen.width - PAD * 2.0 - (across - 1) as f32 * APART) / across as f32).floor();
 
     let lines: Items = styles
         .chunks(across)
@@ -752,155 +960,307 @@ fn bar(c: &Scheme, width: f32) -> Vec<Section> {
 
     let count = lines.len() as f32;
 
-    let sketches = ui::fill_width(count * 92.0 + (count - 1.0) * APART + 28.0)
-        .fill(surface::inner(c.surface_container))
-        .padding(amane::Padding { top: 16.0, right: 16.0, bottom: 12.0, left: 16.0 })
-        .child(Column::new(lines).gap(APART));
+    let sketches = Part {
+        words: String::from(t("Style", "Стиль")),
+        body: pen.cell(count * 92.0 + (count - 1.0) * APART + 28.0).child(Column::new(lines).gap(APART)),
+    };
 
-    let mut items: Vec<Rectangle> = Vec::new();
+    let thick = frame::thickness(config);
 
-    for (item, side) in ITEMS {
-        let shown = [&bar.left, &bar.center, &bar.right].iter().any(|list| list.contains(&item));
+    let mut border = vec![pen.toggle("frame", icons::BORDER_OUTER, t("Border", "Обводка"), thick > 0.0, |config, on| {
+        config.frame.width = if on { frame::USUAL } else { 0.0 };
+    })];
 
-        items.push(line(
-            c,
-            width,
-            item_name(item),
-            switch(c, &format!("item {item:?}"), shown, move |on| toggle_item(item, side, on)),
+    // the rest says nothing while there is no border
+    if thick > 0.0 {
+        border.push(pen.number(
+            "frame width",
+            icons::LINE_WEIGHT,
+            t("Thickness", "Толщина"),
+            (thick, 1.0, frame::THICKEST),
+            t(" px", " пикс."),
+            |value| Settings::change(|config| config.frame.width = value.round()),
+        ));
+
+        border.push(pen.pick(
+            "frame color",
+            icons::PALETTE,
+            t("Color", "Цвет"),
+            &[
+                (FrameColor::Bar, t("Bar", "Как панель")),
+                (FrameColor::Black, t("Black", "Чёрный")),
+                (FrameColor::Accent, t("Accent", "Акцент")),
+            ],
+            config.frame.color,
+            |config, color| config.frame.color = color,
         ));
     }
+
+    border.push(pen.number(
+        "frame radius",
+        icons::ROUNDED_CORNER,
+        t("Corners", "Углы"),
+        (frame::radius(config), 0.0, frame::ROUNDEST),
+        t(" px", " пикс."),
+        |value| Settings::change(|config| config.frame.radius = value.round()),
+    ));
 
     vec![
         section(t("Style", "Стиль"), vec![
             sketches,
-            pick(
-                c,
-                width,
+            pen.pick(
                 "edge",
+                icons::VERTICAL_ALIGN_TOP,
                 t("Position", "Положение"),
                 &[(Edge::Top, t("Top", "Сверху")), (Edge::Bottom, t("Bottom", "Снизу"))],
                 bar.edge,
                 |config, edge| config.bar.edge = edge,
             ),
-            percent(c, width, "bar opacity", t("Opacity", "Непрозрачность"), bar.opacity, 0, |config, value| {
+            pen.percent("bar opacity", icons::OPACITY, t("Opacity", "Непрозрачность"), bar.opacity, 0, |config, value| {
                 config.bar.opacity = value;
             }),
-            toggle(c, width, "frame", t("Screen frame", "Рамка экрана"), config.frame.width > 0.0, |config, on| {
-                config.frame.width = if on { 4.0 } else { 0.0 };
-            }),
-            toggle(c, width, "labels", t("Tooltips", "Подсказки"), bar.labels, |config, on| config.bar.labels = on),
-            toggle(c, width, "date", t("Date", "Дата"), bar.date, |config, on| config.bar.date = on),
         ]),
-        section(t("Workspaces", "Рабочие столы"), vec![
-            line(
-                c,
-                width,
-                t("Always shown", "Показаны всегда"),
+        section(t("Items", "Элементы"), vec![
+            pen.button(
+                "settings bar arrange",
+                icons::DASHBOARD_CUSTOMIZE,
+                t("Buttons on the bar", "Кнопки на панели"),
+                t("Arrange", "Расставить"),
+                Look::Filled,
+                || {
+                    close_window(NAME);
+                    arrange::set(true);
+                },
+            ),
+            pen.toggle("labels", icons::LABEL, t("Tooltips", "Подсказки"), bar.labels, |config, on| config.bar.labels = on),
+            pen.toggle("date", icons::CALENDAR_TODAY, t("Date", "Дата"), bar.date, |config, on| config.bar.date = on),
+            pen.line(
+                icons::GRID_VIEW,
+                t("Workspaces always shown", "Столов видно всегда"),
                 stepper(c, "workspaces", bar.workspaces, (0, 10), |config, count| config.bar.workspaces = count),
             ),
-            pick(
-                c,
-                width,
+            pen.pick(
                 "numerals",
-                t("Marks", "Знаки"),
+                icons::FORMAT_SIZE,
+                t("Workspace marks", "Знаки столов"),
                 &[(Numerals::Arabic, "1 2 3"), (Numerals::Dots, "•••"), (Numerals::Kanji, "一二三")],
                 bar.numerals,
                 |config, numerals| config.bar.numerals = numerals,
             ),
         ]),
-        section(t("Items", "Элементы"), items),
+        section(t("Screen border", "Обводка экрана"), border),
     ]
 }
 
-fn desk(c: &Scheme, width: f32) -> Vec<Section> {
+type PickCorner = fn(&mut Corners) -> &mut Corner;
+
+const CORNERS: [PickCorner; 4] = [
+    |corners| &mut corners.top_left,
+    |corners| &mut corners.top_right,
+    |corners| &mut corners.bottom_left,
+    |corners| &mut corners.bottom_right,
+];
+
+fn corner_choices() -> [(Corner, &'static str, &'static str); 7] {
+    [
+        (Corner::Off, icons::BLOCK, t("Nothing", "Ничего")),
+        (Corner::Launcher, icons::SEARCH, t("Search", "Поиск")),
+        (Corner::Control, icons::TUNE, t("Controls", "Управление")),
+        (Corner::Media, icons::MUSIC_NOTE, t("Player", "Плеер")),
+        (Corner::Wallpapers, icons::WALLPAPER, t("Wallpapers", "Обои")),
+        (Corner::Notifications, icons::NOTIFICATIONS, t("Notifications", "Уведомления")),
+        (Corner::Windows, icons::FILTER_NONE, t("Windows", "Окна")),
+    ]
+}
+
+/// The screen with a button in each corner, to choose the one that is being set.
+fn corners(pen: Pen, chosen: usize) -> Part {
+    const CELL: f32 = 48.0;
+
+    let c = pen.c;
+
+    let (width, height) = (260.0, 146.0);
+
+    let mut now = Settings::read().config.corners.clone();
+
+    let buttons: Items = CORNERS.iter().enumerate().map(|(index, pick)| {
+        let id = format!("settings corner {index}");
+
+        let action = *pick(&mut now);
+        let symbol = corner_choices().into_iter().find(|(known, ..)| *known == action).map_or(icons::ADD, |(_, symbol, _)| symbol);
+        let symbol = if action == Corner::Off { icons::ADD } else { symbol };
+
+        let on = index == chosen;
+
+        let part = glide(format!("{id} chosen"), if on { 1.0 } else { 0.0 }, QUICK);
+
+        let rest = if action == Corner::Off { c.surface_container_high } else { c.secondary_container };
+
+        let ink = mix(if action == Corner::Off { c.on_surface_variant } else { c.on_secondary_container }, c.on_primary, part);
+
+        let (right, below) = (index % 2 == 1, index > 1);
+
+        let x = if right { width - CELL } else { 0.0 };
+        let y = if below { height - CELL } else { 0.0 };
+
+        // round towards the middle, and square in the corner it stands for
+        let (inner, outer) = (squeezed(&id, 24.0, 16.0), 14.0);
+
+        let radius = |is_right: bool, is_below: bool| if is_right != right && is_below != below { inner } else if is_right == right && is_below == below { outer } else { 8.0 };
+
+        let button = Rectangle::new()
+            .width(CELL)
+            .height(CELL)
+            .radius_top_left(radius(false, false))
+            .radius_top_right(radius(true, false))
+            .radius_bottom_left(radius(false, true))
+            .radius_bottom_right(radius(true, true))
+            .fill(lit(&id, mix(rest, c.primary, part), ink))
+            .align_child(Center, Center)
+            .child(icon(symbol, 22.0, ink));
+
+        Box::new(ui::at(x, y, tap(button, &id, move || Shown::write().corner = index))) as Box<dyn Widget>
+    }).collect();
+
+    let path = Settings::read().config.wallpaper.path.clone();
+
+    let screen = Rectangle::new().width(width).height(height).radius(14.0).clip();
+
+    let screen = if path.is_empty() {
+        screen.fill(c.surface_container_highest)
+    } else {
+        screen.fill(Image::cover(crate::paths::expand(&path)).thumbnail(520, 292))
+    };
+
+    let action = *CORNERS[chosen](&mut now);
+
+    let list = corner_choices().map(|(known, symbol, name)| {
+        let id = format!("settings action {known:?}");
+        let on = known == action;
+
+        let ink = if on { c.on_secondary_container } else { c.on_surface };
+
+        let row = Rectangle::new()
+            .width(pen.width - PAD * 2.0 - width - 20.0)
+            .height(36.0)
+            .radius(squeezed(&id, 18.0, 10.0))
+            .fill(lit(&id, if on { c.secondary_container } else { alpha(c.surface_container_highest, 0.0) }, c.on_surface))
+            .padding(Padding { left: 12.0, ..Default::default() })
+            .align_child(Start, Center)
+            .child(Row::new(children![icon(symbol, 20.0, ink), strong(name, BODY, ink)]).gap(12.0).align(Center));
+
+        Box::new(tap(row, &id, move || Settings::change(|config| *CORNERS[chosen](&mut config.corners) = known))) as Box<dyn Widget>
+    });
+
+    let tall = 7.0 * 36.0;
+
+    let screen = screen.child(Stack::new(buttons));
+
+    Part {
+        words: String::from(t("Hot corners", "Активные углы")),
+        body: pen.cell(tall + 28.0).child(
+            Row::new(children![
+                Rectangle::new().width(width).height(tall).align_child(Center, Center).child(screen),
+                Column::new(Vec::from(list)),
+            ])
+            .gap(20.0)
+            .align(Center),
+        ),
+    }
+}
+
+fn desk(pen: Pen) -> Vec<Section> {
+    use crate::config::WidgetKind;
+
     let settings = Settings::read();
     let config = &settings.config;
 
-    let mut widgets: Vec<Rectangle> = Vec::new();
+    let mut widgets: Vec<Part> = vec![pen.button(
+        "settings arrange",
+        icons::DASHBOARD_CUSTOMIZE,
+        t("Widgets on the desktop", "Виджеты на столе"),
+        t("Arrange", "Расставить"),
+        Look::Filled,
+        || {
+            close_window(NAME);
+            desktop::set_editing(true);
+        },
+    )];
 
     for placement in &config.widgets {
         let kind = placement.kind;
 
-        let switch = switch(c, &format!("shown {kind:?}"), placement.shown, move |_| desktop::toggle_widget(kind));
+        let symbol = match kind {
+            WidgetKind::Clock => icons::SCHEDULE,
+            WidgetKind::Media => icons::MUSIC_NOTE,
+            WidgetKind::Weather => icons::PARTLY_CLOUDY_DAY,
+            WidgetKind::Calendar => icons::CALENDAR_TODAY,
+            WidgetKind::Resources => icons::MEMORY,
+            WidgetKind::Todo => icons::CHECKLIST,
+        };
 
-        widgets.push(line(c, width, desktop::name_of(kind), switch));
+        widgets.push(pen.switched(&format!("shown {kind:?}"), symbol, desktop::name_of(kind), "", placement.shown, move |_| {
+            desktop::toggle_widget(kind);
+        }));
     }
 
-    widgets.push(line(
-        c,
-        width,
-        t("Layout", "Расположение"),
-        ui::button(c, "settings arrange", None, t("Arrange", "Расставить"), Look::Filled, || {
-            close_window(NAME);
-            desktop::set_editing(true);
-        }),
-    ));
-
-    widgets.push(pick(
-        c,
-        width,
+    widgets.push(pen.pick(
         "load style",
+        icons::DATA_USAGE,
         t("System style", "Вид системы"),
         &[(LoadStyle::Rings, t("Rings", "Кольца")), (LoadStyle::Liquid, t("Liquid", "Жидкость"))],
         config.load_style,
         |config, style| config.load_style = style,
     ));
 
-    let choices = [
-        (Corner::Off, t("Off", "Нет")),
-        (Corner::Launcher, t("Search", "Поиск")),
-        (Corner::Control, t("Controls", "Управление")),
-        (Corner::Media, t("Player", "Плеер")),
-        (Corner::Wallpapers, t("Wallpapers", "Обои")),
-        (Corner::Windows, t("Windows", "Окна")),
-    ];
-
-    type Pick = fn(&mut crate::config::Corners) -> &mut Corner;
-
-    let corners: [(&str, &str, Pick); 4] = [
-        ("tl", t("Top left", "Слева сверху"), |corners| &mut corners.top_left),
-        ("tr", t("Top right", "Справа сверху"), |corners| &mut corners.top_right),
-        ("bl", t("Bottom left", "Слева снизу"), |corners| &mut corners.bottom_left),
-        ("br", t("Bottom right", "Справа снизу"), |corners| &mut corners.bottom_right),
-    ];
-
-    let mut now = config.corners.clone();
-
-    let corners = corners.into_iter().map(|(id, name, pick)| {
-        options(c, id, name, &choices, *pick(&mut now), width, move |corner| {
-            Settings::change(|config| *pick(&mut config.corners) = corner);
-        })
-    });
-
-    vec![
-        section(t("Widgets", "Виджеты"), widgets),
-        section(t("Hot corners", "Активные углы"), corners.collect()),
-        section(t("Apps", "Программы"), vec![
-            toggle(c, width, "dock", t("Dock", "Док"), config.dock.shown, |config, on| config.dock.shown = on),
-        ]),
-    ]
+    vec![section(t("Widgets", "Виджеты"), widgets), section(t("Hot corners", "Активные углы"), vec![corners(pen, Shown::read().corner)])]
 }
 
-fn notifications(c: &Scheme, width: f32) -> Vec<Section> {
+fn dock(pen: Pen) -> Vec<Section> {
+    let dock = Settings::read().config.dock.clone();
+
+    let mut rows = vec![pen.toggle("dock", icons::DOCK_TO_BOTTOM, t("Dock", "Док"), dock.shown, |config, on| config.dock.shown = on)];
+
+    if dock.shown {
+        rows.push(pen.toggle("dock hide", icons::VISIBILITY_OFF, t("Hide by itself", "Прятать"), dock.hide, |config, on| {
+            config.dock.hide = on;
+        }));
+
+        rows.push(pen.toggle("dock launcher", icons::APPS, t("Search button", "Кнопка поиска"), dock.launcher, |config, on| {
+            config.dock.launcher = on;
+        }));
+
+        rows.push(pen.number(
+            "dock size",
+            icons::FORMAT_SIZE,
+            t("Icon size", "Размер иконок"),
+            (dock.size.clamp(24.0, 64.0), 24.0, 64.0),
+            t(" px", " пикс."),
+            |value| Settings::change(|config| config.dock.size = value.round()),
+        ));
+    }
+
+    vec![section("", rows)]
+}
+
+fn notifications(pen: Pen) -> Vec<Section> {
     let notifications = Settings::read().config.notifications.clone();
 
     vec![section("", vec![
-        toggle(c, width, "settings quiet", t("Do not disturb", "Не беспокоить"), notifications.quiet, |config, on| {
+        pen.toggle("settings quiet", icons::DO_NOT_DISTURB_ON, t("Do not disturb", "Не беспокоить"), notifications.quiet, |config, on| {
             config.notifications.quiet = on;
         }),
-        pick(
-            c,
-            width,
+        pen.pick(
             "side",
+            icons::NOTIFICATIONS_ACTIVE,
             t("Position", "Положение"),
             &[(Side::Left, t("Left", "Слева")), (Side::Center, t("Center", "По центру")), (Side::Right, t("Right", "Справа"))],
             notifications.side,
             |config, side| config.notifications.side = side,
         ),
-        pick(
-            c,
-            width,
+        pen.pick(
             "seconds",
+            icons::TIMER,
             t("Duration", "Длительность"),
             &[(3, t("3 s", "3 с")), (5, t("5 s", "5 с")), (8, t("8 s", "8 с")), (15, t("15 s", "15 с"))],
             notifications.seconds,
@@ -909,87 +1269,243 @@ fn notifications(c: &Scheme, width: f32) -> Vec<Section> {
     ])]
 }
 
-fn weather(c: &Scheme, width: f32) -> Vec<Section> {
-    let weather = Settings::read().config.weather.clone();
-    let state = crate::services::weather::Weather::read().state;
+fn capture(pen: Pen) -> Vec<Section> {
+    let capture = Settings::read().config.capture.clone();
 
-    use crate::services::weather::State;
+    vec![section("", vec![
+        pen.line(
+            icons::PHOTO_LIBRARY,
+            t("Pictures", "Снимки"),
+            pen.input("settings shots", "~/Pictures/Screenshots", pen.beside(), |folder| {
+                Settings::change(|config| config.capture.folder = folder);
+            }),
+        ),
+        pen.line(
+            icons::MOVIE,
+            t("Recordings", "Записи"),
+            pen.input("settings videos", "~/Videos/Recordings", pen.beside(), |folder| {
+                Settings::change(|config| config.capture.videos = folder);
+            }),
+        ),
+        pen.toggle("keep", icons::SAVE, t("Save what is copied", "Сохранять скопированное"), capture.keep, |config, on| {
+            config.capture.keep = on;
+        }),
+        pen.toggle("instant", icons::BOLT, t("Copy right after selecting", "Копировать сразу после выделения"), capture.instant, |config, on| {
+            config.capture.instant = on;
+        }),
+    ])]
+}
 
-    let detail = match state {
+/// The field of a text option of a plugin.
+fn option_field(plugin: &str, option: &str) -> &'static str {
+    keep(&format!("settings plugin {plugin} {option}"))
+}
+
+fn plugged(pen: Pen) -> Vec<Section> {
+    let c = pen.c;
+
+    let plugins = Plugins::read();
+
+    let mut sections: Vec<Section> = Vec::new();
+
+    for plugin in &plugins.list {
+        let name = plugin.name.clone();
+
+        let on = plugin.state != Running::Off;
+
+        let mut row = pen.switched(&format!("plugin {name}"), "", &plugin.title, "", on, move |on| plugins::switch(&name, on));
+
+        // its own icon instead of the usual one, and what is wrong with it in red
+        let broken = on && !plugin.error.is_empty();
+
+        let (fill, ink) = match () {
+            () if broken => (c.error_container, c.on_error_container),
+            () if on => (c.primary_container, c.on_primary_container),
+            () => (c.surface_container_highest, c.on_surface_variant),
+        };
+
+        let sign: Box<dyn Widget> = match plugins::picture(&plugin.icon, 18.0, ink) {
+            Some(picture) if !broken => picture,
+            _ => Box::new(icon(if broken { icons::ERROR } else { icons::EXTENSION }, 18.0, ink)),
+        };
+
+        let badge = Rectangle::new().width(32.0).height(32.0).radius(Full).fill(fill).align_child(Center, Center).child(Row::new(vec![sign]));
+
+        let id = format!("plugin {}", plugin.name);
+        let known = plugin.name.clone();
+
+        let words = Column::new(if broken {
+            children![strong(plugin.title.as_str(), BODY, c.on_surface), text(plugin.error.as_str(), SMALL, c.error).elide()]
+        } else {
+            children![strong(plugin.title.as_str(), BODY, c.on_surface)]
+        })
+        .gap(1.0)
+        .width(Parent);
+
+        let switch = switch(c, &id, on, move |on| plugins::switch(&known, on));
+
+        row.body = pen.cell(ROW).child(
+            Row::new(children![
+                badge,
+                Rectangle::new()
+                    .width(pen.width - PAD * 2.0 - TEXT - 8.0 - 52.0)
+                    .height(44.0)
+                    .align_child(Start, Center)
+                    .child(words),
+                switch,
+            ])
+            .gap(TEXT - 32.0)
+            .align(Center),
+        );
+
+        let mut rows = vec![row];
+
+        if on {
+            rows.extend(plugin.options.iter().map(|option| plugin_option(pen, &plugin.name, option)));
+        }
+
+        sections.push(section("", rows));
+    }
+
+    let ready: Vec<Part> = plugins::EXAMPLES
+        .iter()
+        .filter(|(name, ..)| !plugins.list.iter().any(|plugin| plugin.name == *name))
+        .map(|(name, symbol, title, _)| {
+            pen.button(&format!("plugin add {name}"), symbol, title, t("Add", "Добавить"), Look::Tonal, || plugins::add(name))
+        })
+        .collect();
+
+    if !ready.is_empty() {
+        sections.push(section(t("Ready-made", "Готовые"), ready));
+    }
+
+    sections.push(section("", vec![pen.detailed(
+        icons::FOLDER_OPEN,
+        t("Folder", "Папка"),
+        &plugins::folder_text(),
+        ui::button(c, "plugins folder", None, t("Open", "Открыть"), Look::Tonal, || {
+            let folder = plugins::folder();
+
+            let _ = std::fs::create_dir_all(&folder);
+
+            amane::spawn(&format!("xdg-open {}", quote(&folder.to_string_lossy())));
+        }),
+    )]));
+
+    sections
+}
+
+fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Part {
+    let value = plugins::option(plugin, option);
+
+    let (name, id) = (String::from(plugin), option.id.clone());
+
+    let set = move |value: serde_json::Value| plugins::set_option(&name, &id, value);
+
+    let key = keep(&format!("option {plugin} {}", option.id));
+
+    match &option.kind {
+        ChoiceKind::Switch => pen.switched(key, "", &option.name, "", value.as_bool().unwrap_or(false), move |on| set(json!(on))),
+        ChoiceKind::Number { least, most, step } => {
+            let (least, most, step) = (*least, *most, *step);
+
+            let now = value.as_f64().unwrap_or(least).clamp(least, most);
+
+            pen.number(key, "", &option.name, (now as f32, least as f32, most as f32), "", move |value| {
+                let value = (least + ((f64::from(value) - least) / step).round() * step).clamp(least, most);
+
+                // whole steps make whole numbers, which Lua tells apart from others
+                set(if step.fract() == 0.0 && least.fract() == 0.0 { json!(value as i64) } else { json!(value) });
+            })
+        }
+        ChoiceKind::Text => {
+            pen.line("", &option.name, pen.input(option_field(plugin, &option.id), "", pen.beside(), move |text| set(json!(text))))
+        }
+        ChoiceKind::List(list) => {
+            let list: Vec<(&'static str, &str)> = list.iter().map(|(value, label)| (keep(value), label.as_str())).collect();
+
+            let chosen = keep(value.as_str().unwrap_or(""));
+
+            let short: Vec<(&'static str, String)> = list.iter().map(|(value, label)| (*value, String::from(*label))).collect();
+
+            let choices = segmented(pen.c, key, &short, chosen, {
+                let set = set.clone();
+
+                move |value| set(json!(value))
+            });
+
+            // a long list goes on in lines
+            if width_of(&choices) <= pen.width * 0.6 {
+                pen.line("", &option.name, choices)
+            } else {
+                pen.options(key, "", &option.name, &list, chosen, move |value| set(json!(value)))
+            }
+        }
+    }
+}
+
+fn general(pen: Pen) -> Vec<Section> {
+    use crate::services::weather::{State, Weather};
+
+    let c = pen.c;
+
+    let settings = Settings::read();
+    let config = &settings.config;
+
+    let detail = match Weather::read().state {
         State::NotFound => t("Not found", "Не найден"),
         State::Offline => t("No connection", "Нет связи"),
         _ => "",
     };
 
-    vec![section("", vec![
-        detailed(
-            c,
-            width,
-            t("City", "Город"),
-            detail,
-            input(c, "settings city", t("Berlin", "Москва"), beside(width), |city| {
-                Settings::change(|config| config.weather.city = String::from(city.trim()));
-            }),
-        ),
-        pick(
-            c,
-            width,
-            "units",
-            t("Units", "Единицы"),
-            &[(false, "°C"), (true, "°F")],
-            weather.fahrenheit,
-            |config, fahrenheit| config.weather.fahrenheit = fahrenheit,
-        ),
-        // the licence of the data asks for it
-        fact(c, width, t("Data", "Данные"), "Open-Meteo.com"),
-    ])]
-}
-
-fn fact(c: &Scheme, width: f32, name: &str, value: &str) -> Rectangle {
-    let value = text(value, BODY, c.on_surface_variant);
-
-    line(c, width, name, Rectangle::new().width(ui::width_of(&value) + 1.0).height(ui::height_of(&value)).child(value))
-}
-
-fn general(c: &Scheme, width: f32) -> Vec<Section> {
-    let settings = Settings::read();
-    let config = &settings.config;
-
     vec![
         section(t("Region", "Регион"), vec![
-            pick(
-                c,
-                width,
+            pen.pick(
                 "language",
+                icons::TRANSLATE,
                 t("Language", "Язык"),
                 &[(Language::English, "English"), (Language::Russian, "Русский"), (Language::Auto, t("System", "Системный"))],
                 config.language,
                 |config, language| config.language = language,
             ),
-            toggle(c, width, "24h", t("24-hour clock", "24-часовой формат"), config.clock_24h, |config, on| config.clock_24h = on),
-            pick(
-                c,
-                width,
+            pen.toggle("24h", icons::SCHEDULE, t("24-hour clock", "24-часовой формат"), config.clock_24h, |config, on| config.clock_24h = on),
+            pen.pick(
                 "monday",
+                icons::CALENDAR_TODAY,
                 t("Week starts on", "Начало недели"),
                 &[(true, t("Monday", "Понедельник")), (false, t("Sunday", "Воскресенье"))],
                 config.monday_first,
                 |config, monday| config.monday_first = monday,
             ),
         ]),
-        section(t("Online", "Интернет"), vec![
-            detailed(
-                c,
-                width,
-                t("Lyrics", "Тексты песен"),
-                "lrclib.net",
-                switch(c, "lyrics", config.lyrics, |on| Settings::change(|config| config.lyrics = on)),
+        section(t("Weather", "Погода"), vec![
+            pen.detailed(
+                icons::LOCATION_ON,
+                t("City", "Город"),
+                detail,
+                pen.input("settings city", t("Berlin", "Москва"), pen.beside(), |city| {
+                    Settings::change(|config| config.weather.city = String::from(city.trim()));
+                }),
             ),
-            line(
-                c,
-                width,
+            pen.pick(
+                "units",
+                icons::DEVICE_THERMOSTAT,
+                t("Units", "Единицы"),
+                &[(false, "°C"), (true, "°F")],
+                config.weather.fahrenheit,
+                |config, fahrenheit| config.weather.fahrenheit = fahrenheit,
+            ),
+            // the licence of the data asks for it
+            pen.fact(icons::PUBLIC, t("Data", "Данные"), "Open-Meteo.com"),
+        ]),
+        section(t("Online", "Интернет"), vec![
+            pen.switched("lyrics", icons::MUSIC_NOTE, t("Lyrics", "Тексты песен"), "lrclib.net", config.lyrics, |on| {
+                Settings::change(|config| config.lyrics = on);
+            }),
+            pen.line(
+                icons::TRAVEL_EXPLORE,
                 t("Search engine", "Поисковик"),
-                input(c, "settings search", "https://duckduckgo.com/?q=", beside(width), |address| {
+                pen.input("settings search", "https://duckduckgo.com/?q=", pen.beside(), |address| {
                     if address.starts_with("https://") {
                         Settings::change(|config| config.search_url = address);
                     }
@@ -997,9 +1513,8 @@ fn general(c: &Scheme, width: f32) -> Vec<Section> {
             ),
         ]),
         section(t("System", "Система"), vec![
-            detailed(
-                c,
-                width,
+            pen.detailed(
+                icons::FORMAT_SIZE,
                 t("Size", "Размер"),
                 t("After a restart", "После перезапуска"),
                 segmented(
@@ -1010,7 +1525,7 @@ fn general(c: &Scheme, width: f32) -> Vec<Section> {
                     |scale: f32| Settings::change(|config| config.scale = scale),
                 ),
             ),
-            fact(c, width, "amend4", env!("CARGO_PKG_VERSION")),
+            pen.fact(icons::INFO, "amend4", env!("CARGO_PKG_VERSION")),
         ]),
     ]
 }

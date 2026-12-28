@@ -1,11 +1,12 @@
 use amane::{
-    Button, Canvas, Center, Color, Column, Full, Padding, Parent, Pointer, Rectangle, Row, Scroll, Size,
+    Apps, Button, Canvas, Center, Color, Column, Full, Padding, Parent, Pointer, Rectangle, Row, Scroll, Service, Size,
     SpaceBetween, Stack, Start, Text, TextInput, Weight, Widget, children,
 };
 
 use super::shapes::{self, Form, Wave};
 
-use crate::theme::{Scheme, alpha, mix};
+use crate::services;
+use crate::theme::{Scheme, alpha, mix, own_color};
 
 use super::icons;
 use super::motion::{self, QUICK};
@@ -519,10 +520,6 @@ pub fn meter(value: f32, width: f32, height: f32, front: Color, back: Color) -> 
     Rectangle::new().width(width).height(height).child(Stack::new(parts))
 }
 
-pub fn divider(c: &Scheme) -> Rectangle {
-    fill_width(1.0).fill(alpha(c.outline_variant, 0.6))
-}
-
 /// A title with an optional second line, cut off when there is no room.
 pub fn two_lines(c: &Scheme, title: &str, detail: &str) -> Column {
     let mut lines: Items = vec![Box::new(strong(title, BODY, c.on_surface).elide())];
@@ -684,28 +681,32 @@ pub fn stack_center(width: f32, height: f32, back: Canvas, front: Text) -> Stack
     Stack::new(children![back, boxed(width, height, front)]).width(width).height(height)
 }
 
-/// The first letter of a name, or its first digit.
-pub fn letter(name: &str) -> char {
-    name.chars().find(|letter| letter.is_alphanumeric()).unwrap_or('?').to_ascii_uppercase()
+/// The icon of a program, by the id its windows carry.
+pub fn app(c: &Scheme, app: &str, size: f32) -> Rectangle {
+    if let Some(symbol) = services::own_symbol(app) {
+        let sign = shapes::shape(Form::Cookie(9), size, 0.0, c.primary_container);
+
+        return boxed(size, size, stack_center(size, size, sign, icon(symbol, (size * 0.56).round(), c.on_primary_container)));
+    }
+
+    match services::app_icon(&Apps::read(), app) {
+        Some(path) => super::tint::picture(c, &path, size),
+        None => stand_in(c, app, size),
+    }
 }
 
-/// Stands in for the icon of a program that has none.
-pub fn initial(c: &Scheme, letter: char, size: f32) -> Rectangle {
-    let pairs = [
-        (c.primary_container, c.on_primary_container),
-        (c.secondary_container, c.on_secondary_container),
-        (c.tertiary_container, c.on_tertiary_container),
-    ];
+/// Stands in for the icon of a program that has none: a shape and a colour that stay the same for it.
+pub fn stand_in(c: &Scheme, name: &str, size: f32) -> Rectangle {
+    const FORMS: [Form; 6] =
+        [Form::Cookie(4), Form::Circle, Form::Cookie(9), Form::Clover(4), Form::Polygon(5), Form::Cookie(6)];
 
-    let (fill, ink) = pairs[letter as usize % pairs.len()];
+    // FNV, as close names have to look different
+    let mark = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |mark, byte| (mark ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    let mark = (mark >> 17) as usize;
 
-    Rectangle::new()
-        .width(size)
-        .height(size)
-        .radius(size * 0.32)
-        .fill(fill)
-        .align_child(Center, Center)
-        .child(strong(letter.to_string(), (size * 0.46).round(), ink))
+    let drawn = shapes::shape(FORMS[mark % FORMS.len()], size * 0.9, 0.0, own_color(c, mark / FORMS.len()));
+
+    boxed(size, size, drawn)
 }
 
 pub fn wifi_icon(strength: u8) -> &'static str {

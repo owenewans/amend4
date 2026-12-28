@@ -6,7 +6,13 @@ pub mod clock;
 pub mod devices;
 pub mod emoji;
 pub mod files;
+pub mod frames;
+pub mod layout;
+pub mod marks;
+pub mod notify;
+pub mod places;
 pub mod processes;
+pub mod snapshots;
 pub mod stats;
 pub mod timers;
 pub mod todo;
@@ -21,7 +27,24 @@ pub mod windows;
 
 use std::path::PathBuf;
 
-use amane::Apps;
+use amane::{Apps, Bus, arguments};
+
+/// Distributions without systemd run elogind, which has the same tools under other names.
+fn has_systemd() -> bool {
+    std::path::Path::new("/run/systemd/system").is_dir()
+}
+
+/// The command that suspends, reboots or powers off the machine.
+pub fn power_command(verb: &str) -> String {
+    let program = if has_systemd() { "systemctl" } else { "loginctl" };
+
+    format!("{program} {verb}")
+}
+
+/// The program that keeps the machine from going idle for as long as it runs.
+pub fn inhibitor() -> &'static str {
+    if has_systemd() { "systemd-inhibit" } else { "elogind-inhibit" }
+}
 
 /// Whether a program is installed.
 pub fn has(program: &str) -> bool {
@@ -44,9 +67,32 @@ fn app_name(apps: &Apps, app_id: &str) -> Option<String> {
     find_app(apps, app_id).map(|app| String::from(app.name()))
 }
 
+/// The windows of the shell itself: an id for each, its symbol, and what it is called.
+const OWN: [(&str, &str, &str, &str); 3] = [
+    ("amend4-settings", crate::ui::icons::SETTINGS, "Settings", "Настройки"),
+    ("amend4-tasks", crate::ui::icons::MONITORING, "Task manager", "Диспетчер задач"),
+    ("amend4-tools", crate::ui::icons::CONSTRUCTION, "Tools", "Инструменты"),
+];
+
+/// Amane gives every window it opens its own id, and the title tells which one it is.
+pub fn own_id(app_id: String, title: &str) -> String {
+    match OWN.iter().find(|(_, _, english, russian)| app_id == "amane" && (title == *english || title == *russian)) {
+        Some((id, ..)) => String::from(*id),
+        None => app_id,
+    }
+}
+
+/// The symbol of a window of ours.
+pub fn own_symbol(app_id: &str) -> Option<&'static str> {
+    OWN.iter().find(|(id, ..)| *id == app_id).map(|(_, symbol, ..)| *symbol)
+}
+
 /// What to call a window: by its program, or by its title when it is one of ours.
 pub fn window_name(apps: &Apps, app_id: &str, title: &str) -> String {
-    // amane gives every window it opens its own id
+    if let Some((_, _, english, russian)) = OWN.iter().find(|(id, ..)| *id == app_id) {
+        return String::from(crate::i18n::t(english, russian));
+    }
+
     if app_id == "amane" {
         return String::from(title);
     }
@@ -92,6 +138,48 @@ fn find_app<'a>(apps: &'a Apps, app_id: &str) -> Option<&'a amane::DesktopApp> {
         // foot and "Foot Server" run the same program; the plain one has the shorter name
         .max_by_key(|(rank, app)| (*rank, std::cmp::Reverse(app.name().len())))
         .map(|(_, app)| app)
+}
+
+/// Tells programs what an object on the session bus can do. Some of them ask for that before
+/// anything else, and hang until they hear it.
+pub fn describe(path: &str, interface: &str, members: &str) {
+    let questions = Bus::session().methods(path, "org.freedesktop.DBus.Introspectable");
+
+    let answer = format!("<node>\n  <interface name=\"{interface}\">{members}\n  </interface>\n</node>");
+
+    std::thread::spawn(move || {
+        for question in questions {
+            question.reply(&arguments![answer.as_str()]);
+        }
+    });
+}
+
+/// The notifications themselves are amane's, which does not say what they can do.
+pub fn describe_notifications() {
+    const MEMBERS: &str = r#"
+    <method name="Notify">
+      <arg name="app_name" type="s" direction="in"/>
+      <arg name="replaces_id" type="u" direction="in"/>
+      <arg name="app_icon" type="s" direction="in"/>
+      <arg name="summary" type="s" direction="in"/>
+      <arg name="body" type="s" direction="in"/>
+      <arg name="actions" type="as" direction="in"/>
+      <arg name="hints" type="a{sv}" direction="in"/>
+      <arg name="expire_timeout" type="i" direction="in"/>
+      <arg name="id" type="u" direction="out"/>
+    </method>
+    <method name="CloseNotification"><arg name="id" type="u" direction="in"/></method>
+    <method name="GetCapabilities"><arg name="capabilities" type="as" direction="out"/></method>
+    <method name="GetServerInformation">
+      <arg name="name" type="s" direction="out"/>
+      <arg name="vendor" type="s" direction="out"/>
+      <arg name="version" type="s" direction="out"/>
+      <arg name="spec_version" type="s" direction="out"/>
+    </method>
+    <signal name="NotificationClosed"><arg name="id" type="u"/><arg name="reason" type="u"/></signal>
+    <signal name="ActionInvoked"><arg name="id" type="u"/><arg name="action_key" type="s"/></signal>"#;
+
+    describe("/org/freedesktop/Notifications", "org.freedesktop.Notifications", MEMBERS);
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use amane::{
@@ -24,7 +25,6 @@ use crate::ui::motion::STEADY;
 use crate::ui::sky::sky;
 use crate::ui::surface::{self, Spot, mounted};
 use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icon, icons, line_icon, load_ring, strong, tap, text};
-use crate::windows;
 
 /// The space between widgets, and between them and the edges.
 const GAP: f32 = 20.0;
@@ -39,6 +39,9 @@ const COLUMN: f32 = 364.0;
 
 /// The space inside a card, around the groups in it.
 const CARD: f32 = 12.0;
+
+/// The width of the weather while there is none to show.
+const PILL: f32 = 210.0;
 
 const WEATHER: f32 = CARD * 2.0 + weather_panel::NOW + 8.0 + HOURS;
 const HOURS: f32 = 92.0;
@@ -103,19 +106,17 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     // the very first frame comes before the compositor has said how much room there is
     if width < 1.0 {
         (width, height) = (monitor.width as f32, monitor.height as f32);
+    } else {
+        remember_room(&monitor.name, (width, height));
     }
-
-    remember_room(&monitor.name, (width, height));
 
     let mut layers: Items = Vec::new();
 
-    layers.push(Box::new(ground(&monitor.name, width, height)));
+    layers.push(Box::new(ground(&monitor.name, width, height, (0.0, 0.0))));
 
     let areas = areas(&settings.config.widgets, (width, height), editing.active);
 
-    for (kind, area) in &areas {
-        let (kind, mut area) = (*kind, *area);
-
+    for &Placed { kind, mut area, scale } in &areas {
         // while they are not being moved, these have windows of their own
         if moves(kind) && !editing.active {
             continue;
@@ -129,14 +130,12 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
         let placement = settings.config.widgets.iter().find(|placement| placement.kind == kind).copied();
 
-        let scale = placement.map_or(1.0, |placement| placement.scale);
-
         let body = build(&c, kind, scale, area, monitor, (width, height), false);
 
         let mut layered: Items = vec![Box::new(body)];
 
         if editing.active {
-            let others: Vec<Area> = areas.iter().filter(|(other, _)| *other != kind).map(|(_, area)| *area).collect();
+            let others: Vec<Area> = areas.iter().filter(|other| other.kind != kind).map(|other| other.area).collect();
 
             layered.push(Box::new(handle(&c, kind, area, others, (width, height))));
             layered.push(Box::new(controls(&c, kind, (area.width, area.height), placement.map_or(Anchor::TopLeft, |placement| placement.anchor), settings.config.load_style)));
@@ -157,7 +156,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         layers.push(Box::new(toolbar(&c, &settings.config.widgets, width, amount)));
     }
 
-    let typing = areas.iter().any(|(kind, _)| *kind == WidgetKind::Todo);
+    let typing = areas.iter().any(|placed| placed.kind == WidgetKind::Todo);
 
     LayerWindow::new()
         .width(Full)
@@ -217,29 +216,80 @@ impl Service for Song {
     }
 }
 
+/// The room shrinks once for each bar, dock and frame that opens, so only a size that stays counts;
+/// the widgets would jump around for every step otherwise.
 fn remember_room(output: &str, size: (f32, f32)) {
-    if Room::read().0.get(output) == Some(&size) {
-        return;
-    }
+    const REST: Duration = Duration::from_millis(150);
+
+    static LATEST: LazyLock<Mutex<HashMap<String, (f32, f32)>>> = LazyLock::new(Mutex::default);
+
+    // read either way, a later change to the room has to reach this window
+    let known = Room::read().0.get(output) == Some(&size);
 
     let output = String::from(output);
 
+    let before = LATEST.lock().unwrap_or_else(PoisonError::into_inner).insert(output.clone(), size);
+
+    if known || before == Some(size) {
+        return;
+    }
+
     // a view may not write to a service while it is being drawn
-    std::thread::spawn(move || Room::write().0.insert(output, size));
+    std::thread::spawn(move || {
+        std::thread::sleep(REST);
+
+        let latest = LATEST.lock().unwrap_or_else(PoisonError::into_inner).get(&output) == Some(&size);
+
+        if latest {
+            Room::write().0.insert(output, size);
+        }
+    });
 }
 
-fn areas(widgets: &[Placement], screen: (f32, f32), editing: bool) -> Vec<(WidgetKind, Area)> {
-    let mut areas: Vec<(WidgetKind, Area)> = Vec::new();
+/// A widget where it ends up, and at what scale.
+#[derive(Clone, Copy)]
+struct Placed {
+    kind: WidgetKind,
+    area: Area,
+    scale: f32,
+}
 
-    for placement in widgets.iter().filter(|placement| placement.shown) {
-        if let Some((width, height)) = size_of(placement.kind, editing) {
-            let size = (width * placement.scale, height * placement.scale);
+fn areas(widgets: &[Placement], screen: (f32, f32), editing: bool) -> Vec<Placed> {
+    let shown = widgets.iter().filter(|placement| placement.shown);
 
-            areas.push((placement.kind, arrange(placement, size, screen, &areas)));
+    let wanted: Vec<_> = shown.filter_map(|placement| Some((*placement, size_of(placement.kind, editing)?))).collect();
+
+    pack(&wanted, screen)
+}
+
+/// Gives every widget its place. A layout made for a large screen may not fit a small one, and then
+/// all of them get smaller until it does.
+fn pack(wanted: &[(Placement, (f32, f32))], screen: (f32, f32)) -> Vec<Placed> {
+    let mut placed: Vec<Placed> = Vec::new();
+
+    for shrink in [1.0, 0.9, 0.8, 0.7, 0.6, 0.5] {
+        let mut all_fit = true;
+
+        placed.clear();
+
+        for (placement, (width, height)) in wanted {
+            let scale = placement.scale * shrink;
+
+            let wish = wish(placement, (width * scale, height * scale), screen);
+
+            let area = arrange(wish, screen, &placed);
+
+            all_fit &= area.is_some();
+
+            placed.push(Placed { kind: placement.kind, area: area.unwrap_or(wish), scale });
+        }
+
+        if all_fit {
+            break;
         }
     }
 
-    areas
+    placed
 }
 
 pub fn load(monitor: &Monitor) -> LayerWindow {
@@ -260,21 +310,19 @@ fn alone(monitor: &Monitor, kind: WidgetKind, namespace: &'static str) -> LayerW
 
     let screen = Room::read().0.get(&monitor.name).copied();
 
-    let area = screen.filter(|_| !Editing::read().active).and_then(|screen| {
+    let placed = screen.filter(|_| !Editing::read().active).and_then(|screen| {
         let areas = areas(&settings.config.widgets, screen, false);
 
-        areas.into_iter().find(|(known, _)| *known == kind).map(|(_, area)| (area, screen))
+        areas.into_iter().find(|placed| placed.kind == kind).map(|placed| (placed, screen))
     });
 
-    let Some((area, screen)) = area else {
+    let Some((Placed { area, scale, .. }, screen)) = placed else {
         return super::away(namespace, Layer::Bottom);
     };
 
     let c = Theme::colors();
 
     let config = &settings.config;
-
-    let scale = config.widgets.iter().find(|placement| placement.kind == kind).map_or(1.0, |placement| placement.scale);
 
     let moving = config.waves && (config.waves_covered || in_sight(&monitor.name));
 
@@ -305,7 +353,8 @@ fn in_sight(output: &str) -> bool {
 
 /// The empty desktop. A click does not say where it happened, and following the pointer would redraw
 /// the whole screen on every move, so the desktop is a grid of cells that each know their place.
-fn ground(output: &str, width: f32, height: f32) -> Column {
+/// `origin` is how far its corner is from the one of the desktop.
+pub fn ground(output: &str, width: f32, height: f32, origin: (f32, f32)) -> Column {
     const CELL: f32 = 40.0;
 
     let mut rows: Items = Vec::new();
@@ -314,7 +363,7 @@ fn ground(output: &str, width: f32, height: f32) -> Column {
         let mut cells: Items = Vec::new();
 
         for column in 0..(width / CELL).ceil() as u32 {
-            let point = ((column as f32 + 0.5) * CELL, (row as f32 + 0.5) * CELL);
+            let point = ((column as f32 + 0.5) * CELL - origin.0, (row as f32 + 0.5) * CELL - origin.1);
 
             let output = String::from(output);
 
@@ -331,45 +380,61 @@ fn ground(output: &str, width: f32, height: f32) -> Column {
     Column::new(rows)
 }
 
-/// Finds a widget's place. When it would cover one before it, it moves below that one, or inwards
-/// if there is no room: a layout made for a tall screen may meet a short one.
-fn arrange(placement: &Placement, size: (f32, f32), screen: (f32, f32), before: &[(WidgetKind, Area)]) -> Area {
+/// Where a widget was put, as far as that is still on the screen.
+fn wish(placement: &Placement, (width, height): (f32, f32), screen: (f32, f32)) -> Area {
     let left = matches!(placement.anchor, Anchor::TopLeft | Anchor::BottomLeft);
     let top = matches!(placement.anchor, Anchor::TopLeft | Anchor::TopRight);
 
-    let mut area = Area {
-        x: if left { placement.x } else { screen.0 - placement.x - size.0 },
-        y: if top { placement.y } else { screen.1 - placement.y - size.1 },
-        width: size.0,
-        height: size.1,
-    };
+    let x = if left { placement.x } else { screen.0 - placement.x - width };
+    let y = if top { placement.y } else { screen.1 - placement.y - height };
 
-    area.y = area.y.clamp(0.0, (screen.1 - size.1 - GAP).max(0.0));
-    area.x = area.x.clamp(0.0, (screen.0 - size.0).max(0.0));
+    Area {
+        x: x.clamp(0.0, (screen.0 - width).max(0.0)),
+        y: y.clamp(0.0, (screen.1 - height - GAP).max(0.0)),
+        width,
+        height,
+    }
+}
 
-    for _ in 0..before.len() {
-        let Some((_, other)) = before.iter().find(|(_, other)| area.touches(*other)) else {
-            break;
-        };
-
-        let below = other.y + other.height + GAP;
-
-        if top && below > area.y && below + size.1 + GAP <= screen.1 {
-            area.y = below;
-
-            continue;
-        }
-
-        let moved = if left { other.x + other.width + GAP } else { other.x - size.0 - GAP };
-
-        if moved < 0.0 || moved + size.0 > screen.0 {
-            break;
-        }
-
-        area.x = moved;
+/// The free place closest to the one that was wished for, next to the widgets before it or to the
+/// edges of the screen. None when there is no room left.
+fn arrange(wish: Area, screen: (f32, f32), before: &[Placed]) -> Option<Area> {
+    if before.iter().all(|other| !wish.touches(other.area)) {
+        return Some(wish);
     }
 
-    area
+    let mut columns = vec![wish.x, GAP, screen.0 - wish.width - GAP];
+    let mut rows = vec![wish.y, GAP, screen.1 - wish.height - GAP];
+
+    for Placed { area: other, .. } in before {
+        columns.extend([other.x, other.x + other.width + GAP, other.x - wish.width - GAP]);
+        rows.extend([other.y, other.y + other.height + GAP, other.y - wish.height - GAP]);
+    }
+
+    let far = |area: &Area| (area.x - wish.x).abs() + (area.y - wish.y).abs();
+
+    let is_free = |area: &Area| {
+        let inside = area.x >= 0.0
+            && area.y >= 0.0
+            && area.x + area.width <= screen.0
+            && area.y + area.height <= screen.1;
+
+        // a little air around it, but less than the full gap, which would not survive rounding
+        let around = Area {
+            x: area.x - GAP / 2.0,
+            y: area.y - GAP / 2.0,
+            width: area.width + GAP,
+            height: area.height + GAP,
+        };
+
+        inside && before.iter().all(|other| !around.touches(other.area))
+    };
+
+    columns
+        .iter()
+        .flat_map(|&x| rows.iter().map(move |&y| Area { x, y, ..wish }))
+        .filter(is_free)
+        .min_by(|one, other| far(one).total_cmp(&far(other)))
 }
 
 fn handle(c: &Scheme, kind: WidgetKind, area: Area, others: Vec<Area>, screen: (f32, f32)) -> Rectangle {
@@ -585,7 +650,8 @@ fn controls(c: &Scheme, kind: WidgetKind, (width, height): (f32, f32), anchor: A
 /// The size a widget has at its usual scale, or None when it has nothing to show.
 fn size_of(kind: WidgetKind, editing: bool) -> Option<(f32, f32)> {
     match kind {
-        WidgetKind::Clock => Some((430.0, 152.0)),
+        WidgetKind::Clock => Some((430.0, 158.0)),
+        WidgetKind::Weather if Weather::read().forecast.is_none() => Some((PILL, 64.0)),
         WidgetKind::Weather => Some((COLUMN, WEATHER)),
         WidgetKind::Calendar => Some((COLUMN, calendar::HEIGHT + CARD * 2.0)),
         WidgetKind::Resources => Some((COLUMN, TILES)),
@@ -602,7 +668,7 @@ fn size_of(kind: WidgetKind, editing: bool) -> Option<(f32, f32)> {
 fn origin() -> (f32, f32) {
     let config = &Settings::read().config;
 
-    let frame = config.frame.width;
+    let frame = super::frame::thickness(config);
 
     (frame, if config.bar.edge == Edge::Top { super::bar::thickness() } else { frame })
 }
@@ -687,14 +753,23 @@ fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
 
     let digits = text(clock.time(), 134.0, alpha(ink, 0.9)).font("Amend4 Clock");
 
-    let date = text(clock.long_date(), 30.0, ink).weight(Weight::Bold);
+    let date = text(clock.long_date(), 20.0, c.on_surface).weight(Weight::Bold);
 
     let (time_width, date_width) = (ui::width_of(&digits), ui::width_of(&date));
+
+    // thin letters get lost on a busy picture, whatever their colour
+    let date = Rectangle::new()
+        .width(date_width + 32.0)
+        .height(40.0)
+        .radius(Full)
+        .fill(surface::paint(c, c.surface_container))
+        .align_child(Center, Center)
+        .child(date);
 
     Rectangle::new().width(width).height(height).child(Stack::new(children![
         Rectangle::new().width(time_width).height(134.0).translate(5.0, -22.0).child(digits),
         // the digits have a little air of their own on the left
-        Rectangle::new().width(date_width).height(38.0).translate(10.0, height - 40.0).child(date),
+        date.translate(10.0, height - 40.0),
     ]))
 }
 
@@ -706,10 +781,18 @@ fn weather(c: &Scheme, (width, height): (f32, f32), moving: bool) -> Rectangle {
     let card = card(c, width, height).padding(CARD);
 
     let Some(now) = &weather.forecast else {
-        let title = weather::state_text(weather.state);
+        let sign: Rectangle = if weather.state == weather::State::Loading {
+            ui::boxed(40.0, 40.0, ui::loader(40.0, c.primary))
+        } else {
+            ui::badge(weather::state_icon(weather.state), ui::shapes::Form::Clover(4), 40.0, c.secondary_container, c.on_secondary_container)
+        };
 
-        return tap(card.child(ui::empty(c, weather::state_icon(weather.state), title, "")), "desk weather", || {
-            windows::settings::open_at(windows::settings::Page::Weather);
+        let words = strong(weather::state_text(weather.state), BODY, c.on_surface);
+
+        let row = Row::new(children![sign, words]).gap(12.0).align(Center);
+
+        return tap(card.align_child(Start, Center).child(row), "desk weather", || {
+            Panels::toggle(Panel::Weather, &crate::state::focused_output());
         });
     };
 
@@ -1016,20 +1099,40 @@ mod tests {
 
             let placement = anchored(place(WidgetKind::Clock, Anchor::TopLeft, 0.0, 0.0), area, SCREEN);
 
-            assert_eq!(arrange(&placement, (300.0, 200.0), SCREEN, &[]), area);
+            assert_eq!(arrange(wish(&placement, (300.0, 200.0), SCREEN), SCREEN, &[]), Some(area));
         }
     }
 
     #[test]
-    fn a_short_screen_moves_widgets_aside_instead_of_stacking_them() {
+    fn a_covered_widget_takes_the_closest_free_place() {
         let first = Area { x: 994.0, y: 12.0, width: 360.0, height: 500.0 };
+        let first = Placed { kind: WidgetKind::Calendar, area: first, scale: 1.0 };
 
-        let second = place(WidgetKind::Resources, Anchor::TopRight, 12.0, 548.0);
+        let screen = (1366.0, 720.0);
 
-        let area = arrange(&second, (360.0, 348.0), (1366.0, 720.0), &[(WidgetKind::Calendar, first)]);
+        let wish = wish(&place(WidgetKind::Resources, Anchor::TopRight, 12.0, 548.0), (360.0, 348.0), screen);
 
-        assert!(!area.touches(first), "{area:?}");
-        assert!(area.x >= 0.0);
+        // no room above or below, so it goes to the side
+        let area = arrange(wish, screen, &[first]).unwrap();
+
+        assert_eq!((area.x, area.y), (994.0 - 360.0 - GAP, wish.y));
+    }
+
+    #[test]
+    fn widgets_never_cover_each_other() {
+        let sizes = [(364.0, 252.0), (364.0, 380.0), (364.0, 340.0), (430.0, 158.0), (400.0, 220.0), (364.0, 300.0)];
+
+        let wanted: Vec<_> = default_widgets().into_iter().zip(sizes).collect();
+
+        for screen in [(1880.0, 960.0), (1366.0, 700.0), (1260.0, 600.0), (1060.0, 1840.0)] {
+            let placed = pack(&wanted, screen);
+
+            for (index, one) in placed.iter().enumerate() {
+                for other in &placed[index + 1..] {
+                    assert!(!one.area.touches(other.area), "{screen:?}: {:?} covers {:?}", one.kind, other.kind);
+                }
+            }
+        }
     }
 
     #[test]

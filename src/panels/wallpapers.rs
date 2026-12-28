@@ -10,7 +10,8 @@ use amane::{
 use crate::config::{Mode, Settings, Variant};
 use crate::i18n::t;
 use crate::services::wallpapers::{Search, Wallpapers, choose, random, take};
-use crate::theme::{Scheme, Theme, alpha};
+use crate::theme::{Scheme, Theme, alpha, luminance};
+use crate::ui::shapes::{Form, shape};
 use crate::ui::motion::{STEADY, glide};
 use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, lit, strong, tap, text};
 
@@ -77,16 +78,65 @@ pub fn variant_name(variant: Variant) -> &'static str {
     }
 }
 
-/// The palettes as circles of their three main colours.
-/// The palettes a wallpaper can give, no wider than `most` together.
-pub fn swatches(c: &Scheme, place: &str, most: f32) -> Row {
+/// The colours found in the wallpaper, to build the palette from one of them.
+pub fn seeds(place: &str) -> Option<Row> {
     const SIZE: f32 = 40.0;
 
+    let theme = Theme::read();
+    let chosen = Settings::read().config.theme.clone();
+
+    // with one colour there is nothing to choose
+    if theme.found.len() < 2 {
+        return None;
+    }
+
+    let mut row: Items = Vec::new();
+
+    for (index, color) in theme.found.iter().copied().enumerate() {
+        let id = format!("{place} seed {index}");
+
+        let selected = chosen.scheme.is_empty() && chosen.accent.is_empty() && chosen.pick.min(theme.found.len() - 1) == index;
+
+        let part = ui::motion::spring(format!("chosen {id}"), if selected { 1.0 } else { 0.0 });
+
+        let form = if selected { Form::Cookie(9) } else { Form::Circle };
+
+        let size = 30.0 + 8.0 * part + 2.0 * ui::motion::hover(&id);
+
+        let ink = if luminance(color) > 0.35 { Color::BLACK } else { Color::WHITE };
+
+        let mark = if selected { icon(icons::CHECK, 18.0, ink) } else { text("", 18.0, ink) };
+
+        let dot = Rectangle::new()
+            .width(SIZE)
+            .height(SIZE)
+            .align_child(Center, Center)
+            .child(ui::stack_center(size, size, shape(form, size, 0.0, color), mark));
+
+        row.push(Box::new(tap(dot, &id, move || {
+            Settings::change(|config| {
+                config.theme.pick = index;
+                config.theme.scheme.clear();
+                config.theme.accent.clear();
+            });
+
+            TextInput::set_text("settings accent", "");
+        })));
+    }
+
+    Some(Row::new(row).gap(2.0))
+}
+
+/// The palettes a wallpaper can give, as circles of their main colours, no wider than `most` together.
+pub fn swatches(c: &Scheme, place: &str, most: f32) -> Row {
     let chosen = Settings::read().config.theme.clone();
     let theme = Theme::read();
 
     let count = theme.previews.len().max(2) as f32;
-    let gap = ((most - count * SIZE) / (count - 1.0)).clamp(0.0, 8.0);
+
+    // smaller in a narrow window, so that none of them is cut off
+    let whole = (most / count).clamp(24.0, 40.0);
+    let gap = ((most - count * whole) / (count - 1.0)).clamp(0.0, 8.0);
 
     let mut row: Items = Vec::new();
 
@@ -97,7 +147,7 @@ pub fn swatches(c: &Scheme, place: &str, most: f32) -> Row {
 
         let ring = glide(format!("ring {id}"), if selected { 1.0 } else { 0.0 }, STEADY);
 
-        let size = SIZE - 10.0 * ring;
+        let size = whole - 10.0 * ring;
         let half = size / 2.0;
 
         let colors = Rectangle::new().width(size).height(size).radius(Full).clip().fill(primary).child(Stack::new(children![
@@ -106,8 +156,8 @@ pub fn swatches(c: &Scheme, place: &str, most: f32) -> Row {
         ]));
 
         let button = Rectangle::new()
-            .width(SIZE)
-            .height(SIZE)
+            .width(whole)
+            .height(whole)
             .radius(Full)
             .fill(lit(&id, Color::TRANSPARENT, c.on_surface))
             .border(2.0, alpha(c.primary, ring))
@@ -166,15 +216,20 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
 
     let mode = settings.config.theme.mode;
 
+    let mut choices: Items = Vec::new();
+
+    if let Some(seeds) = seeds("wallpapers") {
+        choices.push(Box::new(seeds));
+        choices.push(Box::new(Rectangle::new().width(2.0).height(24.0).radius(1.0).fill(c.outline_variant)));
+    }
+
+    choices.push(Box::new(swatches(c, "wallpapers", inside * 0.45)));
+    choices.push(Box::new(text(variant_name(settings.config.theme.variant), BODY, c.on_surface_variant)));
+
     let palette = ui::group(c, Parent, PALETTE, amane::Padding { top: 0.0, right: 12.0, bottom: 0.0, left: 16.0 })
         .align_child(Start, Center)
         .child(ui::spread(
-            Row::new(children![
-                swatches(c, "wallpapers", inside * 0.6),
-                text(variant_name(settings.config.theme.variant), BODY, c.on_surface_variant),
-            ])
-            .gap(14.0)
-            .align(Center),
+            Row::new(choices).gap(14.0).align(Center),
             ui::segmented(
                 c,
                 "wallpaper mode",

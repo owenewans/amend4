@@ -68,6 +68,8 @@ impl Service for Backdrop {
 }
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
+    super::note(monitor);
+
     let c = Theme::colors();
     let backdrop = Backdrop::read();
     let settings = Settings::read();
@@ -113,12 +115,14 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         });
     }
 
+    // the desktop itself ends where the dock begins, and beside the dock there is only this
+    layers.push(Box::new(super::desktop::ground(&monitor.name, width, height, crate::panels::desktop_origin())));
+
     LayerWindow::new()
         .width(Full)
         .height(Full)
         .layer(Layer::Background)
         .space(Zone::Ignore)
         .namespace("amend4-wallpaper")
-        .click_through()
         .child(Stack::new(layers))
 }

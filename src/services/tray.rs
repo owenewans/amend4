@@ -17,6 +17,17 @@ const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const MENU: &str = "com.canonical.dbusmenu";
 
+/// What the watcher can do.
+const MEMBERS: &str = r#"
+    <method name="RegisterStatusNotifierItem"><arg name="service" type="s" direction="in"/></method>
+    <method name="RegisterStatusNotifierHost"><arg name="service" type="s" direction="in"/></method>
+    <property name="RegisteredStatusNotifierItems" type="as" access="read"/>
+    <property name="IsStatusNotifierHostRegistered" type="b" access="read"/>
+    <property name="ProtocolVersion" type="i" access="read"/>
+    <signal name="StatusNotifierItemRegistered"><arg type="s"/></signal>
+    <signal name="StatusNotifierItemUnregistered"><arg type="s"/></signal>
+    <signal name="StatusNotifierHostRegistered"/>"#;
+
 #[derive(Clone, PartialEq, Default)]
 pub struct Item {
     /// The bus name and object path, as registered.
@@ -68,6 +79,8 @@ impl Service for Tray {
         let methods = bus.methods(WATCHER_PATH, WATCHER);
         let properties = bus.methods(WATCHER_PATH, "org.freedesktop.DBus.Properties");
 
+        super::describe(WATCHER_PATH, WATCHER, MEMBERS);
+
         // another bar already has the tray
         if !bus.own(WATCHER) {
             return;
@@ -81,6 +94,9 @@ impl Service for Tray {
         bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierHostRegistered", &[]);
 
         for method in methods {
+            // answered first: many programs wait for it, and cannot say anything about themselves until then
+            method.reply(&[]);
+
             if method.name() == "RegisterStatusNotifierItem" {
                 let name = method.arguments().first().map_or("", Value::text);
 
@@ -98,8 +114,6 @@ impl Service for Tray {
 
                 refresh();
             }
-
-            method.reply(&[]);
         }
     }
 }
@@ -160,6 +174,13 @@ fn refresh() {
         let answer = bus.call(&service, &path, "org.freedesktop.DBus.Properties", "GetAll", &arguments![ITEM]);
 
         if !matches!(answer, Value::Map(_)) {
+            // a busy program keeps its place, only one that is gone loses it
+            if is_there(&service) {
+                items.extend(Tray::read().items.iter().find(|item| item.service == service && item.path == path).cloned());
+
+                continue;
+            }
+
             REGISTERED.lock().unwrap_or_else(PoisonError::into_inner).retain(|item| *item != (service.clone(), path.clone()));
 
             bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierItemUnregistered", &arguments![format!("{service}{path}")]);
@@ -177,6 +198,12 @@ fn refresh() {
     if items != Tray::read().items {
         Tray::write().items = items;
     }
+}
+
+fn is_there(service: &str) -> bool {
+    const BUS: &str = "org.freedesktop.DBus";
+
+    Bus::session().call(BUS, "/org/freedesktop/DBus", BUS, "NameHasOwner", &arguments![service]).bool()
 }
 
 fn read_item(service: String, path: String, answer: &Value) -> Item {

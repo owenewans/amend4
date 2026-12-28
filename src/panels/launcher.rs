@@ -12,13 +12,14 @@ use amane::{
 use crate::config::{Settings, write_atomically};
 use crate::i18n::t;
 use crate::paths;
+use crate::plugins;
 use crate::services::capture::{self, Shot};
 use crate::services::files::{self, Files};
 use crate::services::{calc, emoji, has, quote, wallpapers, web};
 use crate::shell::desktop as widgets;
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::Scheme;
-use crate::ui::motion::{self, STEADY, glide};
+use crate::ui::motion::{self, QUICK, glide};
 use crate::ui::{self, BODY, Items, SMALL, icon, icons, strong, text};
 use crate::windows;
 
@@ -69,9 +70,9 @@ impl Service for Launcher {
 
 #[derive(Clone)]
 enum Picture {
-    Symbol(&'static str),
-    /// For a program without an icon.
-    Letter(char),
+    Symbol(String),
+    /// A program without an icon, by its name.
+    None(String),
     File(PathBuf),
 }
 
@@ -82,6 +83,8 @@ enum Act {
     Open(String),
     Run(String),
     Do(fn()),
+    /// What a plugin found, by its name and the place in its answer.
+    Plugin(String, usize),
 }
 
 #[derive(Clone)]
@@ -93,8 +96,8 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(symbol: &'static str, title: impl Into<String>, detail: impl Into<String>, act: Act) -> Self {
-        Self { picture: Picture::Symbol(symbol), title: title.into(), detail: detail.into(), act }
+    fn new(symbol: &str, title: impl Into<String>, detail: impl Into<String>, act: Act) -> Self {
+        Self { picture: Picture::Symbol(String::from(symbol)), title: title.into(), detail: detail.into(), act }
     }
 }
 
@@ -197,7 +200,7 @@ fn entries(query: &str) -> Vec<Entry> {
         return emoji::find(wanted, 60)
             .into_iter()
             .map(|emoji| Entry {
-                picture: emoji::picture(emoji).map_or(Picture::Symbol(icons::MOOD), Picture::File),
+                picture: emoji::picture(emoji).map_or_else(|| Picture::Symbol(String::from(icons::MOOD)), Picture::File),
                 title: String::from(emoji.name()),
                 detail: String::new(),
                 act: Act::Copy(String::from(emoji.as_str())),
@@ -227,7 +230,28 @@ fn entries(query: &str) -> Vec<Entry> {
         return sums(sum);
     }
 
-    everything(query.trim())
+    let (alone, plugged) = plugged(query);
+
+    // a query that starts with the word of a plugin is meant for it
+    if alone { plugged } else { everything(query.trim(), plugged) }
+}
+
+/// What the plugins found, and whether one of them was asked for by its own word.
+fn plugged(query: &str) -> (bool, Vec<Entry>) {
+    let (alone, found) = plugins::found(query);
+
+    let entries = found.into_iter().map(|(plugin, index, found)| Entry {
+        picture: match found.icon {
+            plugins::Icon::Symbol(symbol) => Picture::Symbol(symbol),
+            plugins::Icon::File(path) => Picture::File(path),
+            plugins::Icon::None => Picture::Symbol(String::from(icons::EXTENSION)),
+        },
+        title: found.title,
+        detail: found.detail,
+        act: Act::Plugin(plugin, index),
+    });
+
+    (alone, entries.collect())
 }
 
 fn sums(query: &str) -> Vec<Entry> {
@@ -326,14 +350,14 @@ fn run(command: &str) -> Entry {
 
 fn app_entry(app: &DesktopApp) -> Entry {
     Entry {
-        picture: app.icon_path().map_or_else(|| Picture::Letter(ui::letter(app.name())), |path| Picture::File(path.to_path_buf())),
+        picture: app.icon_path().map_or_else(|| Picture::None(String::from(app.name())), |path| Picture::File(path.to_path_buf())),
         title: String::from(app.name()),
         detail: String::new(),
         act: Act::Launch(app.clone()),
     }
 }
 
-fn everything(query: &str) -> Vec<Entry> {
+fn everything(query: &str, plugged: Vec<Entry>) -> Vec<Entry> {
     let apps = Apps::read();
     let launcher = Launcher::read();
 
@@ -373,7 +397,14 @@ fn everything(query: &str) -> Vec<Entry> {
 
     ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
 
-    found.extend(ranked.into_iter().take(30).map(|(_, entry)| entry));
+    // programs that fit well stand before what the plugins found, the rest after it
+    let good = ranked.iter().take_while(|(score, _)| *score >= 60).count();
+
+    let mut ranked = ranked.into_iter().take(30).map(|(_, entry)| entry);
+
+    found.extend(ranked.by_ref().take(good));
+    found.extend(plugged);
+    found.extend(ranked);
 
     found.push(search(query));
 
@@ -405,6 +436,7 @@ fn activate(entry: &Entry) {
         Act::Open(target) => amane::spawn(&format!("xdg-open {}", quote(target))),
         Act::Run(command) if !command.is_empty() => amane::spawn(command),
         Act::Do(action) => action(),
+        Act::Plugin(plugin, index) => plugins::choose(plugin, *index),
         Act::Run(_) => {}
     }
 }
@@ -535,7 +567,7 @@ pub fn view(c: &Scheme) -> Rectangle {
         _ => None,
     };
 
-    let height = glide("launcher height", EDGE * 3.0 + FIELD + FOOTER + if tall > 0.0 { tall + EDGE } else { 0.0 }, STEADY);
+    let height = glide("launcher height", EDGE * 3.0 + FIELD + FOOTER + if tall > 0.0 { tall + EDGE } else { 0.0 }, QUICK);
 
     let mut parts: Items = vec![Box::new(field(c, query, named))];
 
@@ -618,7 +650,7 @@ fn cell(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
     let picture = match &entry.picture {
         Picture::File(path) => ui::tint::picture(c, path, ICON),
         Picture::Symbol(symbol) => ui::boxed(ICON, ICON, icon(symbol, 24.0, c.on_surface_variant)),
-        Picture::Letter(letter) => ui::initial(c, *letter, ICON),
+        Picture::None(name) => ui::stand_in(c, name, ICON),
     };
 
     let base = if selected { c.secondary_container } else { Color::TRANSPARENT };
@@ -727,6 +759,8 @@ fn search_for(query: String) {
         files::search(wanted);
     }
 
+    plugins::search(&query);
+
     let mut launcher = Launcher::write();
 
     launcher.query = query;
@@ -755,7 +789,7 @@ fn row(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
                 .align_child(Center, Center)
                 .child(icon(symbol, 18.0, if selected { c.primary } else { c.on_surface_variant })),
         ),
-        Picture::Letter(letter) => Box::new(ui::initial(c, *letter, PICTURE)),
+        Picture::None(name) => Box::new(ui::stand_in(c, name, PICTURE)),
         Picture::File(path) => Box::new(if tinted { ui::tint::picture(c, path, PICTURE) } else { plain(path) }),
     };
 

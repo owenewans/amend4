@@ -1,4 +1,4 @@
-.TH AMEND4 1 2026-12-26 "amend4 0.1.0"
+.TH AMEND4 1 2026-12-28 "amend4 0.1.0"
 .SH NAME
 amend4 \- Material desktop shell for Wayland
 .SH SYNOPSIS
@@ -67,10 +67,20 @@ Control the player.
 also pauses.
 .TP
 .BR screenshot " [" region | screen | edit | text | code ]
-Take a screenshot of an area or of the screen, open an area in satty, copy the text in an area, or read a QR code from it.
+Freeze the screen and choose what to take: pull an area, or click a window.
+The area can be moved and drawn on, then copied, saved, read as text or as a QR code, or recorded.
+Return copies it, the arrow keys move it and Escape goes back.
+.B screen
+takes the whole screen right away.
+.B edit
+starts with the pen,
+.B text
+and
+.B code
+read what is chosen.
 Pictures are saved to
-.I ~/Pictures/Screenshots
-and copied.
+.IR ~/Pictures/Screenshots ,
+which the settings can change.
 .TP
 .BR record " [" region ]
 Start recording the screen or an area of it. The same command stops the recording.
@@ -96,6 +106,12 @@ is written like
 .BR widgets " [" edit | done ]
 Arrange the desktop widgets.
 .TP
+.BR bar " [" edit | done ]
+Arrange what is on the bar by dragging it.
+.TP
+.BR plugin " [" reload " | \fIname command\fR ...]"
+List the plugins, load them again, or run a command of one of them.
+.TP
 .BR settings ", " tools ", " tasks
 Open the settings, the tools or the task manager.
 .TP
@@ -116,19 +132,25 @@ A file with a mistake in it is reported and left out; on start it is also kept a
 The palette for other programs, written again on every change:
 .IR colors.json ", " colors.css ", " kitty.conf " and " foot.ini .
 .TP
+.I ~/.config/amend4/plugins/
+Plugins, described in
+.BR amend4-plugins (5).
+.TP
 .I ~/.local/share/fonts/amend4/
 The fonts of the shell, put there when it starts.
 .SH CONFIGURATION
 The settings window covers most of the file. These can only be set in it:
 .TP
 .B bar.left, bar.center, bar.right
-The order of the items on the bar.
-.TP
-.B frame.width, frame.radius
-The frame around the screen and its round corners, in pixels.
+The items on the bar, in their order. Arranging the bar writes the same lists.
+The names are
+.BR launcher ", " workspaces ", " active\-window ", " weather ", " resources ", " media ", " visualizer ", " screenshot ", " record ", " picker ", " wallpapers ", " tray ", " layout ", " volume ", " network ", " bluetooth ", " battery ", " clock ", " notifications ", " settings " and " power ,
+and
+.BI plugin: file / item
+for one of a plugin.
 .TP
 .B dock.pinned
-Programs that stay in the dock, by the name of their desktop file. A right click in the dock also pins and unpins.
+Programs that stay in the dock, by the name of their desktop file. The menu of the dock pins and unpins them too.
 .TP
 .B widgets
 Every desktop widget with its nearest corner, the distance from it and its
@@ -143,6 +165,7 @@ when a city is set for the weather, to
 with the name of the playing song when lyrics are on, and to
 .B wallhaven.cc
 when the Wallhaven page of the wallpaper panel is opened.
+Plugins connect to what is written in them.
 .SH ENVIRONMENT
 .TP
 .B AMANE_FRAMES
@@ -150,6 +173,7 @@ Set to 1 to print every drawn frame and what caused it.
 .SH EXIT STATUS
 0 when the command was carried out, 1 when it was not understood or the shell is not running.
 .SH SEE ALSO
+.BR amend4-plugins (5),
 .BR niri (1),
 .BR sway (5),
 .BR Hyprland (1)

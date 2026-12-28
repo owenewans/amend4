@@ -3,6 +3,7 @@
 use amane::{Center, Column, Key, Lock, Rectangle, Row, Service, children};
 
 use crate::i18n::t;
+use crate::services::power_command;
 use crate::services::windows::log_out;
 use crate::state::Panels;
 use crate::theme::{Scheme, mix};
@@ -35,15 +36,15 @@ const CHOICES: [Choice; 5] = [
         name: ("Sleep", "Сон"),
         act: || {
             Lock::start();
-            amane::spawn("sleep 1; systemctl suspend");
+            amane::spawn(&format!("sleep 1; {}", power_command("suspend")));
         },
     },
     Choice { symbol: icons::LOGOUT, name: ("Log out", "Выход"), act: log_out },
-    Choice { symbol: icons::RESTART_ALT, name: ("Restart", "Перезапуск"), act: || amane::spawn("systemctl reboot") },
+    Choice { symbol: icons::RESTART_ALT, name: ("Restart", "Перезапуск"), act: || amane::spawn(&power_command("reboot")) },
     Choice {
         symbol: icons::POWER_SETTINGS_NEW,
         name: ("Shut down", "Выключение"),
-        act: || amane::spawn("systemctl poweroff"),
+        act: || amane::spawn(&power_command("poweroff")),
     },
 ];
 

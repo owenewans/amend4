@@ -1,12 +1,15 @@
 //! Everything the user can change, kept in one JSON file and reloaded when it is edited by hand.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use amane::Service;
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
+use crate::plugins::PluginSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -77,8 +80,23 @@ pub enum Numerals {
     Dots,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// The same name for as long as the shell runs, which is fine for the few there are.
+pub fn keep(name: &str) -> &'static str {
+    static KNOWN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+
+    known.get(name).copied().unwrap_or_else(|| {
+        let name: &'static str = Box::leak(Box::from(name));
+
+        known.insert(name);
+
+        name
+    })
+}
+
+/// Something that can stand in the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BarItem {
     Launcher,
     Workspaces,
@@ -87,17 +105,94 @@ pub enum BarItem {
     Resources,
     Media,
     Visualizer,
-    Actions,
+    Screenshot,
+    Record,
+    Picker,
+    Wallpapers,
     Tray,
+    Layout,
     Volume,
     Network,
     Bluetooth,
     Battery,
     Clock,
     Notifications,
-    Tools,
     Settings,
     Power,
+    /// One that a plugin brings, as `plugin/item`.
+    Plugin(&'static str),
+}
+
+impl BarItem {
+    /// All the built-in ones, as they are called in the settings file.
+    pub const ALL: [(BarItem, &'static str); 21] = [
+        (BarItem::Launcher, "launcher"),
+        (BarItem::Workspaces, "workspaces"),
+        (BarItem::ActiveWindow, "active-window"),
+        (BarItem::Weather, "weather"),
+        (BarItem::Resources, "resources"),
+        (BarItem::Media, "media"),
+        (BarItem::Visualizer, "visualizer"),
+        (BarItem::Screenshot, "screenshot"),
+        (BarItem::Record, "record"),
+        (BarItem::Picker, "picker"),
+        (BarItem::Wallpapers, "wallpapers"),
+        (BarItem::Tray, "tray"),
+        (BarItem::Layout, "layout"),
+        (BarItem::Volume, "volume"),
+        (BarItem::Network, "network"),
+        (BarItem::Bluetooth, "bluetooth"),
+        (BarItem::Battery, "battery"),
+        (BarItem::Clock, "clock"),
+        (BarItem::Notifications, "notifications"),
+        (BarItem::Settings, "settings"),
+        (BarItem::Power, "power"),
+    ];
+
+    pub fn plugin(name: &str) -> Self {
+        BarItem::Plugin(keep(name))
+    }
+
+    pub fn key(self) -> String {
+        match self {
+            BarItem::Plugin(name) => format!("plugin:{name}"),
+            _ => Self::ALL.iter().find(|(item, _)| *item == self).map(|(_, key)| String::from(*key)).unwrap_or_default(),
+        }
+    }
+
+    /// What a name in the settings file stands for. Older names can stand for several.
+    fn named(key: &str) -> Vec<Self> {
+        if let Some(name) = key.strip_prefix("plugin:") {
+            return vec![Self::plugin(name)];
+        }
+
+        match key {
+            "actions" => vec![BarItem::Screenshot, BarItem::Record, BarItem::Picker, BarItem::Wallpapers],
+            "tools" => vec![BarItem::Settings],
+            _ => Self::ALL.iter().filter(|(_, known)| *known == key).map(|(item, _)| *item).collect(),
+        }
+    }
+}
+
+fn items_to_text<S: serde::Serializer>(items: &[BarItem], to: S) -> Result<S::Ok, S::Error> {
+    to.collect_seq(items.iter().map(|item| item.key()))
+}
+
+fn items_from_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<BarItem>, D::Error> {
+    let keys = Vec::<String>::deserialize(from)?;
+
+    Ok(keys
+        .iter()
+        .flat_map(|key| {
+            let items = BarItem::named(key);
+
+            if items.is_empty() {
+                eprintln!("amend4: no bar item is called \"{key}\"");
+            }
+
+            items
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -141,6 +236,17 @@ pub enum Corner {
     Wallpapers,
     Notifications,
     Windows,
+}
+
+/// What the border around the screen is painted with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FrameColor {
+    /// The bar and the border are one piece.
+    #[default]
+    Bar,
+    Black,
+    Accent,
 }
 
 /// How the load widget draws a share.
@@ -217,16 +323,21 @@ pub struct Bar {
     pub date: bool,
     /// The names that come up when the pointer rests on a button.
     pub labels: bool,
+    #[serde(serialize_with = "items_to_text", deserialize_with = "items_from_text")]
     pub left: Vec<BarItem>,
+    #[serde(serialize_with = "items_to_text", deserialize_with = "items_from_text")]
     pub center: Vec<BarItem>,
+    #[serde(serialize_with = "items_to_text", deserialize_with = "items_from_text")]
     pub right: Vec<BarItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Frame {
+    /// How thick the border around the screen is, 0 for none.
     pub width: f32,
     pub radius: f32,
+    pub color: FrameColor,
 }
 
 /// What cards and panels are made of.
@@ -248,6 +359,8 @@ pub struct ThemeConfig {
     pub variant: Variant,
     /// A colour to build the palette from instead of the wallpaper.
     pub accent: String,
+    /// Which of the colours found in the wallpaper the palette is built from, the first is 0.
+    pub pick: usize,
     /// The name of a ready-made scheme, empty to follow the wallpaper.
     pub scheme: String,
     /// Tell GTK and portal apps about light and dark.
@@ -284,6 +397,18 @@ pub struct Notify {
     pub side: Side,
 }
 
+/// Screenshots and recordings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Capture {
+    pub folder: String,
+    pub videos: String,
+    /// Copied screenshots are saved to the folder as well.
+    pub keep: bool,
+    /// Takes the picture as soon as an area is chosen.
+    pub instant: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Corners {
@@ -297,6 +422,12 @@ pub struct Corners {
 #[serde(default)]
 pub struct Dock {
     pub shown: bool,
+    /// Slides away until the pointer comes to the edge.
+    pub hide: bool,
+    /// A button for the launcher in front of the programs.
+    pub launcher: bool,
+    /// How large the icons are.
+    pub size: f32,
     pub pinned: Vec<String>,
 }
 
@@ -325,8 +456,10 @@ pub struct Config {
     pub wallpaper: Wallpaper,
     pub weather: Weather,
     pub notifications: Notify,
+    pub capture: Capture,
     pub corners: Corners,
     pub dock: Dock,
+    pub plugins: PluginSettings,
     pub widgets: Vec<Placement>,
 }
 
@@ -346,18 +479,48 @@ impl Default for Bar {
             center: vec![Media],
             right: vec![
                 Resources,
-                Actions,
+                Screenshot,
+                Record,
+                Picker,
+                Wallpapers,
                 Tray,
+                Layout,
                 Network,
                 Bluetooth,
                 Volume,
                 Battery,
                 Clock,
                 Notifications,
-                Tools,
+                Settings,
                 Power,
             ],
         }
+    }
+}
+
+impl Bar {
+    /// Takes an item out of wherever it is, and puts it in front of what stands at `place` in one
+    /// of the three parts. No part means it is not shown.
+    pub fn put(&mut self, item: BarItem, to: Option<(usize, usize)>) {
+        for list in [&mut self.left, &mut self.center, &mut self.right] {
+            list.retain(|known| *known != item);
+        }
+
+        let Some((part, place)) = to else {
+            return;
+        };
+
+        let list = match part {
+            0 => &mut self.left,
+            1 => &mut self.center,
+            _ => &mut self.right,
+        };
+
+        list.insert(place.min(list.len()), item);
+    }
+
+    pub fn holds(&self, item: BarItem) -> bool {
+        [&self.left, &self.center, &self.right].iter().any(|list| list.contains(&item))
     }
 }
 
@@ -369,7 +532,7 @@ impl Default for Surface {
 
 impl Default for Frame {
     fn default() -> Self {
-        Self { width: 4.0, radius: 22.0 }
+        Self { width: 0.0, radius: 24.0, color: FrameColor::Bar }
     }
 }
 
@@ -392,11 +555,22 @@ impl Default for Notify {
     }
 }
 
+impl Default for Capture {
+    fn default() -> Self {
+        Self {
+            folder: String::from("~/Pictures/Screenshots"),
+            videos: String::from("~/Videos/Recordings"),
+            keep: true,
+            instant: false,
+        }
+    }
+}
+
 impl Default for Dock {
     fn default() -> Self {
         let pinned = ["kitty", "firefox", "org.gnome.Nautilus"];
 
-        Self { shown: false, pinned: pinned.map(String::from).to_vec() }
+        Self { shown: false, hide: false, launcher: true, size: 40.0, pinned: pinned.map(String::from).to_vec() }
     }
 }
 
@@ -422,8 +596,10 @@ impl Default for Config {
             wallpaper: Wallpaper::default(),
             weather: Weather::default(),
             notifications: Notify::default(),
+            capture: Capture::default(),
             corners: Corners::default(),
             dock: Dock::default(),
+            plugins: PluginSettings::default(),
             widgets: default_widgets(),
         }
     }
@@ -474,9 +650,16 @@ impl Service for Settings {
         let path = paths::config_file();
 
         for () in amane::watch_file(&path.to_string_lossy()) {
-            let Ok(text) = fs::read_to_string(&path) else {
+            let Ok(mut text) = fs::read_to_string(&path) else {
                 continue;
             };
+
+            // some editors empty a file before they write it, which is not a wish for the defaults
+            if text.trim().is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+
+                text = fs::read_to_string(&path).unwrap_or_default();
+            }
 
             if text == Self::read().saved {
                 continue;
@@ -503,13 +686,22 @@ impl Service for Settings {
 impl Settings {
     /// Changes the settings, saves them and redraws whatever shows them. Never call it in a view.
     pub fn change(edit: impl FnOnce(&mut Config)) {
+        let path = paths::config_file();
+
         let mut settings = Self::write();
+
+        // somebody may have saved the file a moment ago, and that must not be written over
+        if let Some(edited) = fs::read_to_string(&path).ok().filter(|text| *text != settings.saved && !text.trim().is_empty())
+            && let Ok(config) = serde_json::from_str(&edited)
+        {
+            settings.config = config;
+        }
 
         edit(&mut settings.config);
 
         let text = serde_json::to_string_pretty(&settings.config).expect("config is plain data");
 
-        if let Err(error) = write_atomically(&paths::config_file(), &text) {
+        if let Err(error) = write_atomically(&path, &text) {
             eprintln!("amend4: could not save settings: {error}");
         }
 
@@ -534,6 +726,13 @@ impl Settings {
     pub fn wallpaper_folder(&self) -> PathBuf {
         paths::expand(&self.config.wallpaper.folder)
     }
+}
+
+/// How much larger than usual everything is drawn.
+pub fn scale() -> f32 {
+    let scale = Settings::read().config.scale;
+
+    if scale.is_finite() { scale.clamp(0.5, 3.0) } else { 1.0 }
 }
 
 // a broken file keeps the settings already in use instead of resetting them
@@ -590,6 +789,39 @@ mod tests {
         let config = parse(r#"{"widgets":[{"kind":"clock","shown":true,"anchor":"top-left","x":1,"y":2}]}"#, Path::new("test"));
 
         assert_eq!(config.unwrap().widgets[0].scale, 1.0);
+    }
+
+    #[test]
+    fn bar_items_keep_their_names() {
+        let config = parse(r#"{"bar":{"left":["plugin:clock/zones","actions","tools","nonsense"]}}"#, Path::new("test")).unwrap();
+
+        let left = [
+            BarItem::plugin("clock/zones"),
+            BarItem::Screenshot,
+            BarItem::Record,
+            BarItem::Picker,
+            BarItem::Wallpapers,
+            BarItem::Settings,
+        ];
+
+        assert_eq!(config.bar.left, left);
+
+        let text = serde_json::to_string(&config).unwrap();
+
+        assert_eq!(parse(&text, Path::new("test")), Some(config));
+    }
+
+    #[test]
+    fn moving_a_bar_item_leaves_one_of_it() {
+        let mut bar = Bar { left: vec![BarItem::Launcher, BarItem::Clock], center: vec![BarItem::Media], ..Bar::default() };
+
+        bar.put(BarItem::Clock, Some((1, 9)));
+
+        assert_eq!((bar.left.as_slice(), bar.center.as_slice()), (&[BarItem::Launcher][..], &[BarItem::Media, BarItem::Clock][..]));
+
+        bar.put(BarItem::Clock, None);
+
+        assert!(!bar.holds(BarItem::Clock));
     }
 
     #[test]

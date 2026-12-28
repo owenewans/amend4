@@ -2,21 +2,20 @@
 //! views and written out for other programs.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::BufReader;
-use std::path::Path;
+use std::fs;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use amane::{Animation, Blend, Color, Easing, Service};
 use material_colors::color::Rgb;
-use material_colors::dynamic_color::Variant as MaterialVariant;
-use material_colors::image::extract_color;
-use material_colors::theme::ThemeBuilder;
+use material_colors::dynamic_color::{DynamicScheme, Variant as MaterialVariant};
+use material_colors::hct::Hct;
+use material_colors::palette::TonalPalette;
 use serde_json::Value;
 
 use crate::config::{Mode, Settings, Variant, write_atomically};
 use crate::paths;
+use crate::picture::{COLUMNS, Picture, ROWS};
 
 macro_rules! scheme {
     ($($role:ident),* $(,)?) => {
@@ -65,6 +64,26 @@ fn color(rgb: Rgb) -> Color {
     Color::rgb(rgb.red, rgb.green, rgb.blue)
 }
 
+/// One of a few colours for something that has none of its own. They differ in hue, and in
+/// nothing else from the accent, so that they belong to the same scheme.
+pub fn own_color(c: &Scheme, which: usize) -> Color {
+    const HUES: [f64; 7] = [25.0, 60.0, 100.0, 150.0, 200.0, 265.0, 325.0];
+
+    let accent = Hct::new(Rgb::new(c.primary.red(), c.primary.green(), c.primary.blue()));
+
+    let hue = HUES[which % HUES.len()];
+
+    // a little towards the accent, the shorter way round
+    let turn = (accent.get_hue() - hue + 540.0) % 360.0 - 180.0;
+
+    let hue = (hue + (turn / 2.0).clamp(-12.0, 12.0) + 360.0) % 360.0;
+
+    // a scheme without colour stays without it
+    let chroma = if accent.get_chroma() < 8.0 { accent.get_chroma() } else { accent.get_chroma().clamp(32.0, 48.0) };
+
+    color(Hct::from(hue, chroma, accent.get_tone()).into())
+}
+
 /// A colour at another opacity, from 0 to 1.
 pub fn alpha(color: Color, opacity: f32) -> Color {
     let scaled = f32::from(color.alpha()) * opacity.clamp(0.0, 1.0);
@@ -106,9 +125,11 @@ pub struct Theme {
     /// How bright the wallpaper is, from left to right and from the top down.
     brightness: Vec<f32>,
 
-
     /// What each variant would look like: its primary, secondary and tertiary.
     pub previews: Vec<(Variant, [Color; 3])>,
+
+    /// The colours found in the wallpaper, to build the palette from another one.
+    pub found: Vec<Color>,
 }
 
 // what a palette depends on, so an unrelated setting does not rebuild it
@@ -117,6 +138,7 @@ struct Recipe {
     mode: Mode,
     variant: Variant,
     accent: String,
+    pick: usize,
     scheme: String,
     wallpaper: String,
 }
@@ -133,12 +155,13 @@ pub fn refresh() {
 
 impl Service for Theme {
     fn new() -> Self {
-        let scheme = saved_scheme().unwrap_or_else(|| build(Rgb::new(0xb4, 0x8a, 0x78), Variant::Neutral, Mode::Dark));
+        let scheme = saved_scheme().unwrap_or_else(|| build(&Seeds::from(Rgb::new(0xb4, 0x8a, 0x78)), Variant::TonalSpot, Mode::Dark));
 
         Self {
             scheme: Animation::new(scheme).duration(Duration::from_millis(450)).easing(Easing::InOut),
             brightness: Vec::new(),
             previews: Vec::new(),
+            found: Vec::new(),
         }
     }
 
@@ -163,20 +186,23 @@ impl Service for Theme {
                 continue;
             }
 
-            let picture = sources.entry(recipe.wallpaper.clone()).or_insert_with(|| look_at(&recipe.wallpaper));
+            let picture = sources.entry(recipe.wallpaper.clone()).or_insert_with(|| Picture::open(&recipe.wallpaper));
 
-            let source = parse_hex(&recipe.accent)
-                .map_or(picture.color, |accent| Rgb::new(accent.red(), accent.green(), accent.blue()));
+            let seeds = match parse_hex(&recipe.accent) {
+                Some(accent) => Seeds::from(Rgb::new(accent.red(), accent.green(), accent.blue())),
+                None => Seeds::of(picture, recipe.pick),
+            };
 
             let brightness = picture.brightness.clone();
+            let found = picture.colors.iter().map(|&rgb| color(rgb)).collect();
 
             let scheme = ready_made(&recipe.scheme, recipe.mode)
-                .unwrap_or_else(|| build(source, recipe.variant, recipe.mode));
+                .unwrap_or_else(|| build(&seeds, recipe.variant, recipe.mode));
 
             let previews = VARIANTS
                 .iter()
                 .map(|&variant| {
-                    let scheme = build(source, variant, recipe.mode);
+                    let scheme = build(&seeds, variant, recipe.mode);
 
                     (variant, [scheme.primary, scheme.secondary, scheme.tertiary])
                 })
@@ -187,6 +213,7 @@ impl Service for Theme {
             theme.scheme.to(scheme);
             theme.brightness = brightness;
             theme.previews = previews;
+            theme.found = found;
 
             drop(theme);
 
@@ -228,69 +255,112 @@ fn recipe() -> Recipe {
         mode: theme.mode,
         variant: theme.variant,
         accent: theme.accent.clone(),
+        pick: theme.pick,
         scheme: theme.scheme.clone(),
         wallpaper: settings.config.wallpaper.path.clone(),
     }
 }
 
-const COLUMNS: usize = 16;
-const ROWS: usize = 9;
-
-/// What the shell needs to know about a wallpaper.
-struct Picture {
-    color: Rgb,
-    brightness: Vec<f32>,
+/// What a palette grows from.
+struct Seeds {
+    main: Hct,
+    /// A second colour of the wallpaper, for the parts that stand apart from the rest.
+    second: Option<Hct>,
+    /// What surfaces are tinted with.
+    tint: Hct,
 }
 
-fn look_at(wallpaper: &str) -> Picture {
-    let Some((width, pixels)) = sample(&paths::expand(wallpaper)) else {
-        // a neutral clay, for a shell that has no wallpaper yet
-        return Picture { color: Rgb::new(0xb4, 0x8a, 0x78), brightness: Vec::new() };
-    };
+impl From<Rgb> for Seeds {
+    fn from(color: Rgb) -> Self {
+        let main = Hct::new(color);
 
-    Picture { color: extract_color(&pixels), brightness: brightness(width, &pixels) }
-}
-
-fn brightness(width: usize, pixels: &[Rgb]) -> Vec<f32> {
-    let height = pixels.len().div_ceil(width);
-
-    let mut cells = vec![(0.0, 0.0_f32); COLUMNS * ROWS];
-
-    for (index, pixel) in pixels.iter().enumerate() {
-        let (column, row) = (index % width * COLUMNS / width, index / width * ROWS / height);
-
-        let cell = &mut cells[row * COLUMNS + column];
-
-        cell.0 += luminance(Color::rgb(pixel.red, pixel.green, pixel.blue));
-        cell.1 += 1.0;
+        Self { main, second: None, tint: main }
     }
-
-    cells.into_iter().map(|(sum, count)| sum / count.max(1.0)).collect()
 }
 
-fn build(source: Rgb, variant: Variant, mode: Mode) -> Scheme {
-    let variant = match variant {
-        Variant::Neutral => MaterialVariant::Neutral,
-        Variant::TonalSpot => MaterialVariant::TonalSpot,
-        Variant::Content => MaterialVariant::Content,
-        Variant::Fidelity => MaterialVariant::Fidelity,
-        Variant::Vibrant => MaterialVariant::Vibrant,
-        Variant::Expressive => MaterialVariant::Expressive,
-        Variant::FruitSalad => MaterialVariant::FruitSalad,
-        Variant::Rainbow => MaterialVariant::Rainbow,
-        Variant::Monochrome => MaterialVariant::Monochrome,
+impl Seeds {
+    fn of(picture: &Picture, pick: usize) -> Self {
+        let tint = Hct::new(picture.tint);
+
+        let Some(&main) = picture.colors.get(pick).or(picture.colors.first()) else {
+            // nothing in the picture stands out, so nothing in the shell does
+            return Self { main: tint, second: None, tint };
+        };
+
+        let second = picture.colors.iter().find(|&&color| color != main).map(|&color| Hct::new(color));
+
+        Self { main: Hct::new(main), second, tint }
+    }
+}
+
+fn build(seeds: &Seeds, variant: Variant, mode: Mode) -> Scheme {
+    let dark = mode == Mode::Dark;
+
+    let material = |variant| DynamicScheme::by_variant(seeds.main.into(), &variant, dark, None);
+
+    let made = match variant {
+        Variant::TonalSpot => tonal(seeds, dark),
+        Variant::Neutral => material(MaterialVariant::Neutral),
+        Variant::Content => material(MaterialVariant::Content),
+        Variant::Fidelity => material(MaterialVariant::Fidelity),
+        Variant::Vibrant => material(MaterialVariant::Vibrant),
+        Variant::Expressive => material(MaterialVariant::Expressive),
+        Variant::FruitSalad => material(MaterialVariant::FruitSalad),
+        Variant::Rainbow => material(MaterialVariant::Rainbow),
+        Variant::Monochrome => material(MaterialVariant::Monochrome),
     };
 
-    let schemes = ThemeBuilder::with_source(source).variant(variant).build().schemes;
-
-    let mut scheme = match mode {
-        Mode::Dark => Scheme::from_material(&schemes.dark),
-        Mode::Light => Scheme::from_material(&schemes.light),
-    };
+    let mut scheme = Scheme::from_material(&made.into());
 
     legible(&mut scheme);
 
     scheme
+}
+
+/// Material's tonal palettes are equally colourful whatever they are made from, so a grey wallpaper
+/// gives a blue shell. Here they are as colourful as the wallpaper.
+fn tonal(seeds: &Seeds, dark: bool) -> DynamicScheme {
+    let main = seeds.main;
+
+    // a dull colour is lifted a little, a neon one is held back
+    let strength = |chroma: f64| 50.0 * (1.0 - (-chroma / 26.0).exp());
+
+    let chroma = strength(main.get_chroma());
+
+    let third = match seeds.second {
+        Some(second) => TonalPalette::of(second.get_hue(), strength(second.get_chroma()).min(40.0)),
+        None => TonalPalette::of((main.get_hue() + 60.0) % 360.0, chroma * 0.65),
+    };
+
+    let tint = strength(seeds.tint.get_chroma());
+
+    DynamicScheme::new(
+        main,
+        MaterialVariant::TonalSpot,
+        dark,
+        None,
+        TonalPalette::of(main.get_hue(), chroma),
+        TonalPalette::of(main.get_hue(), chroma * 0.42),
+        third,
+        TonalPalette::of(seeds.tint.get_hue(), (tint * 0.24).min(8.0)),
+        TonalPalette::of(seeds.tint.get_hue(), (tint * 0.34).min(11.0)),
+        None,
+    )
+}
+
+/// The main roles a picture leads to, for looking at them outside of the shell.
+#[cfg(test)]
+pub fn looks(picture: &Picture, pick: usize) -> Vec<Color> {
+    let seeds = Seeds::of(picture, pick);
+
+    [Mode::Dark, Mode::Light]
+        .into_iter()
+        .flat_map(|mode| {
+            let c = build(&seeds, Variant::TonalSpot, mode);
+
+            [c.surface, c.surface_container_high, c.primary, c.primary_container, c.secondary_container, c.tertiary, c.on_surface]
+        })
+        .collect()
 }
 
 /// Moves a colour towards another in small steps until text on it, or it on a surface, is readable.
@@ -383,56 +453,6 @@ pub fn parse_hex(text: &str) -> Option<Color> {
     let number = u32::from_str_radix(digits, 16).ok()?;
 
     Some(Color::rgb((number >> 16) as u8, (number >> 8) as u8, number as u8))
-}
-
-/// About sixteen thousand pixels spread over the image, which is plenty to find its colours.
-fn sample(path: &Path) -> Option<(usize, Vec<Rgb>)> {
-    let (width, height, channels, bytes) = decode(path)?;
-
-    let step = ((width * height) as f64 / 16_384.0).sqrt().max(1.0) as usize;
-
-    let mut pixels = Vec::new();
-
-    for y in (0..height).step_by(step) {
-        for x in (0..width).step_by(step) {
-            let at = (y * width + x) * channels;
-
-            let (red, green, blue) = match channels {
-                1 | 2 => (bytes[at], bytes[at], bytes[at]),
-                _ => (bytes[at], bytes[at + 1], bytes[at + 2]),
-            };
-
-            pixels.push(Rgb::new(red, green, blue));
-        }
-    }
-
-    (!pixels.is_empty()).then_some((width.div_ceil(step), pixels))
-}
-
-fn decode(path: &Path) -> Option<(usize, usize, usize, Vec<u8>)> {
-    let bytes = fs::read(path).ok()?;
-
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        let mut decoder = png::Decoder::new(BufReader::new(File::open(path).ok()?));
-
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-
-        let mut reader = decoder.read_info().ok()?;
-        let mut pixels = vec![0; reader.output_buffer_size()?];
-        let info = reader.next_frame(&mut pixels).ok()?;
-
-        return Some((info.width as usize, info.height as usize, info.color_type.samples(), pixels));
-    }
-
-    let options = zune_core::options::DecoderOptions::default()
-        .jpeg_set_out_colorspace(zune_core::colorspace::ColorSpace::RGB);
-
-    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(zune_core::bytestream::ZCursor::new(bytes), options);
-
-    let pixels = decoder.decode().ok()?;
-    let (width, height) = decoder.dimensions()?;
-
-    Some((width, height, 3, pixels))
 }
 
 fn saved_scheme() -> Option<Scheme> {
@@ -550,8 +570,16 @@ mod tests {
     #[test]
     fn text_is_readable_in_every_palette() {
         for mode in [Mode::Dark, Mode::Light] {
-            let generated = VARIANTS.iter().map(|&variant| {
-                (format!("{variant:?}"), build(Rgb::new(0x4a, 0x7f, 0xb5), variant, mode))
+            let sources = [(0x4a, 0x7f, 0xb5), (0x80, 0x80, 0x80), (0x6b, 0x66, 0x5c), (0xff, 0x20, 0x10), (0xe8, 0xe0, 0x30), (0x10, 0xe0, 0x60), (0x90, 0x20, 0xf0)];
+
+            let generated = sources.into_iter().flat_map(|(red, green, blue)| {
+                VARIANTS.iter().map(move |&variant| {
+                    let mut seeds = Seeds::from(Rgb::new(red, green, blue));
+
+                    seeds.second = Some(Hct::new(Rgb::new(blue, red, green)));
+
+                    (format!("{variant:?} from {red:02x}{green:02x}{blue:02x}"), build(&seeds, variant, mode))
+                })
             });
 
             let ready = SCHEMES.iter().map(|(id, _, _)| (String::from(*id), ready_made(id, mode).expect("scheme file is complete")));
@@ -589,16 +617,21 @@ mod tests {
     }
 
     #[test]
-    fn brightness_follows_the_picture() {
-        // black on the left, white on the right
-        let pixels: Vec<Rgb> = (0..64 * 36).map(|at| if at % 64 < 32 { Rgb::new(0, 0, 0) } else { Rgb::new(255, 255, 255) }).collect();
+    fn a_grey_wallpaper_makes_a_grey_shell() {
+        let grey = Rgb::new(0x30, 0x30, 0x31);
 
-        let cells = brightness(64, &pixels);
+        for mode in [Mode::Dark, Mode::Light] {
+            let picture = Picture { colors: Vec::new(), tint: grey, brightness: Vec::new() };
 
-        assert_eq!(cells.len(), COLUMNS * ROWS);
-        assert!(cells[0] < 0.01 && cells[COLUMNS - 1] > 0.99);
+            let scheme = build(&Seeds::of(&picture, 0), Variant::TonalSpot, mode);
+
+            for color in [scheme.primary, scheme.primary_container, scheme.surface, scheme.tertiary] {
+                let (least, most) = [color.red(), color.green(), color.blue()].into_iter().fold((255, 0), |(least, most), value| (value.min(least), value.max(most)));
+
+                assert!(most - least < 14, "{}", color.hex());
+            }
+        }
     }
-
 
     #[test]
     fn hex_needs_six_digits() {

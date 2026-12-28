@@ -79,7 +79,13 @@ fn scan(folder: &Path) -> Vec<PathBuf> {
 pub fn choose(path: &Path) {
     let path = path.to_string_lossy().into_owned();
 
-    Settings::change(|config| config.wallpaper.path = path);
+    Settings::change(|config| {
+        if config.wallpaper.path != path {
+            config.theme.pick = 0;
+        }
+
+        config.wallpaper.path = path;
+    });
 }
 
 /// Another wallpaper from the folder, or from the favourites when there are some.

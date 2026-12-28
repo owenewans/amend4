@@ -4,10 +4,11 @@ use amane::{App, Audio, Brightness, Lock, Media, Notifications, Service};
 
 use crate::config::{Mode, Settings};
 use crate::panels::{control, launcher, switcher};
+use crate::plugins;
 use crate::services::capture::{self, Shot};
 use crate::services::timers::{Timers, parse};
 use crate::services::wallpapers;
-use crate::shell::desktop;
+use crate::shell::{arrange, desktop};
 use crate::state::{Panel, Panels, focused_output};
 use crate::windows;
 
@@ -39,6 +40,12 @@ fn level(word: &str, now: u8) -> Option<u8> {
     let relative = word.starts_with(['+', '-']);
 
     Some((if relative { i32::from(now) + number } else { number }).clamp(0, 100) as u8)
+}
+
+impl Command {
+    pub fn run(&self, words: &[String]) -> String {
+        (self.run)(words)
+    }
 }
 
 pub const COMMANDS: &[Command] = &[
@@ -281,6 +288,36 @@ pub const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        name: "bar",
+        usage: "bar [edit|done]",
+        does: "arrange what is on the bar",
+        run: |words| {
+            let editing = arrange::active();
+
+            arrange::set(match first(words) {
+                "edit" => true,
+                "done" => false,
+                _ => !editing,
+            });
+
+            ok()
+        },
+    },
+    Command {
+        name: "plugin",
+        usage: "plugin [reload | <name> <command> ...]",
+        does: "list the plugins, load them again, or run a command of one",
+        run: |words| match first(words) {
+            "" => plugins::told(),
+            "reload" if words.len() == 1 => {
+                plugins::reload();
+
+                ok()
+            }
+            name => plugins::command(name, &words[1..]),
+        },
+    },
+    Command {
         name: "settings",
         usage: "settings",
         does: "open the settings",
@@ -349,10 +386,10 @@ pub fn register(mut app: App) -> App {
 
 pub fn help() -> String {
     let lines: Vec<String> =
-        COMMANDS.iter().map(|command| format!("  {:<42} {}", command.usage, command.does)).collect();
+        COMMANDS.iter().map(|command| format!("  {:<44} {}", command.usage, command.does)).collect();
 
     format!(
-        "amend4 starts the shell. With a command it talks to the one that is running.\n\n{}\n  {:<42} {}\n  {:<42} {}",
+        "amend4 starts the shell. With a command it talks to the one that is running.\n\n{}\n  {:<44} {}\n  {:<44} {}",
         lines.join("\n"),
         "help",
         "this text",
