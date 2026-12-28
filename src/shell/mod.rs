@@ -12,6 +12,7 @@ pub mod level;
 pub mod lock;
 pub mod overlay;
 pub mod toasts;
+pub mod typing;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -74,7 +75,7 @@ pub fn keep(name: &'static str, view: fn(&Monitor) -> LayerWindow, monitor: &Mon
  * a window that is out of sight again stays mapped as one clear pixel; hiding it for real
  * takes the connection down when the compositor has just sent it a new size
  */
-fn away(namespace: &'static str, layer: Layer) -> LayerWindow {
+pub fn away(namespace: &'static str, layer: Layer) -> LayerWindow {
     AWAY.set(true);
 
     LayerWindow::new()

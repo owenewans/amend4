@@ -819,6 +819,10 @@ pub fn volume_icon(volume: u8, muted: bool) -> &'static str {
     }
 }
 
+pub fn microphone_icon(muted: bool) -> &'static str {
+    if muted { icons::MIC_OFF } else { icons::MIC }
+}
+
 pub fn battery_icon(percent: u8, charging: bool) -> &'static str {
     match percent {
         _ if charging => icons::BATTERY_CHARGING_FULL,

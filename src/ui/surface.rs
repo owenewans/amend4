@@ -102,9 +102,18 @@ pub fn mounted_between(c: &Scheme, card: Rectangle, spot: Spot, (top, bottom): (
     }
 
     if BLUR.load(Ordering::Relaxed) && opacity() < 1.0 && let Some(picture) = blurred() {
-        let picture = Rectangle::new().width(spot.screen.0).height(spot.screen.1).fill(picture).translate(-spot.x, -spot.y);
+        // the same edge drawn twice is a light line around the corners, so it ends within the card
+        const IN: f32 = 1.0;
 
-        back = back.clip().child(picture);
+        let picture = Rectangle::new().width(spot.screen.0).height(spot.screen.1).fill(picture).translate(-spot.x - IN, -spot.y - IN);
+
+        let (top, bottom) = ((top - IN).max(0.0), (bottom - IN).max(0.0));
+
+        let inside = Rectangle::new().width((width - IN * 2.0).max(0.0)).height((height - IN * 2.0).max(0.0)).translate(IN, IN);
+
+        let inside = inside.radius_top_left(top).radius_top_right(top).radius_bottom_left(bottom).radius_bottom_right(bottom);
+
+        back = back.child(Stack::new(children![inside.clip().child(picture)]));
     }
 
     Rectangle::new().width(width).height(height).child(Stack::new(children![back, card]))

@@ -1,4 +1,5 @@
-//! The forecast from Open-Meteo, for a city the user typed in. Nothing guesses the location.
+//! The forecast from Open-Meteo, for a city the user typed in. Only when asked to does it find
+//! out where the computer is, from the address it has on the internet.
 
 use std::time::{Duration, Instant};
 
@@ -79,7 +80,7 @@ impl Service for Weather {
                 continue;
             }
 
-            let result = if wanted.city.trim().is_empty() { Err(State::NoCity) } else { fetch(&wanted) };
+            let result = if wanted.by_address || !wanted.city.trim().is_empty() { fetch(&wanted) } else { Err(State::NoCity) };
 
             let mut weather = Self::write();
 
@@ -103,16 +104,71 @@ impl Service for Weather {
     }
 }
 
-fn fetch(config: &crate::config::Weather) -> Result<Forecast, State> {
+struct Place {
+    name: String,
+    latitude: f64,
+    longitude: f64,
+}
+
+/// Where a city is, and how it is called in the language of the shell.
+fn find(city: &str) -> Result<Place, State> {
     let language = if i18n::russian() { "ru" } else { "en" };
 
     let places = web::json(&format!(
         "https://geocoding-api.open-meteo.com/v1/search?count=1&language={language}&name={}",
-        web::encode(config.city.trim())
+        web::encode(city.trim())
     ))
     .ok_or(State::Offline)?;
 
-    let place = places["results"].get(0).ok_or(State::NotFound)?;
+    place(places["results"].get(0).ok_or(State::NotFound)?, "name").ok_or(State::NotFound)
+}
+
+/// Some servers write the numbers as text.
+fn place(answer: &Value, name: &str) -> Option<Place> {
+    let number = |value: &Value| value.as_f64().or_else(|| value.as_str()?.parse().ok());
+
+    Some(Place {
+        name: String::from(answer[name].as_str().unwrap_or_default()),
+        latitude: number(&answer["latitude"])?,
+        longitude: number(&answer["longitude"])?,
+    })
+}
+
+/// Where the address of this computer is. One server alone may be down or have had enough.
+fn here() -> Result<Place, State> {
+    let servers = ["https://get.geojs.io/v1/ip/geo.json", "https://ipwho.is/"];
+
+    let answers: Vec<Option<Value>> = servers
+        .iter()
+        .map(|server| web::json(server))
+        .scan(false, |found, answer| {
+            // the second one is only asked when the first knows no city
+            if *found {
+                return None;
+            }
+
+            *found = answer.as_ref().is_some_and(|answer| answer["city"].as_str().is_some_and(|city| !city.is_empty()));
+
+            Some(answer)
+        })
+        .collect();
+
+    if answers.iter().all(Option::is_none) {
+        return Err(State::Offline);
+    }
+
+    let place = answers.iter().rev().flatten().find_map(|answer| place(answer, "city")).ok_or(State::NotFound)?;
+
+    // they only know the English name, and a name may belong to more than one city
+    let near = |other: &Place| (other.latitude - place.latitude).abs() < 1.0 && (other.longitude - place.longitude).abs() < 1.0;
+
+    let name = find(&place.name).ok().filter(near).map_or_else(|| place.name.clone(), |same| same.name);
+
+    Ok(Place { name, ..place })
+}
+
+fn fetch(config: &crate::config::Weather) -> Result<Forecast, State> {
+    let place = if config.by_address { here()? } else { find(&config.city)? };
 
     let unit = if config.fahrenheit { "&temperature_unit=fahrenheit&wind_speed_unit=mph" } else { "&wind_speed_unit=ms" };
 
@@ -121,11 +177,11 @@ fn fetch(config: &crate::config::Weather) -> Result<Forecast, State> {
          &current=temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m,wind_speed_10m\
          &hourly=temperature_2m,weather_code,is_day\
          &daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max",
-        place["latitude"], place["longitude"],
+        place.latitude, place.longitude,
     ))
     .ok_or(State::Offline)?;
 
-    parse(&answer, place["name"].as_str().unwrap_or(&config.city)).ok_or(State::Offline)
+    parse(&answer, &place.name).ok_or(State::Offline)
 }
 
 fn parse(answer: &Value, place: &str) -> Option<Forecast> {
@@ -224,6 +280,16 @@ pub fn state_text(state: State) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_is_read_from_numbers_and_from_text() {
+        let answer = serde_json::json!({"city": "Kazan", "latitude": "55.79", "longitude": 49.12});
+
+        let found = place(&answer, "city").unwrap();
+
+        assert_eq!((found.name.as_str(), found.latitude, found.longitude), ("Kazan", 55.79, 49.12));
+        assert!(place(&serde_json::json!({"success": false}), "city").is_none());
+    }
 
     #[test]
     fn hours_start_after_the_current_one() {

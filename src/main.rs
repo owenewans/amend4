@@ -2,11 +2,13 @@
 
 mod commands;
 mod config;
+mod fonts;
 mod i18n;
 mod panels;
 mod paths;
 mod picture;
 mod plugins;
+mod restart;
 mod services;
 mod shell;
 mod state;
@@ -14,26 +16,19 @@ mod theme;
 mod ui;
 mod windows;
 
-use std::fs;
 use std::io::Read;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
-use amane::{App, IpcCall, ipc_socket};
+use amane::{App, IpcCall, Lock, ipc_socket};
 
 use config::Settings;
+use plugins::scene;
 use services::clipboard::Clips;
 use services::snapshots::Snapshots;
 use services::todo::Todo;
-use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, toasts};
-
-const FONTS: [(&str, &[u8]); 4] = [
-    ("Amend4Sans.ttf", include_bytes!("../assets/fonts/Amend4Sans.ttf")),
-    ("Amend4Clock.ttf", include_bytes!("../assets/fonts/Amend4Clock.ttf")),
-    ("Amend4Symbols-Outline.ttf", include_bytes!("../assets/fonts/Amend4Symbols-Outline.ttf")),
-    ("Amend4Symbols-Fill.ttf", include_bytes!("../assets/fonts/Amend4Symbols-Fill.ttf")),
-];
+use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, toasts, typing};
 
 fn main() -> ExitCode {
     let mut words = std::env::args().skip(1);
@@ -96,23 +91,6 @@ fn call(command: &str, words: &[String]) -> ExitCode {
     if answer.starts_with("usage:") || answer.starts_with("no such") { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
-/// Fontconfig only finds fonts in font folders, so ours are put into one.
-fn install_fonts() {
-    let folder = paths::fonts();
-
-    for (name, bytes) in FONTS {
-        let path = folder.join(name);
-
-        if fs::read(&path).is_ok_and(|kept| kept == bytes) {
-            continue;
-        }
-
-        if let Err(error) = fs::create_dir_all(&folder).and_then(|()| fs::write(&path, bytes)) {
-            eprintln!("amend4: could not install {name}: {error}");
-        }
-    }
-}
-
 /// Opens each view on every monitor, once it has something to show.
 macro_rules! windows {
     ($app:expr, $($view:path),+ $(,)?) => {
@@ -121,7 +99,10 @@ macro_rules! windows {
 }
 
 fn start() {
-    install_fonts();
+    restart::on_break_down();
+
+    fonts::install();
+    fonts::leave_out_broken();
 
     Settings::read().apply();
     Settings::serve();
@@ -137,6 +118,10 @@ fn start() {
 
     services::movie::serve();
 
+    if restart::was_locked() {
+        Lock::start();
+    }
+
     let app = App::new().font("Amend4 Sans").scale_factor(config::scale()).lock(lock::view);
 
     // panels open over the popups, since what the user asked for matters more
@@ -149,12 +134,15 @@ fn start() {
         desktop::load,
         desktop::player,
         desktop::forecast,
+        scene::behind,
         bar::view,
         frame::far_edge,
         frame::left_edge,
         frame::right_edge,
         dock::view,
         toasts::popups,
+        typing::view,
+        scene::front,
         overlay::view,
         level::view,
         arrange::view,

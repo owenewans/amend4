@@ -411,6 +411,8 @@ struct Laid {
 struct Page {
     song: String,
     lines: Vec<Laid>,
+    /// Seconds for a letter.
+    pace: f32,
 }
 
 thread_local! {
@@ -418,7 +420,7 @@ thread_local! {
 }
 
 /// Breaks words into rows no wider than `width`.
-fn broken(words: &str, width: f32, measure: impl Fn(&str) -> f32) -> Vec<(String, f32)> {
+pub fn broken(words: &str, width: f32, measure: impl Fn(&str) -> f32) -> Vec<(String, f32)> {
     let mut rows: Vec<(String, f32)> = Vec::new();
 
     for word in words.split_whitespace() {
@@ -460,11 +462,34 @@ fn lay(lines: &[Line], width: f32, set: &Type) -> Vec<Laid> {
         .collect()
 }
 
-/// How long the words of a line take, as far as that can be told without the song.
-fn sung_in(words: &str, until_next: Duration) -> Duration {
-    let guess = Duration::from_millis(700 + 75 * words.chars().count() as u64);
+/// How long a letter takes in a song: what it is for the line in the middle of them all.
+fn pace(lines: &[Line]) -> f32 {
+    let mut each: Vec<f32> = lines
+        .windows(2)
+        .filter_map(|pair| {
+            let letters = pair[0].text.chars().count();
 
-    guess.min(until_next).max(Duration::from_millis(200))
+            (letters >= 6).then(|| pair[1].at.saturating_sub(pair[0].at).as_secs_f32() / letters as f32)
+        })
+        .collect();
+
+    each.sort_by(f32::total_cmp);
+
+    each.get(each.len() / 2).map_or(0.09, |middle| middle.clamp(0.03, 0.25))
+}
+
+/// How long the words of a line take: until just before the next one begins, unless there is so much
+/// time left after them that music has to be playing in between.
+fn sung_in(words: &str, until_next: Duration, pace: f32) -> Duration {
+    let whole = until_next.as_secs_f32();
+
+    let whole = whole - (whole * 0.08).min(0.2);
+
+    let usual = 0.5 + pace * words.chars().count() as f32;
+
+    let time = if whole > usual * 2.0 + 2.0 { usual * 1.4 } else { whole };
+
+    Duration::from_secs_f32(time.max(0.2))
 }
 
 /// The line being sung stays in its place and fills up with the voice. The others follow it one
@@ -490,7 +515,7 @@ fn lyrics(
         motion::forget_all(&format!("lyric {place} "));
 
         pages.retain(|(known, _)| *known != place);
-        pages.push((place, Page { song: key.clone(), lines: lay(lines, width, &set) }));
+        pages.push((place, Page { song: key.clone(), lines: lay(lines, width, &set), pace: pace(lines) }));
     });
 
     let current = lines.partition_point(|line| line.at <= position).checked_sub(1);
@@ -540,7 +565,7 @@ fn lyrics(
                 pause(c, &lines[index], next, position, now, set.row, bright).opacity(seen(0.0))
             } else {
                 let part = if now {
-                    let time = sung_in(&lines[index].text, next.saturating_sub(lines[index].at));
+                    let time = sung_in(&lines[index].text, next.saturating_sub(lines[index].at), page.pace);
 
                     (position.saturating_sub(lines[index].at).as_secs_f32() / time.as_secs_f32()).min(1.0)
                 } else {
@@ -671,10 +696,23 @@ mod tests {
     }
 
     #[test]
-    fn a_line_never_lasts_into_the_next() {
-        let second = Duration::from_secs(1);
+    fn a_line_ends_just_before_the_next() {
+        let time = |words: &str, seconds: f32| sung_in(words, Duration::from_secs_f32(seconds), 0.08).as_secs_f32();
 
-        assert_eq!(sung_in("a very long line that takes its time", second), second);
-        assert!(sung_in("oh", second * 20) < second * 2);
+        assert!((time("a very long line that takes its time", 1.0) - 0.92).abs() < 0.01);
+        assert!((time("sharp edges have consequences", 5.0) - 4.8).abs() < 0.01);
+
+        // the music goes on without words
+        assert!(time("oh", 20.0) < 2.0);
+    }
+
+    #[test]
+    fn the_pace_is_that_of_most_lines() {
+        let line = |at: f32, text: &str| Line { at: Duration::from_secs_f32(at), text: String::from(text) };
+
+        let lines = [line(0.0, "0123456789"), line(1.0, "0123456789"), line(2.0, "0123456789"), line(40.0, "end")];
+
+        assert!((pace(&lines) - 0.1).abs() < 0.001);
+        assert_eq!(pace(&[]), 0.09);
     }
 }

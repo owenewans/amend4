@@ -72,6 +72,8 @@ pub struct Panels {
     /// How far it was in when it began to close.
     left: f32,
     closed: Option<Instant>,
+    /// When it took the place of another one that had the keyboard.
+    replaced: Option<Instant>,
 }
 
 /// Milliseconds.
@@ -91,6 +93,7 @@ impl Service for Panels {
             progress: motion::animation(OPENS),
             left: 0.0,
             closed: None,
+            replaced: None,
         }
     }
 
@@ -104,6 +107,22 @@ impl Panels {
 
     pub fn open(&self) -> bool {
         self.open
+    }
+
+    /// Whether keys go to the panel.
+    ///
+    /// amane forgets which field was typed into only when the window loses the keyboard, so a panel
+    /// that takes the place of another one lets go of it for a moment.
+    pub fn listens(&self) -> bool {
+        const MOMENT: Duration = Duration::from_millis(50);
+
+        let letting_go = self.replaced.is_some_and(|since| since.elapsed() < MOMENT);
+
+        if letting_go {
+            motion::once_more();
+        }
+
+        self.open && !letting_go
     }
 
     /// How far the panel is in, from 0 to 1.
@@ -125,6 +144,11 @@ impl Panels {
         crate::panels::prepare(panel);
 
         let mut panels = Self::write();
+
+        // the one before may have been closed by the same key or click
+        let had_keyboard = panels.open || panels.closed.is_some_and(|closed| closed.elapsed() < Duration::from_millis(30));
+
+        panels.replaced = (had_keyboard && panels.current != panel).then(Instant::now);
 
         // a panel replacing another one comes in from the start again
         if !panels.open || panels.current != panel {

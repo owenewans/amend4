@@ -17,7 +17,7 @@ use crate::state::{Panels, focused_output};
 use crate::theme::{Scheme, Theme, alpha, mix};
 use crate::ui::grip::{self, Release};
 use crate::ui::motion::{self, QUICK, STEADY, glide, spring};
-use crate::ui::{self, BODY, Items, Look, at, icon, lit, strong, width_of};
+use crate::ui::{self, BODY, Items, Look, at, height_of, icon, lit, strong, width_of};
 
 /// Between the items on the bar.
 const GAP: f32 = 6.0;
@@ -142,6 +142,7 @@ fn usual(bar: &Bar, item: BarItem) -> (usize, usize) {
 /// An item as it is drawn while it can be moved.
 struct Piece {
     item: BarItem,
+    /// Along the bar.
     width: f32,
     /// How it looks on the bar, unless it has nothing to show or there is no room.
     sample: Option<Row>,
@@ -153,7 +154,9 @@ fn pieces(c: &Scheme, output: &str, items: &[BarItem], small: bool) -> Vec<Piece
         .map(|item| {
             let sample = if small { None } else { bar::sample(c, output, *item) };
 
-            Piece { item: *item, width: sample.as_ref().map_or(38.0, |row| width_of(row)), sample }
+            let long = |row: &Row| if bar::edge().upright() { height_of(row) } else { width_of(row) };
+
+            Piece { item: *item, width: sample.as_ref().map_or(38.0, long), sample }
         })
         .collect()
 }
@@ -217,20 +220,24 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let (width, height) = (monitor.width as f32, monitor.height as f32);
 
     let thick = frame::thickness(config);
-    let bottom = config.bar.edge == Edge::Bottom;
 
-    let tall = bar::thickness();
-    let top = if bottom { height - tall } else { 0.0 };
+    let edge = config.bar.edge;
+    let upright = edge.upright();
 
-    let measures = bar::Measures::of(&config.bar);
-    let size = measures.size;
+    // the bar goes along the first of these, and the other one is counted from its edge
+    let (long, wide) = if upright { (height, width) } else { (width, height) };
+    let over = matches!(edge, Edge::Bottom | Edge::Right);
 
-    // the border and the gap the bar keeps from it
-    let away = tall - measures.height();
+    let (line, tall) = bar::depth(config);
 
-    let row = if bottom { height - away - measures.below - size } else { away + measures.above };
+    let size = bar::Measures::of(&config.bar).size;
 
-    let (from, to) = (thick + 8.0, width - thick - 8.0);
+    let row = if over { wide - line - size } else { line };
+
+    // where something on the bar is on the screen, and how large
+    let flat = |along: f32, across: f32| if upright { (across, along) } else { (along, across) };
+
+    let (from, to) = (thick + 8.0, long - thick - 8.0);
 
     let held = grip::held();
     let taken = held.as_ref().and_then(|(id, ..)| item_of(id));
@@ -257,15 +264,18 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let mut layers: Items = vec![Box::new(Rectangle::new().width(Parent).height(Parent).fill(alpha(Color::BLACK, 0.5 * shown)))];
 
-    layers.push(Box::new(at(0.0, top, Rectangle::new().width(width).height(tall).fill(c.surface))));
+    let (ground, corner) = (flat(long, tall), flat(0.0, if over { wide - tall } else { 0.0 }));
 
-    let mut home: Vec<(BarItem, f32, f32, f32)> = Vec::new();
+    layers.push(Box::new(at(corner.0, corner.1, Rectangle::new().width(ground.0).height(ground.1).fill(c.surface))));
+
+    // where everything lies on the screen, and its size
+    let mut home: Vec<(BarItem, (f32, f32), (f32, f32))> = Vec::new();
 
     for (part, pieces) in parts.iter().enumerate() {
         let mut x = begin(part, rest[part], length(pieces));
 
         for piece in pieces {
-            home.push((piece.item, x, row, piece.width));
+            home.push((piece.item, flat(x, row), flat(piece.width, size)));
 
             x += piece.width + GAP;
         }
@@ -273,9 +283,9 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     // the shelf, and where on it the chips lie
     let spare = spare(&config.bar);
-    let inside = SHELF.min(width - 48.0) - EDGE * 2.0;
+    let inside = SHELF.min(width - 48.0 - if upright { tall + 24.0 } else { 0.0 }) - EDGE * 2.0;
 
-    let mut chips: Vec<(BarItem, f32, f32, f32)> = Vec::new();
+    let mut chips: Vec<(BarItem, (f32, f32), (f32, f32))> = Vec::new();
     let (mut x, mut y) = (0.0, 0.0);
 
     for item in &spare {
@@ -285,7 +295,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             (x, y) = (0.0, y + CHIP + 8.0);
         }
 
-        chips.push((*item, x, y, wide));
+        chips.push((*item, (x, y), (wide, CHIP)));
 
         x += wide + 8.0;
     }
@@ -311,29 +321,42 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let shelf_height = glide("arrange shelf", EDGE * 2.0 + y + CHIP, STEADY);
 
-    let shelf_x = (width - inside - EDGE * 2.0) / 2.0;
+    // it comes from the bar and stays next to it
+    let away = tall + 24.0 * shown;
 
-    let shelf_y = if bottom { top - 24.0 - shelf_height } else { tall + 24.0 } + (1.0 - shown) * if bottom { 24.0 } else { -24.0 };
+    let shelf_x = match edge {
+        Edge::Left => away,
+        Edge::Right => width - away - inside - EDGE * 2.0,
+        _ => (width - inside - EDGE * 2.0) / 2.0,
+    };
 
-    for (.., x, y, _) in &mut chips {
-        (*x, *y) = (*x + shelf_x + EDGE, *y + shelf_y + EDGE);
+    let shelf_y = match edge {
+        Edge::Top => away,
+        Edge::Bottom => height - away - shelf_height,
+        _ => ((height - shelf_height) / 2.0).round(),
+    };
+
+    for (_, place, _) in &mut chips {
+        *place = (place.0 + shelf_x + EDGE, place.1 + shelf_y + EDGE);
     }
 
     // what is in hand goes to the lane under the pointer, or to the shelf anywhere else
     let target = held.as_ref().zip(taken).map(|((_, _, now), item)| {
-        let near = if bottom { now.y > top - 28.0 } else { now.y < tall + 28.0 };
+        let (along, across) = flat(now.x, now.y);
+
+        let near = if over { wide - across } else { across } < tall + 28.0;
 
         if !near {
             return Target::Shelf;
         }
 
-        let part = rest.iter().position(|lane| now.x < lane.1 + GAP / 2.0).unwrap_or(2);
+        let part = rest.iter().position(|lane| along < lane.1 + GAP / 2.0).unwrap_or(2);
 
         let others: Vec<f32> = parts[part].iter().filter(|piece| piece.item != item).map(|piece| piece.width).collect();
 
         let length = others.iter().sum::<f32>() + GAP * others.len().saturating_sub(1) as f32;
 
-        Target::Bar(part, place_at(now.x, begin(part, rest[part], length), &others))
+        Target::Bar(part, place_at(along, begin(part, rest[part], length), &others))
     });
 
     TARGET.set(target);
@@ -346,9 +369,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .collect();
 
     if let (Some(Target::Bar(part, place)), Some(item)) = (target, taken) {
-        let width = home.iter().chain(&chips).find(|(known, ..)| *known == item).map_or(38.0, |(.., width)| width.min(160.0));
+        // from the shelf it comes as a chip, which on the bar is only its sign
+        let long = home.iter().find(|(known, ..)| *known == item).map(|(.., size)| flat(size.0, size.1).0);
+        let long = long.or_else(|| chips.iter().find(|(known, ..)| *known == item && !upright).map(|(.., size)| size.0));
 
-        order[part].insert(place, (item, width));
+        order[part].insert(place, (item, long.map_or(38.0, |long| long.min(160.0))));
     }
 
     for (part, items) in order.iter().enumerate() {
@@ -358,20 +383,22 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let now = lanes(from, to, lengths);
 
     for (part, lane) in now.iter().enumerate() {
-        let over = matches!(target, Some(Target::Bar(known, _)) if known == part);
+        let here = matches!(target, Some(Target::Bar(known, _)) if known == part);
 
-        let light = glide(format!("arrange lane {part}"), if over { 1.0 } else { 0.0 }, QUICK);
+        let light = glide(format!("arrange lane {part}"), if here { 1.0 } else { 0.0 }, QUICK);
 
         let left = spring(format!("arrange from {part}"), lane.0);
         let right = spring(format!("arrange to {part}"), lane.1);
 
+        let ((x, y), (wide, tall)) = (flat(left, row - AROUND), flat((right - left).max(1.0), size + AROUND * 2.0));
+
         let lane = Rectangle::new()
-            .width((right - left).max(1.0))
-            .height(size + AROUND * 2.0)
+            .width(wide)
+            .height(tall)
             .radius(size / 2.0 + AROUND)
             .fill(mix(c.surface_container, c.primary_container, light * 0.6));
 
-        layers.push(Box::new(at(left, row - AROUND, lane)));
+        layers.push(Box::new(at(x, y, lane)));
     }
 
     let shelf_light = glide("arrange over shelf", if target == Some(Target::Shelf) && taken.is_some_and(|item| config.bar.holds(item)) { 1.0 } else { 0.0 }, QUICK);
@@ -394,7 +421,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     // every item goes to its place, and the one in hand follows the pointer
     let mut hand: Option<Box<dyn Widget>> = None;
-    let mut named: Option<(BarItem, f32, f32, f32)> = None;
+    let mut named: Option<(BarItem, f32, f32)> = None;
 
     for (part, items) in order.iter().enumerate() {
         let mut x = begin(part, now[part], lengths[part]);
@@ -403,15 +430,17 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             let id = key_of(*item);
 
             if Some(*item) != taken {
-                let left = spring(format!("{id} x"), x);
-                let up = spring(format!("{id} y"), row);
+                let (at_x, at_y) = flat(x, row);
+
+                let left = spring(format!("{id} x"), at_x);
+                let up = spring(format!("{id} y"), at_y);
 
                 let sample = parts[part].iter_mut().find(|piece| piece.item == *item).and_then(|piece| piece.sample.take());
 
-                layers.push(Box::new(at(left, up, on_bar(&c, *item, &id, (*wide, size), sample).opacity(shown))));
+                layers.push(Box::new(at(left, up, on_bar(&c, *item, &id, flat(*wide, size), sample).opacity(shown))));
 
                 if motion::is_hovered(&id) && held.is_none() {
-                    named = Some((*item, left, *wide, motion::lingers(&id)));
+                    named = Some((*item, x + wide / 2.0, motion::lingers(&id)));
                 }
             }
 
@@ -419,7 +448,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         }
     }
 
-    for (item, x, y, wide) in &chips {
+    for (item, (x, y), (wide, _)) in &chips {
         if Some(*item) == taken {
             continue;
         }
@@ -432,14 +461,14 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     }
 
     if let (Some((id, start, point)), Some(item)) = (&held, taken)
-        && let Some((_, x, y, wide)) = home.iter().chain(&chips).find(|(known, ..)| *known == item)
+        && let Some((_, (x, y), (wide, tall))) = home.iter().chain(&chips).find(|(known, ..)| *known == item)
     {
         let chip_wide = chip_width(&c, item);
 
         // it turns into its chip under the pointer, wherever on the item it was taken
-        let part = ((start.x - x) / wide).clamp(0.0, 1.0);
+        let part = |at: f32, size: f32| (at / size).clamp(0.0, 1.0);
 
-        let (x, y) = (point.x - part * chip_wide, y + point.y - start.y - (CHIP - size) / 2.0);
+        let (x, y) = (point.x - part(start.x - x, *wide) * chip_wide, point.y - part(start.y - y, *tall) * CHIP);
 
         // so that it flies on from here once it is let go
         motion::put(&format!("{id} x"), x);
@@ -448,11 +477,15 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         hand = Some(Box::new(at(x, y, chip(&c, item, id, chip_wide, true))));
     }
 
-    if let Some((item, x, wide, amount)) = named.filter(|(.., amount)| *amount > 0.0) {
+    if let Some((item, middle, amount)) = named.filter(|(.., amount)| *amount > 0.0) {
         let label = ui::label(&c, &bar::name_of(item));
 
-        let left = (x + (wide - width_of(&label)) / 2.0).clamp(8.0, width - width_of(&label) - 8.0);
-        let up = if bottom { top - 34.0 } else { tall + 4.0 };
+        let (along, across) = flat(width_of(&label), height_of(&label));
+
+        let along = (middle - along / 2.0).clamp(8.0, long - along - 8.0);
+        let across = if over { wide - tall - 4.0 - across } else { tall + 4.0 };
+
+        let (left, up) = flat(along, across);
 
         layers.push(Box::new(at(left, up, label.opacity(amount))));
     }
@@ -482,7 +515,7 @@ fn on_bar(c: &Scheme, item: BarItem, id: &str, (width, tall): (f32, f32), sample
             Rectangle::new()
                 .width(width)
                 .height(tall)
-                .radius(tall / 2.0)
+                .radius(tall.min(width) / 2.0)
                 .fill(c.surface_container_highest)
                 .align_child(Center, Center)
                 .child(icon(&bar::symbol_of(item), 20.0, c.on_surface_variant)),
@@ -492,7 +525,7 @@ fn on_bar(c: &Scheme, item: BarItem, id: &str, (width, tall): (f32, f32), sample
     let cover = Rectangle::new()
         .width(width)
         .height(tall)
-        .radius(tall / 2.0)
+        .radius(tall.min(width) / 2.0)
         .fill(alpha(c.on_surface, 0.1 * motion::hover(id)))
         .cursor(amane::Grab)
         .on_hover(hovers(id));

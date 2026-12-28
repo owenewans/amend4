@@ -28,7 +28,7 @@ App icons can be tinted to match, and kitty, foot and GTK get the same colors
 
 <h3><a name="bar"></a><img src="docs/images/head-bar.svg" alt="A bar in six shapes" width="100%"></h3>
 
-At the top or at the bottom, with every margin set to the pixel<br>
+On any side of the screen, with every margin set to the pixel<br>
 Drag the buttons where you want them and fold the tray into one
 
 <p><img src="docs/images/bars.webp" alt="The six shapes of the bar: hug, panel, float, islands, notch and corners" width="100%"></p>
@@ -36,9 +36,9 @@ Drag the buttons where you want them and fold the tray into one
 <h3><a name="launcher"></a><img src="docs/images/head-launcher.svg" alt="One field finds everything" width="100%"></h3>
 
 Programs, sums, units, files, emoji, commands and the web<br>
-It comes as a card, a line, a sheet or a drawer
+It comes as a card, a line, a sheet, a drawer or a part of the screen edge, and on niri typing in the overview opens it
 
-<p><img src="docs/images/launcher.webp" alt="The four looks of the launcher" width="100%"></p>
+<p><img src="docs/images/launcher.webp" alt="Four looks of the launcher: card, line, merged with the edge and drawer" width="100%"></p>
 
 <h3><a name="player"></a><img src="docs/images/head-player.svg" alt="Lyrics that keep time" width="100%"></h3>
 
@@ -99,8 +99,10 @@ Every change shows right away and is kept in one JSON file
 
 <h3><a name="plugins"></a><img src="docs/images/head-plugins.svg" alt="Plugins in plain Lua" width="100%"></h3>
 
-A file in `~/.config/amend4/plugins` adds bar items, panels, launcher results and commands<br>
-[Pomodoro](plugins/pomodoro.lua), [SSH](plugins/ssh.lua) and [Updates](plugins/updates.lua) come along, and [amend4-plugins(5)](docs/amend4-plugins.5) has the rest
+A file in `~/.config/amend4/plugins` adds bar items, panels, widgets, launcher results, commands and shaders over the whole screen<br>
+[Snow](plugins/snow.lua), [New Year](plugins/newyear.lua), [Pomodoro](plugins/pomodoro.lua), [SSH](plugins/ssh.lua) and [Updates](plugins/updates.lua) come along, and [amend4-plugins(5)](docs/amend4-plugins.5) has the rest
+
+<p><img src="docs/images/plugins.webp" alt="Snow on the bar, the widgets and the dock, a countdown to the new year and fireworks" width="100%"></p>
 
 <h3><a name="install"></a><img src="docs/images/head-install.svg" alt="Install" width="100%"></h3>
 

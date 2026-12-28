@@ -6,6 +6,7 @@
 
 mod host;
 mod node;
+pub mod scene;
 mod view;
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,9 +20,9 @@ use inotify::{Inotify, WatchMask};
 use serde_json::Value as Json;
 
 pub use node::Icon;
-pub use view::{color, panel, picture, sign};
+pub use view::{color, panel, picture, sign, widget, widget_height};
 
-use crate::config::{BarItem, Settings, keep, write_atomically};
+use crate::config::{BarItem, Settings, WidgetKind, keep, write_atomically};
 use crate::i18n::t;
 use crate::paths;
 use crate::services::held::shared;
@@ -56,6 +57,8 @@ pub struct Plugin {
     pub options: Vec<Choice>,
     pub items: BTreeMap<String, Item>,
     pub commands: Vec<String>,
+    /// What it draws over the screen.
+    pub scenes: BTreeMap<String, scene::Scene>,
     path: PathBuf,
     changed: Vec<(PathBuf, SystemTime)>,
     launcher: Option<Launcher>,
@@ -65,7 +68,7 @@ pub struct Plugin {
     run: u64,
 }
 
-/// What a plugin puts into the bar.
+/// What a plugin puts into the bar, or on the desktop.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub name: String,
@@ -78,6 +81,8 @@ pub struct Item {
     pub progress: Option<f32>,
     /// How wide its panel is, when it has one.
     pub panel: Option<f32>,
+    /// It is a widget on the desktop, and its panel is what is seen of it there.
+    pub desktop: bool,
     pub clicks: bool,
     pub scrolls: bool,
     node: Option<Node>,
@@ -95,6 +100,7 @@ impl Default for Item {
             visible: true,
             progress: None,
             panel: None,
+            desktop: false,
             clicks: false,
             scrolls: false,
             node: None,
@@ -161,8 +167,10 @@ pub fn folder_text() -> String {
 }
 
 /// Plugins that come along: the name, the icon, the title and the code.
-pub const EXAMPLES: [(&str, &str, &str, &str); 3] = [
+pub const EXAMPLES: [(&str, &str, &str, &str); 5] = [
+    ("newyear", icons::CELEBRATION, "New Year", include_str!("../../plugins/newyear.lua")),
     ("pomodoro", icons::TIMER, "Pomodoro", include_str!("../../plugins/pomodoro.lua")),
+    ("snow", icons::AC_UNIT, "Snow", include_str!("../../plugins/snow.lua")),
     ("ssh", icons::TERMINAL, "SSH", include_str!("../../plugins/ssh.lua")),
     ("updates", icons::UPDATE, "Updates", include_str!("../../plugins/updates.lua")),
 ];
@@ -273,7 +281,7 @@ fn stamps(script: &Path) -> Vec<(PathBuf, SystemTime)> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|kind| kind == "lua"))
+        .filter(|path| path.extension().is_some_and(|kind| kind == "lua" || kind == "wgsl"))
         .map(|path| (path.clone(), time(&path)))
         .collect();
 
@@ -383,6 +391,8 @@ pub fn remove(name: &str) {
             items.retain(stays);
         }
 
+        config.widgets.retain(|placement| !matches!(placement.kind, WidgetKind::Plugin(widget) if widget.starts_with(&own)));
+
         config.plugins.off.retain(|known| *known != name);
         config.plugins.placed.retain(|item| !item.starts_with(&own));
         config.plugins.options.remove(&name);
@@ -416,6 +426,7 @@ impl Plugin {
             options: Vec::new(),
             items: BTreeMap::new(),
             commands: Vec::new(),
+            scenes: BTreeMap::new(),
             path: script.to_path_buf(),
             changed: Vec::new(),
             launcher: None,
@@ -448,7 +459,11 @@ impl Plugins {
 
     /// The names of all bar items, as the bar knows them.
     pub fn items(&self) -> Vec<BarItem> {
-        let names = |plugin: &Plugin| plugin.items.keys().map(|item| BarItem::plugin(&format!("{}/{item}", plugin.name))).collect();
+        let names = |plugin: &Plugin| {
+            let items = plugin.items.iter().filter(|(_, item)| !item.desktop);
+
+            items.map(|(item, _)| BarItem::plugin(&format!("{}/{item}", plugin.name))).collect()
+        };
 
         self.list.iter().flat_map(|plugin| -> Vec<BarItem> { names(plugin) }).collect()
     }

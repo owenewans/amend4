@@ -56,6 +56,29 @@ pub fn panel(c: &Scheme, name: &'static str, room: f32) -> Rectangle {
     ui::sheet(c, width, room, inset()).clip().child(ScrollArea::new(name, Row::new(vec![body])))
 }
 
+/// The space around what is in a widget.
+const EDGE: f32 = 20.0;
+
+/// How tall a widget of a plugin is, or nothing while there is none to show.
+pub fn widget_height(c: &Scheme, name: &'static str) -> Option<(f32, f32)> {
+    let plugins = Plugins::read();
+
+    let item = plugins.item(name).filter(|item| item.desktop && item.visible)?;
+
+    let width = item.panel?;
+
+    let body = draw(Place { c, name, width: width - EDGE * 2.0 }, item.node.as_ref()?);
+
+    Some((width, ui::height_of(&*body).ceil() + EDGE * 2.0))
+}
+
+/// What a plugin has put on the desktop.
+pub fn widget(c: &Scheme, name: &'static str, width: f32) -> Option<Box<dyn Widget>> {
+    let plugins = Plugins::read();
+
+    Some(draw(Place { c, name, width: width - EDGE * 2.0 }, plugins.item(name)?.node.as_ref()?))
+}
+
 pub fn color(c: &Scheme, name: &str, usual: Color) -> Color {
     match name {
         "" => usual,
@@ -214,6 +237,16 @@ fn draw(place: Place, node: &Node) -> Box<dyn Widget> {
             };
 
             Box::new(ui::field(c, sign, node.width.unwrap_or(width).min(width), 44.0, input))
+        }
+        Kind::Digits => {
+            let signs: String = node.text.chars().filter(|sign| sign.is_ascii_digit() || *sign == ':').collect();
+
+            let size = (node.width.unwrap_or(width).min(width), node.height.unwrap_or(64.0));
+
+            // four as heavy as the clock on the desktop, unless it says otherwise
+            let weight = node.size.map_or(6, |size| size.round() as u8);
+
+            Box::new(ui::digits::line(&format!("plugin {} digits {}", place.name, node.id), &signs, size, weight, color(c, &node.color, c.primary)))
         }
         Kind::Space => Box::new(ui::space(node.width.unwrap_or(1.0), node.height.unwrap_or(GAP))),
         Kind::Spacer => Box::new(ui::space(1.0, 1.0)),

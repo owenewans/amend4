@@ -6,16 +6,18 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use amane::{
-    Animation, Battery, Button, Cap, Center, Column, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin,
+    Animation, Battery, Button, Cap, Center, Color, Column, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin,
     Monitor, Padding, Parent, Path, Rectangle, Row, Service, Shape as _, Stack, Start, Vertical, Weight, Widget, Workspaces,
     Zone, children, window_size,
 };
 
 use chrono::Timelike;
 
-use crate::config::{Anchor, ClockLook, Config, Edge, LoadStyle, Placement, Settings, WidgetKind, default_widgets};
+use crate::config::{Anchor, ClockLook, Config, LoadStyle, Placement, Settings, WidgetKind, default_widgets, keep};
 use crate::i18n::t;
 use crate::panels::{calendar, media, resources, todo, weather as weather_panel};
+use crate::plugins::scene::{self, Ledge};
+use crate::plugins::{self, Plugins};
 use crate::services::clock::Clock;
 use crate::services::held::{held, shared};
 use crate::services::player::Media;
@@ -24,7 +26,7 @@ use crate::services::track::Track;
 use crate::services::weather::{self, Weather};
 use crate::shell::background::Backdrop;
 use crate::state::{Panel, Panels};
-use crate::theme::{Scheme, Theme, alpha, luminance, mix};
+use crate::theme::{Scheme, Theme, alpha, luminance, mix, parse_hex};
 use crate::ui::motion::STEADY;
 use crate::ui::sky::sky;
 use crate::ui::surface::{self, Spot, mounted};
@@ -56,13 +58,14 @@ const TILES: f32 = 340.0;
 pub struct Editing {
     pub active: bool,
     shown: Animation,
+    after: Option<fn()>,
 }
 
 shared!(Editing, Room, Song);
 
 impl Service for Editing {
     fn new() -> Self {
-        Self { active: false, shown: ui::motion::animation(STEADY) }
+        Self { active: false, shown: ui::motion::animation(STEADY), after: None }
     }
 
     fn listen() {}
@@ -73,6 +76,19 @@ pub fn set_editing(active: bool) {
 
     editing.active = active;
     editing.shown.to(if active { 1.0 } else { 0.0 });
+
+    let after = editing.after.take();
+
+    drop(editing);
+
+    if let Some(after) = after.filter(|_| !active) {
+        after();
+    }
+}
+
+/// Goes back to where the widgets were set to be arranged from.
+pub fn when_done(after: fn()) {
+    Editing::write().after = Some(after);
 }
 
 /// The clock in another look, at the size that suits it.
@@ -141,6 +157,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let areas = areas(&settings.config, (width, height), editing.active);
 
+    note_ledges(&monitor.name, if editing.active { &[] } else { &areas });
+
     for &Placed { kind, mut area, scale } in &areas {
         // while they are not being moved, these have windows of their own
         if moves(kind) && !editing.active {
@@ -204,6 +222,30 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .keyboard(if typing { Keyboard::OnDemand } else { Keyboard::None })
         .namespace("amend4-desktop")
         .child(Stack::new(layers))
+}
+
+/// Tells the plugins that draw over the screen where the cards are.
+fn note_ledges(output: &str, areas: &[Placed]) {
+    let (left, top) = origin();
+
+    let mut ledges = Vec::new();
+
+    for &Placed { kind, area, scale } in areas {
+        let ledge = |x: f32, width: f32| Ledge { x: left + area.x + x, y: top + area.y, width, radius: 28.0 * scale, hangs: false };
+
+        match kind {
+            // nothing can lie on digits
+            WidgetKind::Clock => {}
+            WidgetKind::Resources => {
+                let each = (area.width - TIGHT * scale) / 2.0;
+
+                ledges.extend([ledge(0.0, each), ledge(each + TIGHT * scale, each)]);
+            }
+            _ => ledges.push(ledge(0.0, area.width)),
+        }
+    }
+
+    scene::note(output, "desktop", ledges);
 }
 
 /// Widgets with something in them that keeps moving. The desktop is one window as large as the
@@ -681,6 +723,15 @@ pub fn name_of(kind: WidgetKind) -> &'static str {
         WidgetKind::Calendar => t("Calendar", "Календарь"),
         WidgetKind::Resources => t("System", "Система"),
         WidgetKind::Todo => t("To-do", "Дела"),
+        WidgetKind::Plugin(name) => keep(&plugins::item_name(name)),
+    }
+}
+
+/// Whether there is such a widget. The plugin it is from may be off.
+pub fn exists(kind: WidgetKind) -> bool {
+    match kind {
+        WidgetKind::Plugin(name) => Plugins::read().item(name).is_some_and(|item| item.desktop),
+        _ => true,
     }
 }
 
@@ -695,7 +746,7 @@ pub fn toggle_widget(kind: WidgetKind) {
 fn toolbar(c: &Scheme, widgets: &[Placement], width: f32, amount: f32) -> Rectangle {
     let mut row: Items = Vec::new();
 
-    for placement in widgets {
+    for placement in widgets.iter().filter(|placement| exists(placement.kind)) {
         let kind = placement.kind;
 
         let look = if placement.shown { Look::Tonal } else { Look::Plain };
@@ -714,7 +765,16 @@ fn toolbar(c: &Scheme, widgets: &[Placement], width: f32, amount: f32) -> Rectan
     row.push(Box::new(ui::space(10.0, 1.0)));
 
     row.push(Box::new(ui::button(c, "widgets reset", None, t("Reset", "Сбросить"), Look::Plain, || {
-        Settings::change(|config| config.widgets = default_widgets());
+        Settings::change(|config| {
+            // those of the plugins go back to where they came up
+            let brought = config.widgets.iter().filter(|placement| matches!(placement.kind, WidgetKind::Plugin(_)));
+
+            let brought: Vec<Placement> =
+                brought.map(|placement| Placement { shown: true, anchor: Anchor::TopLeft, x: 24.0, y: 24.0, scale: 1.0, ..*placement }).collect();
+
+            config.widgets = default_widgets();
+            config.widgets.extend(brought);
+        });
     })));
 
     row.push(Box::new(ui::button(c, "widgets done", None, t("Done", "Готово"), Look::Filled, || set_editing(false))));
@@ -817,6 +877,7 @@ fn size_of(placement: &Placement, config: &Config, editing: bool) -> Option<(f32
         WidgetKind::Calendar => Some((COLUMN, calendar::HEIGHT + CARD * 2.0)),
         WidgetKind::Resources => Some((COLUMN, TILES)),
         WidgetKind::Todo => Some((COLUMN, 300.0)),
+        WidgetKind::Plugin(name) => plugins::widget_height(&Theme::colors(), name),
         WidgetKind::Media => match *Song::read() {
             Song::None => editing.then_some((media::WIDTH, media::SHORT)),
             Song::Plain => Some((media::WIDTH, media::SHORT)),
@@ -827,11 +888,9 @@ fn size_of(placement: &Placement, config: &Config, editing: bool) -> Option<(f32
 
 /// Where the desktop begins on its monitor, after the bar and the frame.
 fn origin() -> (f32, f32) {
-    let config = &Settings::read().config;
+    let around = super::bar::around();
 
-    let frame = super::frame::thickness(config);
-
-    (frame, if config.bar.edge == Edge::Top { super::bar::thickness() } else { frame })
+    (around.left, around.top)
 }
 
 fn build(
@@ -863,6 +922,11 @@ fn build(
         WidgetKind::Weather => weather(c, size, moving),
         WidgetKind::Calendar => card(c, size.0, size.1).padding(CARD).child(calendar::month(c, "desk", size.0 - CARD * 2.0, show_day)),
         WidgetKind::Media => media::card(c, "desk", size, media::Lines::Some, moving, CARD),
+        WidgetKind::Plugin(name) => {
+            let inside = Rectangle::new().width(size.0).height(size.1).align_child(Center, Center);
+
+            card(c, size.0, size.1).child(inside.child(Row::new(plugins::widget(c, name, size.0).into_iter().collect())))
+        }
         WidgetKind::Todo | WidgetKind::Clock => todo(c, size.0, size.1),
     };
 
@@ -919,12 +983,16 @@ fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
 
     let time = clock.time();
 
-    let digits: Rectangle = match face.look {
-        ClockLook::Font => {
-            let digits = text(time, 134.0, alpha(ink, 0.9)).font("Amend4 Clock");
+    let two = two_colors(&face.gradient, if accent == c.primary { (c.primary, c.tertiary) } else { (c.primary_container, c.tertiary_container) });
 
-            // the digits have a little air of their own
-            Rectangle::new().width(ui::width_of(&digits)).height(134.0).translate(-5.0, -22.0).child(digits)
+    let digits = |ink: Color| -> Rectangle { match face.look {
+        ClockLook::Font => {
+            let digits = text(time.as_str(), 134.0, if two.is_some() { ink } else { alpha(ink, 0.9) }).font("Amend4 Clock");
+
+            // the digits have a little air of their own, but for a one, whose flag stands out
+            let left = if time.starts_with('1') { 3.0 } else { -5.0 };
+
+            Rectangle::new().width(ui::width_of(&digits)).height(134.0).translate(left, -22.0).child(digits)
         }
         ClockLook::Stretch => digits::row("clock", &time, (width, tall), face.weight, ink),
         ClockLook::Stacked => {
@@ -934,14 +1002,28 @@ fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
 
             let row = (tall - APART) / 2.0;
 
-            let second = mix(ink, accent, 0.75);
+            let second = if two.is_some() { ink } else { mix(ink, accent, 0.75) };
 
             Rectangle::new().width(width).height(tall).child(Stack::new(children![
                 digits::row("clock hours", &format!("{hours:0>2}"), (width, row), face.weight, ink),
                 digits::row("clock minutes", minutes, (width, row), face.weight, second).translate(0.0, row + APART),
             ]))
         }
-        ClockLook::Hands => hands(c, &clock, width.min(tall)),
+        ClockLook::Hands => {
+            let c = Scheme { primary_container: if two.is_some() { ink } else { c.primary_container }, ..c.clone() };
+
+            hands(&c, &clock, width.min(tall))
+        }
+    } };
+
+    let digits = match two {
+        Some(colors) => {
+            // the digits of the font end a little below their place
+            let below = if face.look == ClockLook::Font { 8.0 } else { 0.0 };
+
+            blended((width, tall + below), colors, face.across, digits)
+        }
+        None => digits(ink),
     };
 
     if !face.date {
@@ -966,6 +1048,51 @@ fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
         // under the middle of what stands in the middle
         date.translate(if face.look == ClockLook::Font { 0.0 } else { (width - date_width - 32.0) / 2.0 }, height - 40.0),
     ]))
+}
+
+/// The two colours of a gradient as the settings have them.
+pub fn two_colors(gradient: &str, theme: (Color, Color)) -> Option<(Color, Color)> {
+    if gradient == "theme" {
+        return Some(theme);
+    }
+
+    let mut colors = gradient.split([' ', ',']).filter(|word| !word.is_empty()).map(parse_hex);
+
+    Some((colors.next()??, colors.next()??))
+}
+
+/// Draws something in two colours that run into each other. Letters and lines take one colour
+/// only, so it is drawn in strips that are too narrow to be seen as such.
+fn blended((width, height): (f32, f32), (first, second): (Color, Color), across: bool, draw: impl Fn(Color) -> Rectangle) -> Rectangle {
+    const MOST: f32 = 64.0;
+
+    let long = if across { width } else { height };
+
+    let count = (long / 3.0).clamp(4.0, MOST).floor();
+
+    let edge = |index: f32| (long * index / count).round();
+
+    let strips = (0..count as u32).map(|index| {
+        let index = index as f32;
+
+        // they lie a little over each other, or a line of what is behind would shine through
+        let (from, to) = (edge(index), (edge(index + 1.0) + 1.0).min(long));
+
+        let ink = mix(first, second, index / (count - 1.0));
+
+        let (size, at) = if across { ((to - from, height), (from, 0.0)) } else { ((width, to - from), (0.0, from)) };
+
+        Box::new(
+            Rectangle::new()
+                .width(size.0)
+                .height(size.1)
+                .clip()
+                .translate(at.0, at.1)
+                .child(Rectangle::new().width(width).height(height).translate(-at.0, -at.1).child(draw(ink))),
+        ) as Box<dyn Widget>
+    });
+
+    Rectangle::new().width(width).height(height).child(Stack::new(strips.collect()))
 }
 
 /// The room for the date under the digits.

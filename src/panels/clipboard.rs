@@ -1,5 +1,10 @@
 //! What has been copied, to be copied again.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::time::{Duration, Instant};
+
 use amane::{
     Center, Color, Column, Full, Image, Key, Padding, Parent, Rectangle, Row, Scroll, Service, Stack, Start, TextInput, Widget, children,
 };
@@ -17,6 +22,9 @@ const FIELD: f32 = 48.0;
 const GAP: f32 = 10.0;
 
 const INPUT: &str = "clipboard";
+
+/// How far out of sight a row still slides to its place.
+const NEAR: f32 = 400.0;
 
 /// The height of a copied picture in the list.
 const PICTURE: f32 = 116.0;
@@ -110,7 +118,11 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
 
     let selected = shown.selected.min(list.len().saturating_sub(1));
 
-    let heights: Vec<f32> = list.iter().map(|clip| height_of(c, clip, inside)).collect();
+    let (heights, all) = heights_of(c, &list, inside);
+
+    if !all {
+        motion::once_more();
+    }
 
     let tall = heights.iter().sum::<f32>() + ui::ROW_GAP * heights.len().saturating_sub(1) as f32;
 
@@ -127,6 +139,13 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
     let mut top = 0.0;
 
     for (index, (clip, height)) in list.iter().zip(&heights).enumerate() {
+        // there may be thousands of them, and only what is near moves
+        if top - offset > view + NEAR || top + height - offset < -NEAR {
+            top += height + ui::ROW_GAP;
+
+            continue;
+        }
+
         let id = format!("clip {}", clip.id);
 
         // a row slides to its new place when one before it goes
@@ -168,8 +187,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
 }
 
 fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
-    let input = TextInput::new(INPUT)
-        .focused()
+    let input = super::typed_into(TextInput::new(INPUT))
         .placeholder(t("Clipboard", "Буфер обмена"))
         .size(BODY)
         .color(c.on_surface)
@@ -205,12 +223,49 @@ fn words(c: &Scheme, clip: &Clip) -> amane::Text {
     text(preview(&clip.text), BODY, c.on_surface).wrap()
 }
 
-fn height_of(c: &Scheme, clip: &Clip, inside: f32) -> f32 {
+thread_local! {
+    /// How tall each entry is, which takes long to find out for thousands of them, and for which
+    /// height of a line and width of the list that holds.
+    static HEIGHTS: RefCell<((f32, f32), HashMap<u64, f32>)> = RefCell::default();
+}
+
+/// How long one drawing may spend on finding them out.
+const PATIENCE: Duration = Duration::from_millis(8);
+
+/// The height of every entry, and whether that is known of all of them yet. The rest, which is far
+/// down, counts as one line until its turn comes.
+fn heights_of(c: &Scheme, list: &[&Clip], inside: f32) -> (Vec<f32>, bool) {
+    let one = ui::height_of(&text("x", BODY, c.on_surface));
+
+    let began = Instant::now();
+
+    HEIGHTS.with_borrow_mut(|(holds, known)| {
+        if *holds != (one, inside) {
+            *holds = (one, inside);
+
+            known.clear();
+        }
+
+        let mut all = true;
+
+        let height = |clip: &&Clip| match known.entry(clip.id) {
+            Entry::Occupied(known) => *known.get(),
+            Entry::Vacant(place) if began.elapsed() < PATIENCE => *place.insert(height_of(c, clip, inside, one)),
+            Entry::Vacant(_) => {
+                all = false;
+
+                (one + 16.0).max(SIGN + 16.0).ceil()
+            }
+        };
+
+        (list.iter().map(height).collect(), all)
+    })
+}
+
+fn height_of(c: &Scheme, clip: &Clip, inside: f32, one: f32) -> f32 {
     if !clip.picture.is_empty() {
         return PICTURE + 16.0;
     }
-
-    let one = ui::height_of(&text("x", BODY, c.on_surface));
 
     (words(c, clip).height_in(words_width(inside)).clamp(one, one * 3.0) + 16.0).max(SIGN + 16.0).ceil()
 }
@@ -335,7 +390,7 @@ pub fn key(key: Key, room: f32) {
     // the selected one is always in view
     let padding = super::inset();
 
-    let heights: Vec<f32> = list.iter().map(|clip| height_of(&c, clip, WIDTH - padding * 2.0) + ui::ROW_GAP).collect();
+    let heights: Vec<f32> = heights_of(&c, &list, WIDTH - padding * 2.0).0.iter().map(|height| height + ui::ROW_GAP).collect();
 
     let view = (room - padding * 2.0 - FIELD - GAP).min(560.0);
 

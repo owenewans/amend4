@@ -56,58 +56,83 @@ pub fn far_edge(monitor: &Monitor) -> LayerWindow {
 
     let paint = color(&Theme::colors(), config);
 
-    let top = config.bar.edge == Edge::Bottom;
+    let edge = config.bar.edge;
+    let deep = thick + radius;
 
-    let width = monitor.width as f32;
+    let long = if edge.upright() { monitor.height } else { monitor.width } as f32;
 
-    let (left, right) =
-        if top { (Side::TopLeft, Side::TopRight) } else { (Side::BottomLeft, Side::BottomRight) };
+    // placed for a strip on top, and turned to the other edges
+    let place = |along: f32, across: f32, w: f32, h: f32| {
+        let (x, y, w, h) = match edge {
+            Edge::Bottom => (along, across, w, h),
+            Edge::Top => (along, deep - across - h, w, h),
+            Edge::Right => (across, along, h, w),
+            Edge::Left => (deep - across - h, along, h, w),
+        };
 
-    let (strip, corners) = if top { (0.0, thick) } else { (radius, 0.0) };
-
-    let corner = |side, x: f32| {
-        Rectangle::new().width(radius).height(radius).translate(x, corners).child(inner_corner(radius, side, paint))
+        Rectangle::new().width(w).height(h).translate(x, y)
     };
 
-    LayerWindow::new()
-        .width(Full)
-        .height(thick + radius)
-        .anchor_vertical(if top { Vertical::Top } else { Vertical::Bottom })
+    let (first, last) = match edge {
+        Edge::Bottom => (Side::TopLeft, Side::TopRight),
+        Edge::Top => (Side::BottomLeft, Side::BottomRight),
+        Edge::Right => (Side::TopLeft, Side::BottomLeft),
+        Edge::Left => (Side::TopRight, Side::BottomRight),
+    };
+
+    let window = LayerWindow::new();
+
+    let window = match edge {
+        Edge::Bottom => window.width(Full).height(deep).anchor_vertical(Vertical::Top),
+        Edge::Top => window.width(Full).height(deep).anchor_vertical(Vertical::Bottom),
+        Edge::Right => window.width(deep).height(Full).anchor_horizontal(Horizontal::Left),
+        Edge::Left => window.width(deep).height(Full).anchor_horizontal(Horizontal::Right),
+    };
+
+    window
         .layer(Layer::Top)
         .space(Zone::Reserve)
         .reserve(thick)
         .namespace("amend4-frame")
         .click_through()
         .child(Stack::new(children![
-            Rectangle::new().width(Parent).height(thick).fill(paint).translate(0.0, strip),
-            corner(left, thick),
-            corner(right, width - thick - radius),
+            place(0.0, 0.0, long, thick).fill(paint),
+            place(thick, thick, radius, radius).child(inner_corner(radius, first, paint)),
+            place(long - thick - radius, thick, radius, radius).child(inner_corner(radius, last, paint)),
         ]))
 }
 
+/// The two strips between the bar and the far edge.
 pub fn left_edge(_: &Monitor) -> LayerWindow {
-    side(Horizontal::Left)
+    side(true)
 }
 
 pub fn right_edge(_: &Monitor) -> LayerWindow {
-    side(Horizontal::Right)
+    side(false)
 }
 
-fn side(edge: Horizontal) -> LayerWindow {
+fn side(first: bool) -> LayerWindow {
     let settings = Settings::read();
-    let thick = thickness(&settings.config);
+    let config = &settings.config;
+
+    let thick = thickness(config);
 
     if thick <= 0.0 {
         return super::away("amend4-frame", Layer::Top);
     }
 
-    LayerWindow::new()
-        .width(thick)
-        .height(Full)
-        .anchor_horizontal(edge)
+    let window = LayerWindow::new();
+
+    let window = if config.bar.edge.upright() {
+        window.width(Full).height(thick).anchor_vertical(if first { Vertical::Top } else { Vertical::Bottom })
+    } else {
+        window.width(thick).height(Full).anchor_horizontal(if first { Horizontal::Left } else { Horizontal::Right })
+    };
+
+    window
         .layer(Layer::Top)
         .space(Zone::Reserve)
         .namespace("amend4-frame")
         .click_through()
-        .child(Rectangle::new().width(Parent).height(Parent).fill(color(&Theme::colors(), &settings.config)))
+        .child(Rectangle::new().width(Parent).height(Parent).fill(color(&Theme::colors(), config)))
 }

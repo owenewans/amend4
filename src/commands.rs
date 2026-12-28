@@ -5,6 +5,7 @@ use amane::{App, Audio, Brightness, Lock, Notifications};
 use crate::config::{Mode, Settings};
 use crate::panels::{control, launcher, switcher};
 use crate::plugins;
+use crate::restart;
 use crate::services::capture::{self, Shot};
 use crate::services::held::held;
 use crate::services::player::Media;
@@ -389,6 +390,16 @@ pub const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        name: "restart",
+        usage: "restart",
+        does: "start the shell again, which after an update is the new version",
+        run: |_| {
+            restart::again();
+
+            ok()
+        },
+    },
+    Command {
         name: "quit",
         usage: "quit",
         does: "stop the shell",
@@ -401,7 +412,7 @@ pub const COMMANDS: &[Command] = &[
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(100));
 
-                std::process::exit(0);
+                crate::restart::end();
             });
 
             ok()

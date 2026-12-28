@@ -76,21 +76,24 @@ pub fn desktop(c: &Scheme, output: &str) -> Rectangle {
 pub fn bar(c: &Scheme, _: &str) -> Rectangle {
     let config = Settings::read().config.clone();
 
-    let bottom = config.bar.edge == Edge::Bottom;
     let bordered = config.frame.width > 0.0;
 
-    let (symbol, name) = if bottom {
-        (icons::VERTICAL_ALIGN_TOP, t("Move to the top", "Перенести наверх"))
-    } else {
-        (icons::VERTICAL_ALIGN_BOTTOM, t("Move to the bottom", "Перенести вниз"))
-    };
+    let edges = [
+        (icons::TOOLBAR, Edge::Top),
+        (icons::DOCK_TO_BOTTOM, Edge::Bottom),
+        (icons::DOCK_TO_LEFT, Edge::Left),
+        (icons::DOCK_TO_RIGHT, Edge::Right),
+    ];
+
+    let quick = edges.into_iter().map(|(symbol, edge)| Quick {
+        symbol,
+        on: config.bar.edge == edge,
+        act: Box::new(then(move || Settings::change(|config| config.bar.edge = edge))),
+    });
 
     let groups = vec![
         vec![
             Entry::new(icons::DASHBOARD_CUSTOMIZE, t("Arrange", "Расставить"), then(|| arrange::set(true))),
-            Entry::new(symbol, name, then(move || {
-                Settings::change(|config| config.bar.edge = if bottom { Edge::Top } else { Edge::Bottom });
-            })),
             Entry::new(icons::BORDER_OUTER, t("Screen border", "Обводка экрана"), move || {
                 Settings::change(|config| config.frame.width = if bordered { 0.0 } else { frame::USUAL });
             })
@@ -99,7 +102,7 @@ pub fn bar(c: &Scheme, _: &str) -> Rectangle {
         vec![Entry::new(icons::SETTINGS, t("Settings", "Настройки"), then(|| windows::settings::open_at(windows::settings::Page::Bar)))],
     ];
 
-    menu(c, LEAST, Vec::new(), groups)
+    menu(c, LEAST, quick.collect(), groups)
 }
 
 /// What a right click on a program in the dock opens: its windows, and what can be done with it.

@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::shell::{bar, dock, frame};
+use crate::shell::{bar, dock};
 
 use super::frames::{Area, Frame};
 use super::own_id;
@@ -139,9 +139,9 @@ fn hyprland(clients: &Value, monitors: &Value, output: &str) -> Vec<Place> {
 
 /// How much of the screen our own surfaces keep free of windows, at the top and at the bottom.
 fn reserved() -> (f32, f32) {
-    let (bar, far) = (bar::thickness(), frame::width() + dock::reserved());
+    let around = bar::around();
 
-    if bar::at_bottom() { (far, bar) } else { (bar, far) }
+    (around.top, around.bottom + dock::reserved())
 }
 
 struct Tile<'a> {

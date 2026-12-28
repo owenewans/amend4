@@ -414,6 +414,27 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     window("amend4-wallpaper", layers)
 }
 
+/// A picture as blurred as this, in percent. It is stretched back from a small one, which is all
+/// that can be seen of it by then.
+fn softened(picture: Image, blur: u8) -> Image {
+    /// The most, on a screen as wide as the large thumbnail.
+    const MOST: f32 = 56.0;
+
+    // every step is kept in memory as a picture of its own
+    let blur = (f32::from(blur.min(100)) / 5.0).round() * 5.0;
+
+    let reach = MOST * blur / 100.0;
+
+    let parts: u32 = match reach {
+        ..1.0 => return picture,
+        ..5.0 => 1,
+        ..14.0 => 2,
+        _ => 4,
+    };
+
+    picture.thumbnail(1920 / parts, 1080 / parts).blurred((reach / parts as f32).round() as u32)
+}
+
 /// What is behind the workspaces of niri: a blurred copy of the wallpaper, or the wallpaper itself
 /// when it stays in its place while they go by.
 pub fn behind(monitor: &Monitor) -> LayerWindow {
@@ -439,8 +460,7 @@ pub fn behind(monitor: &Monitor) -> LayerWindow {
     let size = (monitor.width as f32, monitor.height as f32);
 
     let copy = if options.scene == Scene::Picture {
-        // stretched back from a small one, nothing sharp is left of it anyway
-        Rectangle::new().width(size.0).height(size.1).fill(Image::cover(&backdrop.current.still).thumbnail(480, 270).blurred(7))
+        Rectangle::new().width(size.0).height(size.1).fill(softened(Image::cover(&backdrop.current.still), options.blur))
     } else {
         scene(&c, options, size, 0.0, 0.0)
     };

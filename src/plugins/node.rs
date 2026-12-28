@@ -26,6 +26,7 @@ pub enum Kind {
     Ring,
     Graph,
     Input,
+    Digits,
     Space,
     Spacer,
 }
@@ -148,6 +149,11 @@ fn piece(value: &Value, folder: &Path, actions: &mut Vec<Function>, depth: usize
         node.values = values.into_iter().take(1000).map(|value| (value as f32).clamp(0.0, 1.0)).collect();
     }
 
+    // digits move by themselves, and have to be told from the others for that
+    if node.kind == Kind::Digits && node.id.is_empty() {
+        node.id = left.to_string();
+    }
+
     for name in ["on_click", "on_change", "on_submit"] {
         if let Some(action) = table.get::<Option<Function>>(name)? {
             node.action = Some(actions.len());
@@ -187,6 +193,7 @@ fn kind(table: &Table) -> mlua::Result<Kind> {
         Some("ring") => Kind::Ring,
         Some("graph") => Kind::Graph,
         Some("input") => Kind::Input,
+        Some("digits") => Kind::Digits,
         Some("space") => Kind::Space,
         Some("spacer") => Kind::Spacer,
         Some(other) => return Err(Error::runtime(format!("a panel has no \"{other}\""))),

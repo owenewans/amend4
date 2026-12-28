@@ -50,7 +50,7 @@ const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const LONGEST_TEXT: u64 = 1024 * 1024;
 const LARGEST_PICTURE: u64 = 48 * 1024 * 1024;
 
-/// All the pictures together may take this much of the disk.
+/// All the pictures together may take this much of the disk, unless everything is kept.
 const PICTURES_IN_ALL: u64 = 256 * 1024 * 1024;
 
 // kept apart, since the settings must not be waited for while the list is held
@@ -59,7 +59,7 @@ static MOST: AtomicUsize = AtomicUsize::new(200);
 
 pub fn set(settings: &Clipboard) {
     REMEMBER.store(settings.remember, Ordering::Relaxed);
-    MOST.store(settings.most.clamp(1, 1000) as usize, Ordering::Relaxed);
+    MOST.store(if settings.most == 0 { usize::MAX } else { settings.most as usize }, Ordering::Relaxed);
 
     if !settings.remember {
         let _ = fs::remove_file(index());
@@ -195,6 +195,10 @@ impl Clips {
     /// Lets go of the oldest that nobody pinned.
     fn trim(&mut self) {
         let most = MOST.load(Ordering::Relaxed);
+
+        if most == usize::MAX {
+            return;
+        }
 
         let (mut count, mut room) = (0, PICTURES_IN_ALL);
 

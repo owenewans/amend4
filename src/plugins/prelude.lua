@@ -16,6 +16,7 @@ local first = {
     progress = "value",
     ring = "value",
     input = "id",
+    digits = "text",
     space = "height",
     column = false,
     row = false,
@@ -62,6 +63,31 @@ function amend4.item(fields)
     end
 
     return item:set(fields)
+end
+
+-- the same on the desktop, where its view is always seen
+function amend4.widget(fields)
+    fields.id = fields.id or "widget"
+    fields.desktop = true
+
+    return amend4.item(fields)
+end
+
+function amend4.scene(fields)
+    local scene = { id = fields.id or "main" }
+
+    function scene:set(changes)
+        amend4.set_scene(self.id, changes)
+
+        return self
+    end
+
+    -- the seconds since it came up
+    function scene:age()
+        return amend4.scene_age(self.id)
+    end
+
+    return scene:set(fields)
 end
 
 local function timer(id)

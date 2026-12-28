@@ -18,6 +18,8 @@ use crate::ui::{self, BODY, Items, icon, icons, text};
 const INPUT: &str = "lock password";
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
+    crate::restart::lock_is_drawn();
+
     let c = Theme::colors();
     let lock = held::<Lock>();
     let clock = Clock::read();

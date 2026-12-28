@@ -274,6 +274,11 @@ pub fn seconds(moving: bool) -> f32 {
     (STARTED.with(Instant::elapsed).as_secs_f64() % 3600.0) as f32
 }
 
+/// Has the window that is being drawn drawn again soon, also when movement is off.
+pub fn once_more() {
+    Beat::ask();
+}
+
 /// Ticks for what never rests. Those things move slowly, and drawing them as often as the screen
 /// can show would cost several times as much for nothing anybody sees.
 pub struct Beat;

@@ -6,8 +6,9 @@ use amane::{
     Apps, Button, Center, Full, InputArea, Layer, LayerWindow, Monitor, Rectangle, Service, Stack, Vertical, Widget, Zone,
 };
 
-use super::{bar, frame};
+use super::bar;
 use crate::config::{Settings, keep};
+use crate::plugins::scene::{self, Ledge};
 use crate::services::held::{held, shared};
 use crate::services::windows::{Window, Windows, close, focus};
 use crate::services::{app_icon, own_symbol, start, window_name};
@@ -59,9 +60,7 @@ pub fn reserved() -> f32 {
 
 /// How far the top of the dock is from the bottom of the screen.
 pub fn top() -> f32 {
-    let below = if bar::at_bottom() { bar::thickness() } else { frame::width() };
-
-    below + margin() + height()
+    bar::around().bottom + margin() + height()
 }
 
 #[derive(Clone)]
@@ -240,6 +239,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let dock = Settings::read().config.dock.clone();
 
     if !dock.shown {
+        scene::note(&monitor.name, "dock", Vec::new());
+
         return super::away("amend4-dock", Layer::Top);
     }
 
@@ -247,6 +248,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let slots = slots();
 
     if slots.is_empty() && !dock.launcher {
+        scene::note(&monitor.name, "dock", Vec::new());
+
         return super::away("amend4-dock", Layer::Top);
     }
 
@@ -274,6 +277,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let screen = monitor.width as f32;
     let output = monitor.name.as_str();
+
+    let around = bar::around();
+
+    // it stands in the middle of what a bar at one side leaves
+    let aside = if dock.hide { 0.0 } else { (around.left - around.right) / 2.0 };
 
     // as wide as it ever gets here, so the window does not change while something is carried
     let window_width = (whole(slots.len(), 1).max(whole(slots.len(), 0)) + 280.0).min(screen);
@@ -308,13 +316,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let away = if dock.hide { glide("dock away", if near { 0.0 } else { 1.0 }, STEADY) } else { 0.0 };
 
     // when it hides it lies over everything, so it has to keep off the border by itself
-    let below = if !dock.hide {
-        margin()
-    } else if bar::at_bottom() {
-        bar::thickness() + margin()
-    } else {
-        frame::width() + margin()
-    };
+    let below = if dock.hide { around.bottom + margin() } else { margin() };
 
     let down = LABELS + (tall + below) * away;
     let from = (window_width - width) / 2.0;
@@ -322,7 +324,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let mut layers: Items = Vec::new();
 
     let spot =
-        surface::Spot { x: (screen - width) / 2.0, y: monitor.height as f32 - top(), screen: (screen, monitor.height as f32) };
+        surface::Spot { x: aside + (screen - width) / 2.0, y: monitor.height as f32 - top(), screen: (screen, monitor.height as f32) };
+
+    let ledge = Ledge { x: spot.x, y: spot.y + (tall + below) * away, width, radius: 24.0, hangs: false };
+
+    scene::note(output, "dock", vec![ledge]);
 
     let ground =
         Rectangle::new().width(width).height(tall).radius(24.0).fill(surface::paint(&c, c.surface_container)).border(1.0, ui::rim(&c));
@@ -333,7 +339,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let mut named: Option<(String, f32)> = None;
 
     let mut mark = |id: &str, name: &str, middle: f32| {
-        bar::note_place(output, id, (screen - window_width) / 2.0 + middle);
+        bar::note_place(output, id, aside + (screen - window_width) / 2.0 + middle);
 
         if motion::is_hovered(id) && held.is_none() {
             named = Some((String::from(name), middle));

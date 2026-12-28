@@ -228,14 +228,14 @@ struct Set {
 
 impl Set {
     /// Room for `digits` of the widest kind, so nothing changes its size when the time does.
-    fn of(digits: usize, colon: bool, (width, height): (f32, f32), weight: u8) -> Self {
+    fn of(digits: usize, colons: usize, (width, height): (f32, f32), weight: u8) -> Self {
         let thick = 0.1 + 0.042 * f32::from(weight.clamp(1, 9));
 
         const APART: f32 = 0.16;
 
-        let gaps = digits - 1 + usize::from(colon);
+        let gaps = digits - 1 + colons;
 
-        let shares = digits as f32 + APART * gaps as f32 + if colon { thick } else { 0.0 };
+        let shares = digits as f32 + APART * gaps as f32 + thick * colons as f32;
 
         let digit = width / shares;
 
@@ -244,11 +244,21 @@ impl Set {
 }
 
 /// A row of digits, and the two dots between hours and minutes when there are any.
-pub fn row(id: &str, signs: &str, (width, height): (f32, f32), weight: u8, color: Color) -> Rectangle {
+pub fn row(id: &str, signs: &str, size: (f32, f32), weight: u8, color: Color) -> Rectangle {
     let colon = signs.contains(':');
 
-    let set = Set::of(if colon { 4 } else { 2 }, colon, (width, height), weight);
+    drawn_row(id, signs, size, &Set::of(if colon { 4 } else { 2 }, usize::from(colon), size, weight), color, false)
+}
 
+/// The same with as many digits as there are, for what may count every second: each digit has its
+/// place, and a new one is there at once.
+pub fn line(id: &str, signs: &str, size: (f32, f32), weight: u8, color: Color) -> Rectangle {
+    let colons = signs.matches(':').count();
+
+    drawn_row(id, signs, size, &Set::of((signs.len() - colons).max(1), colons, size, weight), color, true)
+}
+
+fn drawn_row(id: &str, signs: &str, (width, height): (f32, f32), set: &Set, color: Color, counts: bool) -> Rectangle {
     // a one gets no wider than its height allows, or its flag looks like another digit
     let wide = |sign: char| match sign {
         ':' => set.stroke * 1.1,
@@ -256,7 +266,9 @@ pub fn row(id: &str, signs: &str, (width, height): (f32, f32), weight: u8, color
         _ => set.stroke + (set.digit - set.stroke) * share(sign),
     };
 
-    let whole: f32 = signs.chars().map(wide).sum::<f32>() + set.gap * signs.chars().count().saturating_sub(1) as f32;
+    let place_of = |sign: char| if counts && sign != ':' { set.digit } else { wide(sign) };
+
+    let whole: f32 = signs.chars().map(place_of).sum::<f32>() + set.gap * signs.chars().count().saturating_sub(1) as f32;
 
     let mut x = (width - whole) / 2.0;
 
@@ -279,15 +291,15 @@ pub fn row(id: &str, signs: &str, (width, height): (f32, f32), weight: u8, color
         // counted from the right, where the minutes are whatever the hour
         let place = signs.chars().count() - index;
 
-        let new = motion::fresh(&format!("{id} {place}"), &sign.to_string());
+        let new = if counts { 1.0 } else { motion::fresh(&format!("{id} {place}"), &sign.to_string()) };
 
-        let left = motion::glide(format!("{id} {place} x"), x, motion::STEADY);
+        let left = motion::glide(format!("{id} {place} x"), x, motion::STEADY) + ((place_of(sign) - size) / 2.0).round();
 
         let slot = Rectangle::new().width(size.max(1.0)).height(height).opacity(new).translate(left, (new - 1.0) * height * 0.12);
 
         parts.push(Box::new(slot.child(canvas)));
 
-        x += size + set.gap;
+        x += place_of(sign) + set.gap;
     }
 
     Rectangle::new().width(width).height(height).child(Stack::new(parts))
@@ -300,7 +312,7 @@ mod tests {
     #[test]
     fn four_digits_fill_the_box() {
         for weight in 1..=9 {
-            let set = Set::of(4, true, (400.0, 300.0), weight);
+            let set = Set::of(4, 1, (400.0, 300.0), weight);
 
             let whole = set.digit * 4.0 + set.stroke + set.gap * 4.0;
 
@@ -310,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_low_box_has_thinner_strokes() {
-        let (low, tall) = (Set::of(4, true, (400.0, 60.0), 7), Set::of(4, true, (400.0, 300.0), 7));
+        let (low, tall) = (Set::of(4, 1, (400.0, 60.0), 7), Set::of(4, 1, (400.0, 300.0), 7));
 
         assert!(low.stroke < tall.stroke && low.digit == tall.digit);
     }

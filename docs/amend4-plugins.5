@@ -7,9 +7,9 @@ amend4-plugins \- Lua plugins for amend4
 .I ~/.config/amend4/plugins/\fIname\fB/init.lua
 .SH DESCRIPTION
 A plugin is a Lua 5.4 script.
-It can put items on the bar, open a panel under them, add results to the launcher, have settings and answer commands.
-Three come with the shell, and the Plugins page of the settings adds them to the folder:
-.BR pomodoro ", " ssh " and " updates .
+It can put items on the bar, open a panel under them, put widgets on the desktop, draw over the whole screen, add results to the launcher, have settings and answer commands.
+Five come with the shell, and the Plugins page of the settings adds them to the folder:
+.BR newyear ", " pomodoro ", " snow ", " ssh " and " updates .
 .PP
 The folder is watched: a plugin starts when its file appears and starts again when the file is saved.
 A plugin in a folder of its own can load its other files with
@@ -120,6 +120,82 @@ Changes some of these.
 .TP
 .BR item:open() ", " item:close()
 Open and close the panel.
+.SH WIDGETS
+.TP
+.BI amend4.widget " { id, name, icon, width, view }"
+Puts a widget on the desktop, where it is moved, resized and hidden like the others.
+.I view()
+returns what is in it, made of the same pieces as a panel.
+It is called after every step of the plugin.
+.I id
+is needed when a plugin has several widgets.
+.SH SCENES
+.TP
+.BI amend4.scene " { ... }"
+Draws over every screen with a shader and returns the scene.
+Clicks go through it.
+.RS
+.TP
+.B shader
+A fragment shader in WGSL: its text, or the name of a file ending in
+.B .wgsl
+in the folder of the plugin.
+It is checked first, and a mistake in it is shown on the Plugins page.
+.TP
+.B layer
+.B front
+is over the windows,
+.B back
+is behind them, on the desktop.
+.TP
+.B values
+Up to 8 numbers for the shader.
+.TP
+.B visible
+Whether it is drawn. A scene that is hidden costs nothing.
+.TP
+.B id
+Needed when a plugin has several scenes.
+.RE
+.TP
+.BI scene:set " { ... }"
+Changes some of these.
+.TP
+.B scene:age()
+The seconds since it was last shown.
+.PP
+The shader has a function
+.B main
+that gets the place on the screen and returns the colour with its opacity:
+.PP
+.EX
+@fragment
+fn main(corner: Corner) -> @location(0) vec4<f32> {
+    let p = corner.uv * size;
+    return vec4<f32>(values[3].rgb, 0.2 * step(p.y, values[1].x));
+}
+.EE
+.PP
+.B size
+is the size of the screen in pixels, and
+.B values
+holds
+.RS
+.TP
+.B values[0]
+the time in seconds, the age of the scene, how many ledges there are, and 1 when the shell is dark
+.TP
+.BR values[1] ", " values[2]
+the 8 numbers of the plugin
+.TP
+.BR values[3] ", " values[4]
+the primary and the tertiary colour of the theme
+.TP
+.BR values[5] " to " values[15]
+the ledges, which are the edges of the bar, the dock and the widgets: the left end, the height on the screen, the width and the radius of the corners.
+The first is the lower edge of the screen.
+One that things can hang from has a radius below zero, which is \-1 minus the real one.
+.RE
 .SH PANELS
 A panel is made of pieces from
 .BR amend4.ui .
@@ -142,6 +218,10 @@ A card also has
 .TP
 .B ui.text
 .IR text ", " style " (" small ", " title ", " large "), " bold ", " size ", " color .
+.TP
+.B ui.digits
+Large drawn digits, as on the clock of the desktop:
+.IR text " of digits and colons, " width ", " height ", " size " for how heavy they are, from 1 to 9, " color .
 .TP
 .B ui.icon
 .IR icon ", " size ", " color .
@@ -216,6 +296,9 @@ with the time.
 .TP
 .B network
 .IR link " (" wifi ", " wired ", " other ", " offline "), " connected ", " name
+.TP
+.B weather
+.IR place ", " temperature ", " text ", " code ", " day ", " rain ", " snow
 .TP
 .B theme
 .IR mode ", " primary ", " secondary ", " tertiary ", " error ", " surface ", " text

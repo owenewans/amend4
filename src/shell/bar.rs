@@ -9,13 +9,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use amane::{
-    Align, Audio, Battery, Bluetooth, Button, Center, Color, Full, Image, Layer, LayerWindow, Link,
+    Align, Audio, Battery, Bluetooth, Button, Center, Color, Column, Full, Horizontal, Image, Layer, LayerWindow, Link,
     Monitor, Network, Notifications, Padding, Parent, Rectangle, Row, Scroll, Stack, Vertical, Widget,
     Workspaces, Zone, children,
 };
 
 use super::{arrange, frame};
-use crate::config::{Bar, BarItem, BarStyle, Edge, FrameColor, Numerals, Settings};
+use crate::config::{Bar, BarItem, BarStyle, Config, Edge, FrameColor, LayoutSign, Numerals, Settings};
 use crate::i18n::t;
 use crate::services::capture::{self, Recording, Shot};
 use crate::services::clock::Clock;
@@ -31,13 +31,14 @@ use crate::services::weather::{self, Weather};
 use crate::services::windows::{Compositor, Windows, compositor};
 use crate::services::{app_icon, own_symbol, window_name};
 use crate::panels::control;
+use crate::plugins::scene::{self, Ledge};
 use crate::plugins::{self, Plugins};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme, alpha, mix};
 use crate::ui::motion::{self, QUICK, STEADY, glide, spring};
 use crate::ui::shapes::{Side, inner_corner};
 use crate::ui::sky::sky;
-use crate::ui::{self, Items, SMALL, icon, icons, lit, small_ring, squeezed, strong, tap, tap_with, text, width_of};
+use crate::ui::{self, Items, SMALL, height_of, icon, icons, lit, small_ring, squeezed, strong, tap, tap_with, text, width_of};
 use crate::windows;
 
 /// How far a floating bar stays from the frame.
@@ -46,8 +47,9 @@ const FLOAT: f32 = 8.0;
 /// The space inside a group.
 const JOINT: f32 = 2.0;
 
-/// Room under the bar for the label of what the pointer rests on.
+/// Room for the label of what the pointer rests on, under the bar and beside an upright one.
 const LABELS: f32 = 72.0;
+const BESIDE: f32 = 440.0;
 
 /// The most and the least the sizes in the settings can be.
 pub const SMALLEST: f32 = 26.0;
@@ -80,14 +82,83 @@ impl Measures {
         }
     }
 
-    pub fn height(&self) -> f32 {
-        self.above + self.size + self.below
+}
+
+/// Whether the bar and the border are one piece here.
+fn covers(config: &Config) -> bool {
+    config.frame.color == FrameColor::Bar && matches!(config.bar.style, BarStyle::Hug | BarStyle::Panel)
+}
+
+/// How far from the edge of the screen something is that keeps this much space to it. A border in
+/// the way is a part of that space, so the bar looks the same with it and without it.
+fn from_edge(config: &Config, space: f32) -> f32 {
+    /// What is left between a button and a border it does not lie on.
+    const CLEAR: f32 = 6.0;
+
+    let thick = frame::thickness(config);
+
+    match config.bar.style {
+        BarStyle::Float => thick + FLOAT + space,
+        _ if thick <= 0.0 || covers(config) => space,
+        _ => space.max(thick + CLEAR),
     }
+}
+
+/// Where the buttons begin and where the bar ends, counted from the edge it is at.
+pub fn depth(config: &Config) -> (f32, f32) {
+    let m = Measures::of(&config.bar);
+
+    let (near, far) = if config.bar.edge == Edge::Bottom { (m.below, m.above) } else { (m.above, m.below) };
+
+    let line = from_edge(config, near);
+
+    (line, (line + m.size + far).max(frame::thickness(config)))
+}
+
+/// What the bar and the border take from every side of the screen.
+#[derive(Clone, Copy)]
+pub struct Around {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+pub fn around() -> Around {
+    let settings = Settings::read();
+    let config = &settings.config;
+
+    let thick = frame::thickness(config);
+    let (_, deep) = depth(config);
+
+    let side = |edge: Edge| if config.bar.edge == edge { deep } else { thick };
+
+    Around { left: side(Edge::Left), top: side(Edge::Top), right: side(Edge::Right), bottom: side(Edge::Bottom) }
+}
+
+pub fn edge() -> Edge {
+    Settings::read().config.bar.edge
 }
 
 thread_local! {
     /// How tall the buttons are that are being drawn.
     static SIZE: Cell<f32> = const { Cell::new(32.0) };
+
+    /// Whether they stand on top of each other.
+    static UPRIGHT: Cell<bool> = const { Cell::new(false) };
+}
+
+fn upright() -> bool {
+    UPRIGHT.get()
+}
+
+/// Puts what is in one button in a line, along the bar.
+fn strung(items: Items, gap: f32) -> Row {
+    if upright() {
+        Row::new(vec![Box::new(Column::new(items).gap(gap / 2.0).align(Center))])
+    } else {
+        Row::new(items).gap(gap).align(Center)
+    }
 }
 
 fn size() -> f32 {
@@ -103,17 +174,19 @@ fn letters() -> f32 {
     (size() * 0.44).round().clamp(SMALL, 18.0)
 }
 
-/// The space the bar takes from its edge, frame included.
-pub fn thickness() -> f32 {
-    let settings = Settings::read();
+/// Tells the plugins that draw over the screen where the bar ends: each piece as where it begins,
+/// how far it reaches into the screen, how long it is and how round.
+fn note_ledges(output: &str, config: &Config, screen: (f32, f32), pieces: &[Option<(f32, f32, f32, f32)>; 3]) {
+    let ledges = pieces.iter().flatten().filter_map(|&(x, end, width, radius)| {
+        Some(match config.bar.edge {
+            Edge::Top => Ledge { x, y: end, width, radius, hangs: true },
+            // the lower edge of the screen is told by the shell itself
+            Edge::Bottom if radius > 0.0 => Ledge { x, y: screen.1 - end, width, radius, hangs: false },
+            _ => return None,
+        })
+    });
 
-    let gap = if settings.config.bar.style == BarStyle::Float { FLOAT } else { 0.0 };
-
-    frame::thickness(&settings.config) + Measures::of(&settings.config.bar).height() + gap
-}
-
-pub fn at_bottom() -> bool {
-    Settings::read().config.bar.edge == Edge::Bottom
+    scene::note(output, "bar", ledges.collect());
 }
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
@@ -124,43 +197,49 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let bar = &config.bar;
 
     let m = Measures::of(bar);
-    let deep = m.height();
 
     SIZE.set(m.size);
+    UPRIGHT.set(bar.edge.upright());
 
     let (thick, radius) = (frame::thickness(config), frame::radius(config));
 
-    let bottom = bar.edge == Edge::Bottom;
-    let width = monitor.width as f32;
+    let edge = bar.edge;
+    let screen = (monitor.width as f32, monitor.height as f32);
 
-    let float = if bar.style == BarStyle::Float { FLOAT } else { 0.0 };
+    // the bar goes along this, wherever it is
+    let width = if edge.upright() { screen.1 } else { screen.0 };
 
-    let reserved = thick + float + deep;
-    let height = reserved + radius.max(LABELS);
+    // where the buttons are, and where the bar ends
+    let (line, reserved) = depth(config);
+
+    let height = reserved + radius.max(if edge.upright() { BESIDE } else { LABELS });
 
     let ground = frame::ground(&c, config);
 
     // a border in the colour of the bar grows out of it, any other one goes around it
     let grown = thick > 0.0 && config.frame.color == FrameColor::Bar;
 
-    // everything is placed for a bar on top, and flipped for one at the bottom
+    // everything is placed for a bar on top, and turned for the other edges
     let place = |x: f32, y: f32, w: f32, h: f32| {
-        let y = if bottom { height - y - h } else { y };
+        let (x, y, w, h) = match edge {
+            Edge::Top => (x, y, w, h),
+            Edge::Bottom => (x, height - y - h, w, h),
+            Edge::Left => (y, x, h, w),
+            Edge::Right => (height - y - h, x, h, w),
+        };
 
         Rectangle::new().width(w).height(h).translate(x, y)
     };
 
-    let side = |top: Side, below: Side| if bottom { below } else { top };
-
     let corner = |x: f32, y: f32, size: f32, side: Side, color: Color| {
-        place(x, y, size, size).child(inner_corner(size, side, color))
+        place(x, y, size, size).child(inner_corner(size, turned(side, edge), color))
     };
 
     let (from, to) = (thick, width - thick);
 
     // where the bar itself starts, which covers the border when the two are one piece
     let (outer, top) = if grown { (0.0, 0.0) } else { (from, from) };
-    let whole = from + deep - top;
+    let whole = reserved - top;
 
     // while the bar is rearranged, the editor draws what is on it
     let nothing: &[BarItem] = &[];
@@ -173,8 +252,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let parts: [&[BarItem]; 3] = if arranged { [nothing; 3] } else { [&bar.left, &bar.center, &bar.right] };
 
-    let inset = m.sides + float;
-    let ends = (from + inset, to - inset);
+    let inset = from_edge(config, m.sides);
+    let ends = (inset, width - inset);
 
     let [left, center, right] = fitting(&c, monitor, parts, ends.1 - ends.0, &m);
 
@@ -200,17 +279,12 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let (left_width, center_width, right_width) = (left.width, center.width, right.width);
 
-    let top_left = || side(Side::TopLeft, Side::BottomLeft);
-    let top_right = || side(Side::TopRight, Side::BottomRight);
-
-    let near = if bottom { m.below } else { m.above };
-
     // what stands outside the shape of a style gets a pill, or it is lost on a bright wallpaper
     let around = m.above.min(m.below).min(3.0);
 
     let pill = |x: f32, width: f32| {
         (width > 1.0).then(|| {
-            let (x, y) = (x - around, from + near - around);
+            let (x, y) = (x - around, line - around);
 
             Box::new(place(x, y, width + around * 2.0, m.size + around * 2.0).radius(Full).fill(ground))
         })
@@ -224,15 +298,38 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let mut layers: Items = Vec::new();
 
+    note_ledges(&monitor.name, config, screen, &{
+        let end = line + m.size + around;
+
+        let pills = [(starts[0], left_width), (starts[1], center_width), (starts[2], right_width)].map(|(x, wide)| {
+            (wide > 1.0).then_some((x - around, end, wide + around * 2.0, m.size / 2.0 + around))
+        });
+
+        let hung = |x: f32, wide: f32| Some((x, reserved, wide, 20.0));
+
+        match bar.style {
+            BarStyle::Hug => [Some((from + radius, reserved, to - from - radius * 2.0, 0.0)), None, None],
+            BarStyle::Panel => [Some((from, reserved, to - from, 0.0)), None, None],
+            BarStyle::Float => [Some((from + FLOAT, reserved, to - from - FLOAT * 2.0, (reserved - from - FLOAT) / 2.0)), None, None],
+            BarStyle::Islands => pills,
+            BarStyle::Notch => [pills[0], pills[1].and_then(|_| hung(starts[1] - ROOM, center_width + ROOM * 2.0)), pills[2]],
+            BarStyle::SplitHug => {
+                let (left_end, right_start) = (starts[0] + left_width + ROOM, starts[2] - ROOM);
+
+                [hung(from + radius, left_end - from - radius), pills[1], hung(right_start, to - radius - right_start)]
+            }
+        }
+    });
+
     match bar.style {
         BarStyle::Hug => {
             layers.push(Box::new(place(outer, top, width - outer * 2.0, whole).fill(ground)));
-            layers.push(Box::new(corner(from, from + deep, radius, top_left(), ground)));
-            layers.push(Box::new(corner(to - radius, from + deep, radius, top_right(), ground)));
+            layers.push(Box::new(corner(from, reserved, radius, Side::TopLeft, ground)));
+            layers.push(Box::new(corner(to - radius, reserved, radius, Side::TopRight, ground)));
         }
         BarStyle::Panel => layers.push(Box::new(place(outer, top, width - outer * 2.0, whole).fill(ground))),
         BarStyle::Float => {
-            layers.push(Box::new(place(from + FLOAT, from + FLOAT, to - from - FLOAT * 2.0, deep).radius(Full).fill(ground)));
+            layers.push(Box::new(place(from + FLOAT, from + FLOAT, to - from - FLOAT * 2.0, reserved - from - FLOAT).radius(Full).fill(ground)));
 
             bordered = true;
         }
@@ -251,9 +348,9 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             if center_width > 1.0 {
                 let (x, wide) = (starts[1] - ROOM, center_width + ROOM * 2.0);
 
-                layers.push(Box::new(hanging(place(x, from, wide, deep), bottom, true, true).fill(ground)));
-                layers.push(Box::new(corner(x - radius, from, radius, top_right(), ground)));
-                layers.push(Box::new(corner(x + wide, from, radius, top_left(), ground)));
+                layers.push(Box::new(hanging(place(x, from, wide, reserved - from), edge, true, true).fill(ground)));
+                layers.push(Box::new(corner(x - radius, from, radius, Side::TopRight, ground)));
+                layers.push(Box::new(corner(x + wide, from, radius, Side::TopLeft, ground)));
             }
 
             bordered = true;
@@ -261,13 +358,13 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         BarStyle::SplitHug => {
             let (left_end, right_start) = (starts[0] + left_width + ROOM, starts[2] - ROOM);
 
-            layers.push(Box::new(hanging(place(outer, top, left_end - outer, whole), bottom, false, true).fill(ground)));
-            layers.push(Box::new(corner(left_end, from, radius, top_left(), ground)));
-            layers.push(Box::new(corner(from, from + deep, radius, top_left(), ground)));
+            layers.push(Box::new(hanging(place(outer, top, left_end - outer, whole), edge, false, true).fill(ground)));
+            layers.push(Box::new(corner(left_end, from, radius, Side::TopLeft, ground)));
+            layers.push(Box::new(corner(from, reserved, radius, Side::TopLeft, ground)));
 
-            layers.push(Box::new(hanging(place(right_start, top, width - outer - right_start, whole), bottom, true, false).fill(ground)));
-            layers.push(Box::new(corner(right_start - radius, from, radius, top_right(), ground)));
-            layers.push(Box::new(corner(to - radius, from + deep, radius, top_right(), ground)));
+            layers.push(Box::new(hanging(place(right_start, top, width - outer - right_start, whole), edge, true, false).fill(ground)));
+            layers.push(Box::new(corner(right_start - radius, from, radius, Side::TopRight, ground)));
+            layers.push(Box::new(corner(to - radius, reserved, radius, Side::TopRight, ground)));
 
             if grown {
                 layers.push(Box::new(place(left_end, 0.0, (right_start - left_end).max(1.0), thick).fill(ground)));
@@ -287,8 +384,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         layers.push(Box::new(place(0.0, thick, thick, reserved - thick).fill(paint)));
         layers.push(Box::new(place(to, thick, thick, reserved - thick).fill(paint)));
 
-        layers.push(Box::new(corner(from, from, radius, top_left(), paint)));
-        layers.push(Box::new(corner(to - radius, from, radius, top_right(), paint)));
+        layers.push(Box::new(corner(from, from, radius, Side::TopLeft, paint)));
+        layers.push(Box::new(corner(to - radius, from, radius, Side::TopRight, paint)));
     }
 
     // a right click beside the items is meant for the bar itself
@@ -299,8 +396,6 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             Panels::show_here(Panel::BarMenu, &output);
         }
     })));
-
-    let line = from + float + near;
 
     // what is on its way out, and the labels, go last: amane tells the parts of a window apart by
     // their number, and a click is lost when that changes while the button is down
@@ -330,9 +425,12 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
                 let (wide, tall) = (width_of(&label), ui::height_of(&label));
 
-                let x = (x + (piece.width - wide) / 2.0).min(to - wide - 4.0).max(from + 4.0).round();
+                // along the bar and away from it, whichever way the bar goes
+                let (long, deep) = if edge.upright() { (tall, wide) } else { (wide, tall) };
 
-                labels.push(Box::new(place(x, from + float + deep + 6.0 - 4.0 * (1.0 - amount), wide, tall).opacity(amount).child(label)));
+                let x = (x + (piece.width - long) / 2.0).min(to - long - 4.0).max(from + 4.0).round();
+
+                labels.push(Box::new(place(x, reserved + 6.0 - 4.0 * (1.0 - amount), long, deep).opacity(amount).child(label)));
             }
 
             layers.push(Box::new(place(x, line, piece.width.max(1.0), m.size).child(pill_of(segment, piece.width, piece.ends, piece.here))));
@@ -342,17 +440,32 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     layers.extend(gone);
     layers.extend(labels);
 
-    let strip = amane::InputArea {
-        x: 0,
-        y: if bottom { (height - reserved) as i32 } else { 0 },
-        width: monitor.width as i32,
-        height: reserved as i32,
+    let far = (height - reserved) as i32;
+
+    let (x, y) = match edge {
+        Edge::Top | Edge::Left => (0, 0),
+        Edge::Bottom => (0, far),
+        Edge::Right => (far, 0),
     };
 
-    LayerWindow::new()
-        .width(Full)
-        .height(height)
-        .anchor_vertical(if bottom { Vertical::Bottom } else { Vertical::Top })
+    let (along, across) = (width as i32, reserved as i32);
+
+    let strip = if edge.upright() {
+        amane::InputArea { x, y, width: across, height: along }
+    } else {
+        amane::InputArea { x, y, width: along, height: across }
+    };
+
+    let window = LayerWindow::new();
+
+    let window = match edge {
+        Edge::Top => window.width(Full).height(height).anchor_vertical(Vertical::Top),
+        Edge::Bottom => window.width(Full).height(height).anchor_vertical(Vertical::Bottom),
+        Edge::Left => window.width(height).height(Full).anchor_horizontal(Horizontal::Left),
+        Edge::Right => window.width(height).height(Full).anchor_horizontal(Horizontal::Right),
+    };
+
+    window
         .layer(Layer::Top)
         .space(Zone::Reserve)
         .reserve(reserved)
@@ -361,16 +474,31 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .child(Stack::new(layers).width(Parent).height(Parent))
 }
 
-/// Rounds the corners that hang into the screen.
-fn hanging(rectangle: Rectangle, bottom: bool, left: bool, right: bool) -> Rectangle {
+/// A corner of a bar on top, where it is once the bar is at this edge.
+fn turned(side: Side, edge: Edge) -> Side {
+    match (edge, side) {
+        (Edge::Top, side) => side,
+        (Edge::Bottom, Side::TopLeft) | (Edge::Left, Side::TopRight) => Side::BottomLeft,
+        (Edge::Bottom, Side::TopRight) | (Edge::Right, Side::TopRight) => Side::BottomRight,
+        (Edge::Bottom, Side::BottomLeft) | (Edge::Left, Side::TopLeft) => Side::TopLeft,
+        (Edge::Bottom, Side::BottomRight) | (Edge::Left, Side::BottomLeft) | (Edge::Right, Side::TopLeft) => Side::TopRight,
+        (Edge::Left, Side::BottomRight) => Side::BottomRight,
+        (Edge::Right, Side::BottomLeft) => Side::TopLeft,
+        (Edge::Right, Side::BottomRight) => Side::BottomLeft,
+    }
+}
+
+/// Rounds the corners that hang into the screen, at the beginning and at the end.
+fn hanging(rectangle: Rectangle, edge: Edge, first: bool, last: bool) -> Rectangle {
     const RADIUS: f32 = 20.0;
 
-    let (left, right) = (if left { RADIUS } else { 0.0 }, if right { RADIUS } else { 0.0 });
+    let (first, last) = (if first { RADIUS } else { 0.0 }, if last { RADIUS } else { 0.0 });
 
-    if bottom {
-        rectangle.radius_top_left(left).radius_top_right(right)
-    } else {
-        rectangle.radius_bottom_left(left).radius_bottom_right(right)
+    match edge {
+        Edge::Top => rectangle.radius_bottom_left(first).radius_bottom_right(last),
+        Edge::Bottom => rectangle.radius_top_left(first).radius_top_right(last),
+        Edge::Left => rectangle.radius_top_right(first).radius_bottom_right(last),
+        Edge::Right => rectangle.radius_top_left(first).radius_bottom_left(last),
     }
 }
 
@@ -410,6 +538,7 @@ type Press = Box<dyn Fn(Button)>;
 /// One button of a group.
 struct Segment {
     id: String,
+    /// How long it is along the bar.
     width: f32,
     content: Box<dyn Widget>,
     fill: Color,
@@ -423,8 +552,9 @@ struct Segment {
 
 impl Segment {
     fn new(c: &Scheme, id: String, content: impl Widget + 'static) -> Self {
-        // one icon makes a segment a little wider than tall, more than that gets room at both ends
-        let width = (width_of(&content) + sign()).max(size() + 6.0);
+        // one icon makes a segment a little longer than deep, more than that gets room at both ends
+        let width = if upright() { height_of(&content) + sign() * 0.7 } else { width_of(&content) + sign() };
+        let width = width.max(size() + if upright() { 2.0 } else { 6.0 }).round();
 
         Self {
             id,
@@ -492,7 +622,10 @@ type Groups = Vec<Vec<Segment>>;
 
 /// One item by itself as it looks in the bar, for the editor. Nothing when it has nothing to show.
 pub fn sample(c: &Scheme, output: &str, item: BarItem) -> Option<Row> {
-    SIZE.set(Measures::of(&Settings::read().config.bar).size);
+    let bar = Settings::read().config.bar.clone();
+
+    SIZE.set(Measures::of(&bar).size);
+    UPRIGHT.set(bar.edge.upright());
 
     let segments: Vec<Segment> =
         if is_status(item) { status(c, output, &[item]).into_iter().collect() } else { build(c, output, item, &Room::LEAST) };
@@ -507,7 +640,9 @@ pub fn sample(c: &Scheme, output: &str, item: BarItem) -> Option<Row> {
         Box::new(pill_of(segment, width, (end(index == 0), end(index == last)), 1.0)) as Box<dyn Widget>
     });
 
-    Some(Row::new(row.collect()).gap(JOINT).align(Center))
+    let row = row.collect();
+
+    Some(if upright() { Row::new(vec![Box::new(Column::new(row).gap(JOINT))]) } else { Row::new(row).gap(JOINT).align(Center) })
 }
 
 pub fn name_of(item: BarItem) -> String {
@@ -535,6 +670,7 @@ pub fn name_of(item: BarItem) -> String {
         BarItem::Power => t("Power", "Питание"),
         BarItem::Todo => t("To-do", "Дела"),
         BarItem::Clipboard => t("Clipboard", "Буфер обмена"),
+        BarItem::Microphone => t("Microphone", "Микрофон"),
         BarItem::Plugin(name) => return plugins::item_name(name),
     };
 
@@ -566,6 +702,7 @@ pub fn symbol_of(item: BarItem) -> String {
         BarItem::Power => icons::POWER_SETTINGS_NEW,
         BarItem::Todo => icons::CHECKLIST,
         BarItem::Clipboard => icons::CONTENT_PASTE,
+        BarItem::Microphone => icons::MIC,
         BarItem::Plugin(name) => return plugins::item_symbol(name),
     };
 
@@ -581,15 +718,26 @@ fn plugin(c: &Scheme, output: &str, name: &'static str) -> Option<Segment> {
 
     let mut row: Items = plugins::sign(c, item, sign(), ink).into_iter().collect();
 
+    let mut label = item.label.clone();
+
     if !item.text.is_empty() {
-        row.push(Box::new(strong(item.text.as_str(), letters(), ink)));
+        let words = strong(item.text.as_str(), letters(), ink);
+
+        if !upright() || width_of(&words) <= size() - 4.0 {
+            row.push(Box::new(words));
+        } else if row.is_empty() {
+            row.push(Box::new(on_its_side(words)));
+        } else if !label.contains(&item.text) {
+            // the sign stands for it, and the label says the rest
+            label = if label.is_empty() { item.text.clone() } else { format!("{label}: {}", item.text) };
+        }
     }
 
     if row.is_empty() {
         return None;
     }
 
-    let mut segment = Segment::new(c, format!("{output} plugin {name}"), Row::new(row).gap(6.0).align(Center)).label(item.label.as_str());
+    let mut segment = Segment::new(c, format!("{output} plugin {name}"), strung(row, 6.0)).label(label);
 
     let (has_panel, clicks) = (item.panel.is_some(), item.clicks);
 
@@ -627,6 +775,16 @@ fn plugin(c: &Scheme, output: &str, name: &'static str) -> Option<Segment> {
     }
 
     Some(segment)
+}
+
+/// Words that go up along an upright bar.
+fn on_its_side(words: amane::Text) -> Rectangle {
+    let (wide, tall) = (width_of(&words).ceil(), height_of(&words));
+
+    // it is turned around its middle
+    let lying = Rectangle::new().width(wide).height(tall).child(words).rotate(-90.0).translate((tall - wide) / 2.0, (wide - tall) / 2.0);
+
+    Rectangle::new().width(tall).height(wide).child(Stack::new(children![lying]))
 }
 
 /// The most room that names of no fixed length may take.
@@ -980,21 +1138,25 @@ fn pill_of(segment: Segment, width: f32, ends: (f32, f32), here: f32) -> Rectang
     let fill = motion::color(&format!("bar fill {id}"), fill);
     let fill = if press.is_some() { lit(&id, fill, ink) } else { fill };
 
-    let content = Rectangle::new()
-        .width(room)
-        .height(size)
-        .align_child(Center, Center)
-        .child(Row::new(vec![content]).align(Center));
+    let holder = if upright() { Rectangle::new().width(size).height(room) } else { Rectangle::new().width(room).height(size) };
 
-    let content = if here < 1.0 { content.opacity(here) } else { content };
+    let holder = holder.align_child(Center, Center).child(Row::new(vec![content]).align(Center));
 
-    let mut body = Rectangle::new()
-        .width(width.max(1.0))
-        .height(size)
-        .radius_top_left(corner(ends.0))
-        .radius_bottom_left(corner(ends.0))
-        .radius_top_right(corner(ends.1))
-        .radius_bottom_right(corner(ends.1))
+    let content = if here < 1.0 { holder.opacity(here) } else { holder };
+
+    let (first, last) = (corner(ends.0), corner(ends.1));
+
+    let body = if upright() {
+        let body = Rectangle::new().width(size).height(width.max(1.0));
+
+        body.radius_top_left(first).radius_top_right(first).radius_bottom_left(last).radius_bottom_right(last)
+    } else {
+        let body = Rectangle::new().width(width.max(1.0)).height(size);
+
+        body.radius_top_left(first).radius_bottom_left(first).radius_top_right(last).radius_bottom_right(last)
+    };
+
+    let mut body = body
         .fill(if here < 1.0 { alpha(fill, here) } else { fill })
         .align_child(Center, Center)
         .child(content);
@@ -1086,6 +1248,8 @@ fn build(c: &Scheme, output: &str, item: BarItem, room: &Room) -> Vec<Segment> {
                 .label(t("Clipboard", "Буфер обмена"))
                 .opens(c, output, Panel::Clipboard),
         ],
+        // has a volume of its own, so it is no part of the button for the others
+        BarItem::Microphone => one(status(c, output, &[item])),
         // these are drawn together by `status`
         BarItem::Volume | BarItem::Network | BarItem::Bluetooth | BarItem::Battery => Vec::new(),
     }
@@ -1209,10 +1373,12 @@ fn workspaces(c: &Scheme, output: &str) -> Option<Segment> {
 
         let (target, index) = (slot.id, slot.index);
 
+        let (across, down) = if upright() { (cell, width) } else { (width, cell) };
+
         cells.push(Box::new(tap(
             Rectangle::new()
-                .width(width)
-                .height(cell)
+                .width(across)
+                .height(down)
                 .padding(Padding { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 })
                 .child(
                     Rectangle::new()
@@ -1230,7 +1396,7 @@ fn workspaces(c: &Scheme, output: &str) -> Option<Segment> {
 
     let order: Vec<(Option<i64>, u32)> = slots.iter().map(|slot| (slot.id, slot.index)).collect();
 
-    let mut segment = Segment::new(c, format!("{output} workspaces"), Row::new(cells)).scroll(move |scroll| {
+    let mut segment = Segment::new(c, format!("{output} workspaces"), strung(cells, 0.0)).scroll(move |scroll| {
         let Some(active) = active else {
             return;
         };
@@ -1270,18 +1436,18 @@ fn active_window(c: &Scheme, output: &str, room: &Room) -> Option<Segment> {
 
     let known = app_icon(&apps, &window.app).is_some() || own_symbol(&window.app).is_some();
 
-    if known || room.window < 1.0 {
+    if known || room.window < 1.0 || upright() {
         row.push(Box::new(ui::app(c, &window.app, sign())));
     }
 
     let id = format!("{output} window");
 
-    if room.window >= 1.0 {
+    if room.window >= 1.0 && !upright() {
         row.push(Box::new(line(&id, strong(name.as_str(), letters(), c.on_surface), name.as_str(), room.window)));
     }
 
     Some(
-        Segment::new(c, id, Row::new(row).gap(8.0).align(Center))
+        Segment::new(c, id, strung(row, 8.0))
             .label(clipped(&window.title, 60))
             .opens(c, output, Panel::Windows),
     )
@@ -1315,12 +1481,10 @@ fn weather_item(c: &Scheme, output: &str) -> Option<Segment> {
     let weather = Weather::read();
     let now = weather.forecast.as_ref()?;
 
-    let row = Row::new(children![
-        sky(c, now.code, now.day, sign() + 2.0),
-        strong(weather::degrees(now.temperature), letters(), c.on_surface),
-    ])
-    .gap(6.0)
-    .align(Center);
+    let row = strung(
+        children![sky(c, now.code, now.day, sign() + 2.0), strong(weather::degrees(now.temperature), letters(), c.on_surface)],
+        6.0,
+    );
 
     Some(
         Segment::new(c, format!("{output} weather"), row)
@@ -1334,7 +1498,7 @@ fn resources(c: &Scheme, output: &str) -> Segment {
 
     let around = size() - 6.0;
 
-    let part = |symbol: &str, value: f32| {
+    let part = |symbol: &str, value: f32| -> Box<dyn Widget> {
         let front = if value > 0.9 { c.error } else { c.primary };
 
         let ring = Stack::new(children![
@@ -1344,19 +1508,29 @@ fn resources(c: &Scheme, output: &str) -> Segment {
         .width(around)
         .height(around);
 
+        if upright() {
+            return Box::new(ring);
+        }
+
         let number = Rectangle::new().width(30.0).height(sign()).align_child(Align::Start, Center);
 
-        Row::new(children![ring, number.child(strong(format!("{:.0}%", value * 100.0), SMALL, c.on_surface))])
-            .gap(5.0)
-            .align(Center)
+        Box::new(
+            Row::new(children![ring, number.child(strong(format!("{:.0}%", value * 100.0), SMALL, c.on_surface))])
+                .gap(5.0)
+                .align(Center),
+        )
     };
 
-    let row = Row::new(children![part(icons::MEMORY, stats.cpu), part(icons::MEMORY_ALT, stats.memory())]).gap(6.0);
+    let row = strung(vec![part(icons::MEMORY, stats.cpu), part(icons::MEMORY_ALT, stats.memory())], 6.0);
 
     let mut segment = Segment::new(c, format!("{output} resources"), row)
         .opens(c, output, Panel::Resources);
 
     segment.width -= 8.0;
+
+    if upright() {
+        segment = segment.label(format!("{:.0}%, {:.0}%", stats.cpu * 100.0, stats.memory() * 100.0));
+    }
 
     segment
 }
@@ -1400,21 +1574,26 @@ fn media(c: &Scheme, output: &str, room: &Room) -> Vec<Segment> {
 
     let id = format!("{output} media");
 
-    let mut row: Items = vec![
-        Box::new(cover),
-        Box::new(line(&id, strong(media.title(), letters(), c.on_surface), media.title(), room.title)),
-    ];
+    let mut row: Items = vec![Box::new(cover)];
 
-    if !media.artist().is_empty() && room.artist >= 1.0 {
+    if !upright() {
+        row.push(Box::new(line(&id, strong(media.title(), letters(), c.on_surface), media.title(), room.title)));
+    }
+
+    if !media.artist().is_empty() && room.artist >= 1.0 && !upright() {
         let artist = text(media.artist(), letters(), c.on_surface_variant);
 
         row.push(Box::new(line(&format!("{id} artist"), artist, media.artist(), room.artist)));
     }
 
-    let mut song = Segment::new(c, id, Row::new(row).gap(8.0).align(Center)).opens(c, output, Panel::Media);
+    let mut song = Segment::new(c, id, strung(row, 8.0)).opens(c, output, Panel::Media);
 
     // the cover sits as close to the end as it does to the top
-    song.width -= 6.0;
+    song.width = if upright() { around + 4.0 } else { song.width - 6.0 };
+
+    if upright() {
+        song = song.label(clipped(&[media.title(), media.artist()].iter().filter(|part| !part.is_empty()).map(|part| part.to_string()).collect::<Vec<_>>().join(", "), 60));
+    }
 
     let control = |name: &str, symbol: &str, action: fn()| {
         Segment::new(c, format!("{output} {name}"), icon(symbol, sign() + 2.0, c.on_surface)).press(move |_| action())
@@ -1449,13 +1628,15 @@ fn visualizer(c: &Scheme, output: &str) -> Option<Segment> {
     let bars: Items = bands
         .iter()
         .map(|level| {
-            let height = 3.0 + level.powf(1.4) * (sign() - 1.0);
+            let long = 3.0 + level.powf(1.4) * (sign() - 1.0);
 
-            Box::new(Rectangle::new().width(3.0).height(height).radius(1.5).fill(c.primary)) as Box<dyn Widget>
+            let (width, height) = if upright() { (long, 3.0) } else { (3.0, long) };
+
+            Box::new(Rectangle::new().width(width).height(height).radius(1.5).fill(c.primary)) as Box<dyn Widget>
         })
         .collect();
 
-    Some(Segment::new(c, format!("{output} visualizer"), Row::new(bars).gap(3.0).align(Center)))
+    Some(Segment::new(c, format!("{output} visualizer"), strung(bars, if upright() { 6.0 } else { 3.0 })))
 }
 
 fn record(c: &Scheme, output: &str) -> Segment {
@@ -1471,9 +1652,11 @@ fn record(c: &Scheme, output: &str) -> Segment {
 
     let ink = c.on_error_container;
 
-    let row = Row::new(children![icon(icons::STOP, sign(), ink), strong(time_text(recording.elapsed()), SMALL, ink)])
-        .gap(5.0)
-        .align(Center);
+    let mut row: Items = vec![Box::new(icon(icons::STOP, sign(), ink))];
+
+    row.extend(in_lines(&time_text(recording.elapsed())).into_iter().map(|part| Box::new(strong(part, SMALL, ink)) as Box<dyn Widget>));
+
+    let row = strung(row, 5.0);
 
     let mut segment =
         Segment::new(c, id, row).colored((c.error_container, ink)).press(|_| capture::toggle_recording(false));
@@ -1487,9 +1670,19 @@ fn layout(c: &Scheme, output: &str) -> Option<Segment> {
     let layout = Layout::read();
     let name = layout.name()?;
 
-    let short = strong(layout::short(name), letters(), c.on_surface);
+    let flag = if Settings::read().config.bar.layout == LayoutSign::Flag { ui::flags::of(name) } else { None };
 
-    Some(Segment::new(c, format!("{output} layout"), short).label(name).press(|_| Layout::next()))
+    let content: Box<dyn Widget> = match flag {
+        Some(flag) => Box::new(ui::tint::picture(c, &flag, sign() + 2.0)),
+        None => Box::new(strong(layout::short(name), letters(), c.on_surface)),
+    };
+
+    Some(Segment::new(c, format!("{output} layout"), Row::new(vec![content])).label(name).press(|_| Layout::next()))
+}
+
+/// A time as it is, or on an upright bar one part of it over the other.
+fn in_lines(time: &str) -> Vec<String> {
+    if upright() { time.split([':', ' ']).map(String::from).collect() } else { vec![String::from(time)] }
 }
 
 /// The monitors whose tray is unfolded.
@@ -1543,7 +1736,7 @@ fn tray_items(c: &Scheme, output: &str) -> Vec<Segment> {
 
     if folds && !tray.items.is_empty() {
         // it points to where the icons come out, and back once they are there
-        let turn = spring(format!("{output} tray turn"), if open { 180.0 } else { 0.0 });
+        let turn = spring(format!("{output} tray turn"), if open { 180.0 } else { 0.0 }) + if upright() { 90.0 } else { 0.0 };
 
         let calls = !open && tray.items.iter().any(|item| item.wants_attention);
 
@@ -1604,19 +1797,29 @@ fn status(c: &Scheme, output: &str, items: &[BarItem]) -> Option<Segment> {
                     format!("{} {}%", t("Volume", "Громкость"), audio.volume())
                 });
             }
+            BarItem::Microphone => {
+                let (muted, ink) = if audio.microphone_muted() { (true, c.on_surface_variant) } else { (false, c.on_surface) };
+
+                row.push(Box::new(icon(ui::microphone_icon(muted), sign(), ink)));
+
+                says.push(if muted {
+                    String::from(t("Microphone off", "Микрофон выключен"))
+                } else {
+                    format!("{} {}%", t("Microphone", "Микрофон"), audio.microphone_volume())
+                });
+            }
             BarItem::Battery if battery.present() => {
                 let low = battery.percent() <= 15 && !battery.charging();
 
                 let ink = if low { c.error } else { c.on_surface };
 
-                row.push(Box::new(
-                    Row::new(children![
-                        icon(ui::battery_icon(battery.percent(), battery.charging()), sign(), ink),
-                        strong(format!("{}%", battery.percent()), SMALL, ink),
-                    ])
-                    .gap(3.0)
-                    .align(Center),
-                ));
+                // a hundred and the sign after it are wider than an upright bar
+                let share = if upright() { battery.percent().to_string() } else { format!("{}%", battery.percent()) };
+
+                row.push(Box::new(strung(
+                    children![icon(ui::battery_icon(battery.percent(), battery.charging()), sign(), ink), strong(share, SMALL, ink)],
+                    3.0,
+                )));
             }
             _ => {}
         }
@@ -1630,22 +1833,24 @@ fn status(c: &Scheme, output: &str, items: &[BarItem]) -> Option<Segment> {
 
     // one that stands by itself is about nothing else
     let page = match items {
-        [BarItem::Volume] => control::Page::Sound,
+        [BarItem::Volume | BarItem::Microphone] => control::Page::Sound,
         [BarItem::Bluetooth] => control::Page::Bluetooth,
         _ => control::Page::Main,
     };
 
     let id = format!("{output} status {}", items[0].key());
 
-    let mut segment = Segment::new(c, id.clone(), Row::new(row).gap(10.0).align(Center)).label(clipped(&says.join(", "), 60));
+    let mut segment = Segment::new(c, id.clone(), strung(row, 10.0)).label(clipped(&says.join(", "), 60));
 
     if !pressed().starts_with(&format!("{output} status")) || pressed() == id {
         segment = segment.opens(c, output, Panel::Control);
     }
 
+    let microphone = items == [BarItem::Microphone];
+
     let segment = segment.press(move |button| {
         if button != Button::Left {
-            return Audio::toggle_mute();
+            return if microphone { Audio::toggle_microphone_mute() } else { Audio::toggle_mute() };
         }
 
         Panels::toggle(Panel::Control, &target);
@@ -1655,11 +1860,19 @@ fn status(c: &Scheme, output: &str, items: &[BarItem]) -> Option<Segment> {
         }
     });
 
-    Some(if items.contains(&BarItem::Volume) {
-        segment.scroll(|scroll: Scroll| {
+    Some(if microphone || items.contains(&BarItem::Volume) {
+        segment.scroll(move |scroll: Scroll| {
             let step = if scroll.y < 0.0 { 5 } else { -5 };
 
-            Audio::set_volume((i32::from(held::<Audio>().volume()) + step).clamp(0, 100) as u8);
+            let louder = |now: u8| (i32::from(now) + step).clamp(0, 100) as u8;
+
+            let audio = held::<Audio>();
+
+            if microphone {
+                Audio::set_microphone_volume(louder(audio.microphone_volume()));
+            } else {
+                Audio::set_volume(louder(audio.volume()));
+            }
         })
     } else {
         segment
@@ -1669,16 +1882,20 @@ fn status(c: &Scheme, output: &str, items: &[BarItem]) -> Option<Segment> {
 fn clock(c: &Scheme, output: &str) -> Segment {
     let clock = Clock::read();
 
-    let mut row: Items = vec![Box::new(strong(clock.time(), letters() + 1.0, c.on_surface))];
+    let mut row: Items = in_lines(&clock.time())
+        .into_iter()
+        .map(|part| Box::new(strong(part, letters() + if upright() { 3.0 } else { 1.0 }, c.on_surface)) as Box<dyn Widget>)
+        .collect();
 
-    if Settings::read().config.bar.date {
+    let dated = Settings::read().config.bar.date;
+
+    if dated && !upright() {
         row.push(Box::new(text(clock.short_date(), letters(), c.on_surface_variant)));
     }
 
-    let row = Row::new(row).gap(8.0).align(Center);
+    let segment = Segment::new(c, format!("{output} clock"), strung(row, if upright() { 0.0 } else { 8.0 })).opens(c, output, Panel::Calendar);
 
-    Segment::new(c, format!("{output} clock"), row)
-        .opens(c, output, Panel::Calendar)
+    if dated && upright() { segment.label(clock.long_date()) } else { segment }
 }
 
 fn todo(c: &Scheme, output: &str) -> Segment {
@@ -1695,7 +1912,7 @@ fn todo(c: &Scheme, output: &str) -> Segment {
         row.push(Box::new(strong(open.to_string(), SMALL, ink)));
     }
 
-    Segment::new(c, format!("{output} todo"), Row::new(row).gap(5.0).align(Center))
+    Segment::new(c, format!("{output} todo"), strung(row, 5.0))
         .colored((fill, ink))
         .label(t("To-do", "Дела"))
         .opens(c, output, Panel::Todo)
@@ -1718,7 +1935,7 @@ fn notifications(c: &Scheme, output: &str) -> Segment {
 
     let target = String::from(output);
 
-    Segment::new(c, format!("{output} notifications"), Row::new(row).gap(5.0).align(Center))
+    Segment::new(c, format!("{output} notifications"), strung(row, 5.0))
         .colored((fill, ink))
         .label(t("Notifications", "Уведомления"))
         .opens(c, output, Panel::Notifications)

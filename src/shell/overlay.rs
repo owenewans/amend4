@@ -2,15 +2,13 @@
 
 use amane::{Color, Full, Keyboard, Layer, LayerWindow, Monitor, Parent, Rectangle, Stack, Zone, children};
 
+use super::{bar, frame};
 use crate::config::{Edge, Settings};
 use crate::panels::{self, Spot};
 use crate::state::{Panel, Panels};
-use crate::theme::Theme;
+use crate::theme::{Scheme, Theme};
+use crate::ui::shapes::{Side, inner_corner};
 use crate::ui::{at, height_of, motion, sized, surface, unsized_again, width_of};
-
-fn bottom() -> bool {
-    Settings::read().config.bar.edge == Edge::Bottom
-}
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
     let panels = Panels::read();
@@ -38,7 +36,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .layer(Layer::Overlay)
         .space(Zone::Ignore)
         .namespace("amend4-panel")
-        .keyboard(if panels.open() { Keyboard::Exclusive } else { Keyboard::None })
+        .keyboard(if panels.listens() { Keyboard::Exclusive } else { Keyboard::None })
         .on_key(move |key| panels::key(current, key, tall));
 
     if panels.waiting() {
@@ -71,18 +69,31 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     // which point of the panel stays where it is while the rest unfolds from it, from 0 to 1
     let (across, along) = match spot {
         Spot::Above(_) => (0.5, 1.0),
-        Spot::Bar(_) | Spot::Under(_) => (0.5, if bottom() { 1.0 } else { 0.0 }),
-        Spot::High => (0.5, 0.0),
-        Spot::Low => (0.5, 1.0),
+        Spot::Bar(_) | Spot::Under(_) => match bar::edge() {
+            Edge::Top => (0.5, 0.0),
+            Edge::Bottom => (0.5, 1.0),
+            Edge::Left => (0.0, 0.5),
+            Edge::Right => (1.0, 0.5),
+        },
+        Spot::High | Spot::Placed(..) => (0.5, 0.0),
+        Spot::Low(_) | Spot::Grown(_) => (0.5, 1.0),
         Spot::Side => (0.0, 0.0),
         Spot::Middle => (0.5, 0.5),
         Spot::Point(from_x, from_y) => (if x + 4.0 >= from_x { 0.0 } else { 1.0 }, if y + 4.0 >= from_y { 0.0 } else { 1.0 }),
     };
 
+    if let Spot::Grown(_) = spot {
+        return window.child(Stack::new(children![
+            Rectangle::new().width(Parent).height(Parent).on_click(|_| Panels::close()),
+            merged(&c, panel, (x, y), grown.min(1.0)),
+        ]));
+    }
+
     let (narrow, low) = match spot {
         Spot::Middle => (0.94, 0.9),
         Spot::Point(..) => (0.8, 0.35),
         Spot::Side => (0.3, 1.0),
+        Spot::Bar(_) | Spot::Under(_) if bar::edge().upright() => (0.55, 0.86),
         _ => (0.86, 0.55),
     };
 
@@ -101,9 +112,9 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     };
 
     // the end of the way is overshot a little, which the size cannot do
-    let lift = (1.0 - grown) * 14.0 * (along * 2.0 - 1.0);
+    let lift = |from: f32| (1.0 - grown) * 14.0 * (from * 2.0 - 1.0);
 
-    let (x, y) = (x + left, y + up + lift);
+    let (x, y) = (x + left + lift(across), y + up + lift(along));
 
     let place = surface::Spot { x, y, screen: (monitor.width as f32, monitor.height as f32) };
 
@@ -116,5 +127,40 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             .fill(Color::rgba(0, 0, 0, (255.0 * veil * progress) as u8))
             .on_click(|_| Panels::close()),
         at(x, y, panel),
+    ]))
+}
+
+/// A panel that is one piece with what is at the lower edge: it comes up out of it, and the edge
+/// goes up to it in a curve on both sides.
+fn merged(c: &Scheme, panel: Rectangle, (x, y): (f32, f32), part: f32) -> Rectangle {
+    const TOP: f32 = 28.0;
+
+    let ground = frame::ground(c, &Settings::read().config);
+
+    let (width, height) = (width_of(&panel), height_of(&panel));
+
+    let tall = (height * part).round().max(1.0);
+    let bend = frame::radius(&Settings::read().config).clamp(16.0, 28.0).min(tall);
+
+    let round = TOP.min(tall);
+
+    let body = Rectangle::new()
+        .width(width)
+        .height(tall)
+        .radius_top_left(round)
+        .radius_top_right(round)
+        .fill(ground)
+        .clip()
+        .child(at(0.0, 0.0, panel));
+
+    let corner = |side| Rectangle::new().width(bend).height(bend).child(inner_corner(bend, side, ground));
+
+    // whole pixels, or a line shows where the pieces meet
+    let place = Rectangle::new().width(width + bend * 2.0).height(tall).translate((x - bend).round(), (y + height - tall).round());
+
+    place.child(Stack::new(children![
+        at(0.0, tall - bend, corner(Side::BottomRight)),
+        at(bend, 0.0, body),
+        at(bend + width, tall - bend, corner(Side::BottomLeft)),
     ]))
 }

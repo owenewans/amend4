@@ -52,6 +52,15 @@ pub enum Edge {
     #[default]
     Top,
     Bottom,
+    Left,
+    Right,
+}
+
+impl Edge {
+    /// Whether what lies along it goes from top to bottom.
+    pub fn upright(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
 }
 
 /// How the bar meets the screen.
@@ -123,13 +132,14 @@ pub enum BarItem {
     Power,
     Todo,
     Clipboard,
+    Microphone,
     /// One that a plugin brings, as `plugin/item`.
     Plugin(&'static str),
 }
 
 impl BarItem {
     /// All the built-in ones, as they are called in the settings file.
-    pub const ALL: [(BarItem, &'static str); 23] = [
+    pub const ALL: [(BarItem, &'static str); 24] = [
         (BarItem::Launcher, "launcher"),
         (BarItem::Workspaces, "workspaces"),
         (BarItem::ActiveWindow, "active-window"),
@@ -153,6 +163,7 @@ impl BarItem {
         (BarItem::Power, "power"),
         (BarItem::Todo, "todo"),
         (BarItem::Clipboard, "clipboard"),
+        (BarItem::Microphone, "microphone"),
     ];
 
     pub fn plugin(name: &str) -> Self {
@@ -201,6 +212,15 @@ fn items_from_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<BarI
         .collect())
 }
 
+/// How the bar tells the keyboard layouts apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayoutSign {
+    #[default]
+    Letters,
+    Flag,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Transition {
@@ -211,8 +231,7 @@ pub enum Transition {
     None,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WidgetKind {
     Clock,
     Media,
@@ -220,6 +239,44 @@ pub enum WidgetKind {
     Calendar,
     Resources,
     Todo,
+    /// One that a plugin brings, as `plugin/widget`.
+    Plugin(&'static str),
+}
+
+impl WidgetKind {
+    const ALL: [(WidgetKind, &'static str); 6] = [
+        (WidgetKind::Clock, "clock"),
+        (WidgetKind::Media, "media"),
+        (WidgetKind::Weather, "weather"),
+        (WidgetKind::Calendar, "calendar"),
+        (WidgetKind::Resources, "resources"),
+        (WidgetKind::Todo, "todo"),
+    ];
+}
+
+impl Serialize for WidgetKind {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            WidgetKind::Plugin(name) => to.collect_str(&format_args!("plugin:{name}")),
+            _ => to.serialize_str(Self::ALL.iter().find(|(kind, _)| kind == self).map_or("", |(_, name)| name)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WidgetKind {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(from)?;
+
+        if let Some(plugin) = name.strip_prefix("plugin:") {
+            return Ok(WidgetKind::Plugin(keep(plugin)));
+        }
+
+        Self::ALL
+            .iter()
+            .find(|(_, known)| *known == name)
+            .map(|(kind, _)| *kind)
+            .ok_or_else(|| serde::de::Error::custom(format!("no widget is called \"{name}\"")))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,10 +344,20 @@ pub enum LauncherLook {
     Card,
     /// One wide field, with a list below it as soon as something is typed.
     Line,
-    /// Grows out of the lower edge, with the field at the bottom and the best result next to it.
+    /// Stands at the lower edge, with the field at the bottom and the best result next to it.
     Sheet,
+    /// The same, grown out of the bar or the border at that edge.
+    Merged,
     /// All programs by name, over most of the screen.
     Drawer,
+}
+
+/// Where the launcher comes up, in percent of the room there is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherPlace {
+    pub across: u8,
+    pub down: u8,
 }
 
 /// How the clock on the desktop is drawn.
@@ -314,6 +381,10 @@ pub struct ClockFace {
     pub look: ClockLook,
     /// How thick the drawn digits are, from 1 to 9.
     pub weight: u8,
+    /// Two colours as in "#ffd166 #ef476f", "theme" for those of the theme, or nothing for one.
+    pub gradient: String,
+    /// The colours go from left to right, and not down.
+    pub across: bool,
     pub date: bool,
 }
 
@@ -398,7 +469,7 @@ pub enum Side {
 pub struct Clipboard {
     /// The list is still there after a restart.
     pub remember: bool,
-    /// The most it holds, apart from what is pinned.
+    /// The most it holds, apart from what is pinned, and 0 for as much as there is.
     pub most: u32,
 }
 
@@ -446,6 +517,7 @@ pub struct Bar {
     pub apart: f32,
     /// The tray is one button until it is pressed.
     pub fold_tray: bool,
+    pub layout: LayoutSign,
     #[serde(serialize_with = "items_to_text", deserialize_with = "items_from_text")]
     pub left: Vec<BarItem>,
     #[serde(serialize_with = "items_to_text", deserialize_with = "items_from_text")]
@@ -526,12 +598,16 @@ pub struct Wallpaper {
     pub backdrop: bool,
     /// How much of the light the copy loses, in percent.
     pub dim: u8,
+    /// How blurred it is, in percent, 0 for a sharp one.
+    pub blur: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Weather {
     pub city: String,
+    /// Asks a server where the address of this computer is, and takes that city.
+    pub by_address: bool,
     pub fahrenheit: bool,
 }
 
@@ -598,6 +674,9 @@ pub struct Config {
     pub clock: ClockFace,
     pub level: Level,
     pub launcher: LauncherLook,
+    pub launcher_place: LauncherPlace,
+    /// Typing in the overview of niri opens the launcher.
+    pub overview_typing: bool,
     /// Program icons in the colours of the theme.
     pub tint_icons: bool,
     pub surface: Surface,
@@ -641,6 +720,7 @@ impl Default for Bar {
             sides: 6.0,
             apart: 6.0,
             fold_tray: false,
+            layout: LayoutSign::Letters,
             left: vec![Launcher, Workspaces, ActiveWindow],
             center: vec![Media],
             right: vec![
@@ -697,9 +777,15 @@ impl Default for PanelRoom {
     }
 }
 
+impl Default for LauncherPlace {
+    fn default() -> Self {
+        Self { across: 50, down: 20 }
+    }
+}
+
 impl Default for ClockFace {
     fn default() -> Self {
-        Self { look: ClockLook::Font, weight: 5, date: true }
+        Self { look: ClockLook::Font, weight: 5, gradient: String::new(), across: false, date: true }
     }
 }
 
@@ -731,6 +817,7 @@ impl Default for Wallpaper {
             play: true,
             backdrop: true,
             dim: 25,
+            blur: 50,
         }
     }
 }
@@ -781,6 +868,8 @@ impl Default for Config {
             clock: ClockFace::default(),
             level: Level::default(),
             launcher: LauncherLook::Card,
+            launcher_place: LauncherPlace::default(),
+            overview_typing: true,
             tint_icons: false,
             surface: Surface::default(),
             panels: PanelRoom::default(),
@@ -853,6 +942,13 @@ impl Service for Settings {
 
     fn listen() {
         let path = paths::config_file();
+
+        // the folder is what is watched, and on the first start there is none
+        if let Some(Err(error)) = path.parent().map(fs::create_dir_all) {
+            eprintln!("amend4: changes to {} are not noticed: {error}", path.display());
+
+            return;
+        }
 
         for () in amane::watch_file(&path.to_string_lossy()) {
             let Ok(mut text) = fs::read_to_string(&path) else {

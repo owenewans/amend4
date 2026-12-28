@@ -57,8 +57,10 @@ dependencies = [
  "chrono",
  "emojis",
  "inotify",
+ "libc",
  "material-colors",
  "mlua",
+ "naga",
  "png",
  "qrcode",
  "resvg",
@@ -69,6 +71,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "yeslogic-fontconfig-sys",
  "zune-core",
  "zune-jpeg",
 ]

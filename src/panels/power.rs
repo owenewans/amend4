@@ -1,8 +1,9 @@
-//! Ending the session, five ways. Arrow keys, Enter and the first letter all work.
+//! Ending the session, or only the shell. The arrow keys and Enter work as well.
 
 use amane::{Center, Column, Key, Lock, Rectangle, Row, Service, children};
 
 use crate::i18n::t;
+use crate::restart;
 use crate::services::held::shared;
 use crate::services::power_command;
 use crate::services::windows::log_out;
@@ -32,7 +33,7 @@ struct Choice {
     act: fn(),
 }
 
-const CHOICES: [Choice; 5] = [
+const CHOICES: [Choice; 6] = [
     Choice { symbol: icons::LOCK, name: ("Lock", "Блокировка"), act: Lock::start },
     Choice {
         symbol: icons::BEDTIME,
@@ -42,6 +43,7 @@ const CHOICES: [Choice; 5] = [
             amane::spawn(&format!("sleep 1; {}", power_command("suspend")));
         },
     },
+    Choice { symbol: icons::REFRESH, name: ("Restart shell", "Оболочка"), act: restart::again },
     Choice { symbol: icons::LOGOUT, name: ("Log out", "Выход"), act: log_out },
     Choice { symbol: icons::RESTART_ALT, name: ("Restart", "Перезапуск"), act: || amane::spawn(&power_command("reboot")) },
     Choice {
@@ -97,7 +99,7 @@ pub fn view(c: &Scheme) -> Rectangle {
         let grown = spring(format!("{id} shape"), target);
 
         // ending things looks different from pausing them
-        let (fill, on_fill) = if index < 2 { (c.primary, c.on_primary) } else { (c.error, c.on_error) };
+        let (fill, on_fill) = if index < 3 { (c.primary, c.on_primary) } else { (c.error, c.on_error) };
 
         let fill = mix(c.surface_container_highest, fill, amount);
         let ink = mix(c.on_surface, on_fill, amount);

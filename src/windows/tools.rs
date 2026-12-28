@@ -21,7 +21,8 @@ use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, line_icon, strong, 
 
 const NAME: &str = "tools";
 
-const SIZE: (f32, f32) = (700.0, 560.0);
+/// Every page is made for this size, and a window of one size floats on the compositors that tile.
+const SIZE: (f32, f32) = (662.0, 366.0);
 
 /// The width of the column with the pages.
 const RAIL: f32 = 92.0;
@@ -118,7 +119,7 @@ pub fn view() -> Window {
     Window::new()
         .title(t("Tools", "Инструменты"))
         .size(SIZE.0, SIZE.1)
-        .resizable(true)
+        .resizable(false)
         .on_key(|key| {
             if key == Key::Escape && !todo::back() {
                 close_window(NAME);
@@ -264,8 +265,9 @@ fn timers(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
 
 /// A running timer: the time that is left in a ring that ripples for as long as it counts.
 fn timer_card(c: &Scheme, timer: &Timer, width: f32) -> Rectangle {
-    const RING: f32 = 128.0;
+    const RING: f32 = 104.0;
     const TALL: f32 = 40.0;
+    const PAD: f32 = 12.0;
 
     let id = timer.id;
 
@@ -280,14 +282,14 @@ fn timer_card(c: &Scheme, timer: &Timer, width: f32) -> Rectangle {
     let ring = wavy_ring(
         RING,
         glide(format!("timer {id} part"), part, 900),
-        Wave { stroke: 7.0, swing: spring(format!("timer {id} swing"), if running { 2.6 } else { 0.0 }).max(0.0), length: 26.0, phase },
+        Wave { stroke: 6.0, swing: spring(format!("timer {id} swing"), if running { 2.2 } else { 0.0 }).max(0.0), length: 22.0, phase },
         front,
         c.surface_container_highest,
     );
 
     let left = length_text(timer.left());
 
-    let size = if left.len() > 5 { 22.0 } else { 30.0 };
+    let size = if left.len() > 5 { 18.0 } else { 26.0 };
 
     let ring = Stack::new(children![ring, ui::boxed(RING, RING, text(left, size, c.on_surface).weight(Weight::SemiBold))])
         .width(RING)
@@ -295,12 +297,11 @@ fn timer_card(c: &Scheme, timer: &Timer, width: f32) -> Rectangle {
 
     let name = if timer.label.is_empty() { length_text(timer.total) } else { timer.label.clone() };
 
-    let name = strong(name, BODY, c.on_surface);
-    let most = width - 24.0;
+    let beside = width - PAD * 3.0 - RING;
 
-    let name = Rectangle::new().width(ui::width_of(&name).min(most)).height(20.0).child(name.elide());
+    let name = Rectangle::new().width(beside).height(20.0).align_child(Center, Center).child(strong(name, BODY, c.on_surface).elide());
 
-    let half = ((width - 24.0 - 3.0) / 2.0).floor();
+    let half = ((beside - 3.0) / 2.0).floor();
 
     let button = |name: &str, symbol: &str, (fill, ink): (Color, Color), first: bool, action: Box<dyn Fn()>| {
         let id = format!("tool {name} {id}");
@@ -325,12 +326,12 @@ fn timer_card(c: &Scheme, timer: &Timer, width: f32) -> Rectangle {
 
     Rectangle::new()
         .width(width)
-        .height(12.0 + RING + 8.0 + 20.0 + 10.0 + TALL + 12.0)
+        .height(PAD * 2.0 + RING)
         .radius(24.0)
         .fill(c.surface_container)
-        .padding(12.0)
-        .align_child(Center, Start)
-        .child(Column::new(children![ring, ui::space(1.0, 8.0), name, ui::space(1.0, 10.0), buttons]).align(Center))
+        .padding(PAD)
+        .align_child(Start, Center)
+        .child(Row::new(children![ring, Column::new(children![name, buttons]).gap(12.0)]).gap(PAD).align(Center))
 }
 
 fn tenths(time: Duration) -> String {
@@ -338,8 +339,11 @@ fn tenths(time: Duration) -> String {
 }
 
 fn watch(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
-    const FACE: f32 = 236.0;
     const LAP: f32 = 44.0;
+    const BUTTON: f32 = 52.0;
+    const APART: f32 = 16.0;
+
+    let face_size = (height - BUTTON - APART).clamp(140.0, 280.0).floor();
 
     let timers = Timers::read();
 
@@ -350,10 +354,10 @@ fn watch(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
     let part = (time.as_secs_f32() / 60.0).fract();
 
     let ring = wavy_ring(
-        FACE,
+        face_size,
         part,
         Wave {
-            stroke: 10.0,
+            stroke: 9.0,
             swing: spring("watch swing", if running { 4.0 } else { 0.0 }).max(0.0),
             length: 40.0,
             phase: (motion::seconds(running) * 0.4).fract(),
@@ -364,15 +368,15 @@ fn watch(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
 
     let shown = tenths(time);
 
-    let number = text(shown.as_str(), if shown.len() > 6 { 38.0 } else { 52.0 }, c.on_surface).weight(Weight::SemiBold);
+    let number = text(shown.as_str(), face_size * if shown.len() > 6 { 0.16 } else { 0.22 }, c.on_surface).weight(Weight::SemiBold);
 
-    let face = Stack::new(children![ring, ui::boxed(FACE, FACE, number)]).width(FACE).height(FACE);
+    let face = Stack::new(children![ring, ui::boxed(face_size, face_size, number)]).width(face_size).height(face_size);
 
     let button = |id: &'static str, name: &str, wide: f32, (fill, ink): (Color, Color), action: fn()| {
         let body = Rectangle::new()
             .width(wide)
-            .height(56.0)
-            .radius(ui::squeezed(id, 28.0, 16.0))
+            .height(BUTTON)
+            .radius(ui::squeezed(id, BUTTON / 2.0, 15.0))
             .fill(ui::lit(id, fill, ink))
             .align_child(Center, Center)
             .child(icon(name, 28.0, ink));
@@ -431,7 +435,7 @@ fn watch(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
     // the last lap is the one being looked at
     laps.reverse();
 
-    let main = Column::new(children![face, Row::new(buttons).gap(8.0).align(Center)]).gap(24.0).align(Center);
+    let main = Column::new(children![face, Row::new(buttons).gap(8.0).align(Center)]).gap(APART).align(Center);
 
     let shown = glide("watch laps", if laps.is_empty() { 0.0 } else { 1.0 }, motion::STEADY);
 
@@ -489,8 +493,8 @@ fn units(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
         Kind::Time,
     ];
 
-    const TILE: f32 = 58.0;
-    const HERO: f32 = 92.0;
+    const TILE: f32 = 48.0;
+    const HERO: f32 = 76.0;
 
     let tools = Tools::read();
 

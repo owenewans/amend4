@@ -21,6 +21,7 @@ use crate::services::held::{held, shared};
 use crate::services::todo::Todo;
 use crate::services::{calc, emoji, quote, start, todo, wallpapers, web};
 use crate::shell::desktop as widgets;
+use crate::shell::typing::leave_overview;
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::Scheme;
 use crate::ui::motion;
@@ -54,7 +55,7 @@ fn inside() -> f32 {
     match look() {
         LauncherLook::Card | LauncherLook::Drawer => CELL * 7.0 + GAP * 6.0,
         LauncherLook::Line => 580.0,
-        LauncherLook::Sheet => 500.0,
+        LauncherLook::Sheet | LauncherLook::Merged => 500.0,
     }
 }
 
@@ -206,6 +207,7 @@ fn commands() -> Vec<Entry> {
         entry(icons::VIDEOCAM, "Record the screen", "Записать экран", || capture::toggle_recording(false)),
         entry(icons::COLORIZE, "Pick a color", "Взять цвет с экрана", capture::pick_color),
         entry(icons::LOCK, "Lock", "Заблокировать", amane::Lock::start),
+        entry(icons::REFRESH, "Restart shell", "Перезапустить оболочку", crate::restart::again),
         entry(icons::POWER_SETTINGS_NEW, "Power menu", "Меню питания", || panel(Panel::Power)),
     ]
 }
@@ -307,6 +309,8 @@ fn clipboard(wanted: &str) -> Vec<Entry> {
         .list
         .iter()
         .filter(|clip| wanted.is_empty() || clip.text.to_lowercase().contains(&wanted))
+        // nobody walks further than this, the panel of its own has them all
+        .take(300)
         .map(|clip| {
             if let Some(path) = clip.path() {
                 let title = t("Picture", "Картинка");
@@ -458,6 +462,10 @@ fn everything(query: &str, plugged: Vec<Entry>) -> Vec<Entry> {
 fn activate(entry: &Entry) {
     Panels::close();
 
+    if matches!(entry.act, Act::Launch(_) | Act::Open(_) | Act::Run(_)) {
+        leave_overview();
+    }
+
     match &entry.act {
         Act::Launch(app) => {
             start(app.exec());
@@ -574,6 +582,23 @@ fn submit() {
     }
 }
 
+/// Everything but the rows, from top to bottom.
+fn around() -> f32 {
+    super::inset() * 2.0 + FIELD + if look() == LauncherLook::Line { 0.0 } else { EDGE + FOOTER }
+}
+
+/// How many rows there are when there is only so much room.
+fn rows_in(most: f32) -> usize {
+    let fits = ((most - around() - EDGE) / ROW).floor().max(3.0) as usize;
+
+    if look() == LauncherLook::Drawer { fits } else { fits.min(SHOWN) }
+}
+
+/// How tall it is with a full list.
+pub fn tallest(most: f32) -> f32 {
+    around() + EDGE + rows_in(most) as f32 * ROW
+}
+
 /// `most` is how tall it may be.
 pub fn view(c: &Scheme, most: f32) -> Rectangle {
     let look = look();
@@ -581,13 +606,9 @@ pub fn view(c: &Scheme, most: f32) -> Rectangle {
     let inset = super::inset();
 
     let bar = look != LauncherLook::Line;
+    let around = around();
 
-    // everything but the rows
-    let around = inset * 2.0 + FIELD + if bar { EDGE + FOOTER } else { 0.0 };
-
-    let fits = ((most - around - EDGE) / ROW).floor().max(3.0) as usize;
-
-    ROWS.store(if look == LauncherLook::Drawer { fits } else { fits.min(SHOWN) }, Ordering::Relaxed);
+    ROWS.store(rows_in(most), Ordering::Relaxed);
 
     let launcher = Launcher::read();
 
@@ -653,7 +674,7 @@ pub fn view(c: &Scheme, most: f32) -> Rectangle {
 
     match look {
         // everything is where the hands are, and the list grows away from them
-        LauncherLook::Sheet => {
+        LauncherLook::Sheet | LauncherLook::Merged => {
             parts.push(Box::new(modes_bar(c, query, inside)));
 
             if tall > 0.0 {
@@ -675,7 +696,12 @@ pub fn view(c: &Scheme, most: f32) -> Rectangle {
         }
     }
 
-    ui::sheet(c, inside + inset * 2.0, height, inset).clip().child(Column::new(parts).gap(EDGE).width(Parent))
+    let sheet = ui::sheet(c, inside + inset * 2.0, height, inset);
+
+    // what it grows out of is what it is made of
+    let sheet = if look == LauncherLook::Merged { sheet.fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT) } else { sheet };
+
+    sheet.clip().child(Column::new(parts).gap(EDGE).width(Parent))
 }
 
 fn field(c: &Scheme, query: &str, named: Option<&str>, width: f32) -> Rectangle {
@@ -703,7 +729,7 @@ fn field(c: &Scheme, query: &str, named: Option<&str>, width: f32) -> Rectangle 
     // beside the cursor, not under it
     let hint = Rectangle::new().width(width - 80.0).height(tall).translate(5.0, 0.0).child(hint.elide());
 
-    let input = || TextInput::new(INPUT).focused().size(SIZE).color(c.on_surface).on_change(changed).on_submit(|_| submit());
+    let input = || super::typed_into(TextInput::new(INPUT)).size(SIZE).color(c.on_surface).on_change(changed).on_submit(|_| submit());
 
     let line = Rectangle::new().width(Parent).height(tall);
 
@@ -819,6 +845,18 @@ fn show(query: &str) {
     TextInput::set_text(INPUT, split(query).1);
 
     search_for(String::from(query));
+}
+
+/// Puts one more letter behind what was typed.
+pub fn add(letter: char) {
+    let query = Launcher::read().query.clone();
+
+    show(&format!("{query}{letter}"));
+}
+
+/// The size of the launcher at its usual height, for a small drawing of it.
+pub fn usual() -> (f32, f32) {
+    (inside() + super::inset() * 2.0, tallest(f32::MAX))
 }
 
 /// Leaves the mode and what was typed. Says whether there was anything to leave.

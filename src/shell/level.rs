@@ -7,7 +7,7 @@ use amane::{
     Rectangle, Service, Stack, Vertical, Zone, children,
 };
 
-use crate::config::{Edge, LevelLook, Settings, Wall};
+use crate::config::{LevelLook, Settings, Wall};
 use crate::services::held::{held, shared};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme};
@@ -16,11 +16,12 @@ use crate::ui::shapes::{Wave, wavy_column, wavy_line};
 use crate::ui::{self, BODY, Items, icon, icons, text};
 
 use super::toasts::is_here;
-use super::{bar, dock, frame};
+use super::{bar, dock};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Level {
     Volume,
+    Microphone,
     Brightness,
 }
 
@@ -30,6 +31,7 @@ pub struct Osd {
     until: Option<Instant>,
     shown: Animation,
     volume: Option<(u8, bool)>,
+    microphone: Option<(u8, bool)>,
     brightness: Option<u8>,
     started: SystemTime,
 }
@@ -43,6 +45,7 @@ impl Service for Osd {
             until: None,
             shown: motion::animation(200),
             volume: None,
+            microphone: None,
             brightness: None,
             started: SystemTime::now(),
         }
@@ -57,6 +60,7 @@ impl Service for Osd {
         let brightness = held::<Brightness>();
 
         let volume = Some((audio.volume(), audio.muted()));
+        let microphone = Some((audio.microphone_volume(), audio.microphone_muted()));
         let light = brightness.present().then(|| brightness.percent());
 
         // values settling while the shell starts are not changes the user made
@@ -64,11 +68,12 @@ impl Service for Osd {
 
         let changed = match () {
             () if self.volume.is_some() && self.volume != volume => Some(Level::Volume),
+            () if self.microphone.is_some() && self.microphone != microphone => Some(Level::Microphone),
             () if self.brightness.is_some() && self.brightness != light => Some(Level::Brightness),
             () => None,
         };
 
-        (self.volume, self.brightness) = (volume, light);
+        (self.volume, self.microphone, self.brightness) = (volume, microphone, light);
 
         // the control center has its own sliders
         let busy = Panels::read().is_open(Panel::Control);
@@ -90,6 +95,15 @@ impl Service for Osd {
 
         false
     }
+}
+
+/// Shows it for a moment, to see how it looks where it is now.
+pub fn show() {
+    let mut osd = Osd::write();
+
+    osd.until = Some(Instant::now() + Duration::from_millis(1800));
+    osd.shown = motion::animation(200);
+    osd.shown.to(1.0);
 }
 
 /// How far the card keeps from the edge of the screen, and its content from the edge of the card.
@@ -138,6 +152,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
             (if muted { 0 } else { volume }, ui::volume_icon(volume, muted))
         }
+        Level::Microphone => {
+            let (volume, muted) = osd.microphone.unwrap_or_default();
+
+            (if muted { 0 } else { volume }, ui::microphone_icon(muted))
+        }
         Level::Brightness => (osd.brightness.unwrap_or(0), icons::BRIGHTNESS_6),
     };
 
@@ -156,14 +175,14 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let (width, height) = if axis.upright { (across, along) } else { (along, across) };
 
-    let edge = settings.config.bar.edge;
+    let around = bar::around();
 
-    let behind_bar = match (wall, edge) {
-        (Wall::Top, Edge::Top) => bar::thickness(),
-        (Wall::Bottom, Edge::Bottom) => bar::thickness() + dock::reserved(),
+    let behind_bar = match wall {
+        Wall::Left => around.left,
+        Wall::Right => around.right,
+        Wall::Top => around.top,
         // above the dock, which is where the pointer often is
-        (Wall::Bottom, _) => frame::width() + dock::reserved(),
-        _ => frame::width(),
+        Wall::Bottom => around.bottom + dock::reserved(),
     };
 
     let away = behind_bar + AWAY;

@@ -20,7 +20,20 @@ use crate::ui::{self, BODY, Items, Look, SMALL, Sliding, icon, icons, strong, ta
 const WIDTH: f32 = 400.0;
 
 const FIELD: f32 = 48.0;
-const HEADING: f32 = 30.0;
+const HEADING: f32 = 32.0;
+
+/// The buttons at the end of a line are all of one size and stand under each other.
+const BUTTON: f32 = 32.0;
+
+/// The space at the ends of a row, which is the same as above and below what is in it.
+const SIDE: f32 = 6.0;
+
+/// The sign in front of a task.
+const SIGN: f32 = 28.0;
+
+/// The text of a task: this many lines, and the space around it.
+const LINES: usize = 3;
+const AROUND: f32 = 22.0;
 const GAP: f32 = 10.0;
 
 /// What is being typed, by the place of the list.
@@ -100,7 +113,7 @@ fn field(c: &Scheme, place: &'static str, focused: bool) -> Rectangle {
         .on_change(move |typed| drop(Typing::write().typed.insert(place, typed)))
         .on_submit(move |typed| add(&typed));
 
-    let field = if focused { field.focused() } else { field };
+    let field = if focused { super::typed_into(field) } else { field };
 
     // what was understood as a time stands beside it before it is added
     let due = parse(&typed, Local::now().naive_local()).1.map(|due| due.text(Local::now().date_naive()));
@@ -150,7 +163,7 @@ fn chip(_: &Scheme, symbol: &str, label: &str, (fill, ink): (Color, Color)) -> R
 }
 
 /// The groups the list falls into.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Part {
     Late,
     Today,
@@ -177,6 +190,17 @@ impl Part {
             Part::Later => t("Later", "Позже"),
             Part::Someday => t("No date", "Без даты"),
             Part::Done => t("Done", "Готово"),
+        }
+    }
+
+    /// The sign of its tasks. The less time there is, the more points it has.
+    fn sign(self, c: &Scheme) -> (Form, Color, Color) {
+        match self {
+            Part::Late => (Form::Sunny(8), c.error, c.on_error),
+            Part::Today => (Form::Cookie(4), c.primary, c.on_primary),
+            Part::Later => (Form::Polygon(5), c.tertiary, c.on_tertiary),
+            Part::Someday => (Form::Circle, c.outline, c.surface),
+            Part::Done => (Form::Cookie(9), c.primary, c.on_primary),
         }
     }
 }
@@ -255,51 +279,26 @@ fn heading(c: &Scheme, place: &str, part: Part) -> Rectangle {
     let mut row: Items = vec![Box::new(ui::fill_width(20.0).align_child(Start, Center).child(name))];
 
     if part == Part::Done {
-        row.push(Box::new(ui::icon_button(c, &format!("todo {place} clear"), icons::DELETE_SWEEP, 28.0, Look::Plain, Todo::clear_done)));
+        row.push(Box::new(ui::icon_button(c, &format!("todo {place} clear"), icons::DELETE_SWEEP, BUTTON, Look::Plain, Todo::clear_done)));
     }
 
     ui::fill_width(HEADING)
-        .padding(Padding { left: 6.0, right: 6.0, ..Default::default() })
+        .padding(Padding { left: SIDE + 2.0, right: SIDE, ..Default::default() })
         .align_child(Start, Center)
         .child(Row::new(row).align(Center).width(Parent))
 }
 
 fn row(c: &Scheme, place: &'static str, task: &Task, part: Part, width: f32) -> (Rectangle, f32) {
-    const BOX: f32 = 26.0;
-    const LINES: usize = 3;
-    const BUTTON: f32 = 32.0;
-
     let id = format!("todo {place} row {}", task.id);
     let number = task.id;
 
     let done = glide(format!("{id} done"), if task.done { 1.0 } else { 0.0 }, QUICK);
-    let form = spring(format!("{id} form"), if task.done { 1.0 } else { 0.0 });
 
-    // round while it is open, and a cookie with a tick once it is done
-    let ring = if part == Part::Late { c.error } else { c.outline };
+    let near = glide(format!("{id} near"), if motion::is_over(&id) { 1.0 } else { 0.0 }, QUICK);
 
-    let check = format!("{id} check");
+    let mark = mark(c, &id, part, near, move || Todo::toggle(number));
 
-    let mut mark: Items = vec![
-        Box::new(shapes::morph(Form::Circle, Form::Cookie(9), form.clamp(0.0, 1.0), BOX, 0.0, mix(ring, c.primary, done))),
-        Box::new(ui::boxed(
-            BOX,
-            BOX,
-            Rectangle::new().width((BOX - 5.0) * (1.0 - done)).height((BOX - 5.0) * (1.0 - done)).radius(Full).fill(ui::lit(
-                &check,
-                c.surface_container_high,
-                c.on_surface,
-            )),
-        )),
-    ];
-
-    if done > 0.0 {
-        mark.push(Box::new(ui::boxed(BOX, BOX, icon(icons::CHECK, 18.0, alpha(c.on_primary, done)))));
-    }
-
-    let mark = tap(Rectangle::new().width(BOX).height(BOX).child(Stack::new(mark)), &check, move || Todo::toggle(number));
-
-    let inside = width - 14.0 - BOX - 12.0 - BUTTON - 8.0;
+    let inside = width - (SIDE + 2.0) - SIGN - 12.0 - 8.0 - BUTTON - SIDE;
 
     let edited = Typing::read().edited == Some((place, number));
 
@@ -319,13 +318,11 @@ fn row(c: &Scheme, place: &'static str, task: &Task, part: Part, width: f32) -> 
 
         lines.push(Box::new(ui::fill_width(tall).align_child(Start, Center).child(field)));
     } else {
-        let words = text(task.text.as_str(), BODY, mix(c.on_surface, c.on_surface_variant, done)).wrap();
+        let words = crossed(c, &task.text, inside, done);
 
-        let one = ui::height_of(&text("x", BODY, c.on_surface));
+        tall = ui::height_of(&words);
 
-        tall = words.height_in(inside).min(one * LINES as f32).max(one).ceil();
-
-        lines.push(Box::new(ui::fill_width(tall).child(words.max_lines(LINES).elide())));
+        lines.push(Box::new(words));
     }
 
     if let Some(due) = task.due.filter(|_| !task.done) {
@@ -345,7 +342,7 @@ fn row(c: &Scheme, place: &'static str, task: &Task, part: Part, width: f32) -> 
         tall += 6.0 + 24.0;
     }
 
-    let height = tall + 22.0;
+    let height = tall + AROUND;
 
     let words = Rectangle::new().width(inside).height(tall).child(Column::new(lines).gap(6.0).width(Parent));
 
@@ -355,20 +352,89 @@ fn row(c: &Scheme, place: &'static str, task: &Task, part: Part, width: f32) -> 
         Typing::write().edited = Some((place, number));
     });
 
-    let shown = glide(format!("{id} shown"), if motion::is_over(&id) { 1.0 } else { 0.0 }, QUICK);
-
     let delete = ui::icon_button(c, &format!("{id} delete"), icons::DELETE, BUTTON, Look::Plain, move || Todo::remove(number));
 
     let hovered = id.clone();
 
     let row = ui::fill_width(height)
-        .fill(mix(ui::surface::inner(c.surface_container_high), c.on_surface, 0.06 * shown))
-        .padding(Padding { left: 14.0, right: 8.0, ..Default::default() })
+        .fill(mix(ui::surface::inner(c.surface_container_high), c.on_surface, 0.06 * near))
+        .padding(Padding { left: SIDE + 2.0, right: SIDE, ..Default::default() })
         .align_child(Start, Center)
         .on_hover(move |inside| motion::set_over(&hovered, inside))
-        .child(Row::new(children![mark, words, delete.opacity(shown)]).gap(12.0).align(Center).width(Parent));
+        .child(Row::new(children![mark, ui::space(12.0, 1.0), words, ui::space(8.0, 1.0), delete.opacity(near)]).align(Center).width(Parent));
 
     (row, height)
+}
+
+/// The sign in front of a task, which turns into a tick under the pointer and stays one when the
+/// task is done.
+fn mark(c: &Scheme, row: &str, part: Part, near: f32, act: impl Fn() + 'static) -> Rectangle {
+    let id = format!("{row} mark");
+
+    let (form, fill, ink) = part.sign(c);
+
+    // from the form it had before to the one it has now
+    let kind = format!("{part:?}");
+    let new = motion::fresh(&id, &kind);
+
+    let over = motion::hover(&id);
+
+    let tick = if part == Part::Done { 1.0 } else { near };
+
+    // it opens up to hold the tick
+    let size = SIGN * (0.6 + 0.4 * spring(format!("{id} open"), if part == Part::Done { 1.0 } else { near })) * (1.0 - 0.12 * (new * std::f32::consts::PI).sin());
+
+    let back = shapes::shape(form, size, spring(format!("{id} turn"), if part == Part::Done { 40.0 } else { over * 45.0 }), {
+        mix(motion::color(&format!("{id} fill"), fill), c.primary, if part == Part::Done { 0.0 } else { over * 0.25 })
+    });
+
+    let mut layers: Items = vec![Box::new(ui::boxed(SIGN, SIGN, ui::boxed(size, size, back)))];
+
+    if tick > 0.0 {
+        layers.push(Box::new(ui::boxed(SIGN, SIGN, icon(icons::CHECK, 18.0, alpha(ink, tick)))));
+    }
+
+    tap(Rectangle::new().width(SIGN).height(SIGN).child(Stack::new(layers)), &id, act)
+}
+
+/// The words of a task, which are crossed out line by line as it gets done.
+fn crossed(c: &Scheme, words: &str, width: f32, done: f32) -> Rectangle {
+    let ink = mix(c.on_surface, c.on_surface_variant, done);
+
+    let measure = |words: &str| ui::width_of(&text(words, BODY, ink));
+
+    let mut rows = super::media::broken(words, width, measure);
+
+    // the last line that fits ends in dots
+    if rows.len() > LINES {
+        let rest: Vec<String> = rows.drain(LINES - 1..).map(|(row, _)| row).collect();
+
+        rows.push((rest.join(" "), width));
+    }
+
+    let one = ui::height_of(&text("x", BODY, ink)).ceil();
+
+    let whole: f32 = rows.iter().map(|(_, wide)| wide.min(width)).sum();
+
+    let mut crossed = whole * done;
+
+    let mut layers: Items = Vec::new();
+
+    for (index, (row, wide)) in rows.iter().enumerate() {
+        let top = index as f32 * one;
+
+        layers.push(Box::new(Rectangle::new().width(width).height(one).translate(0.0, top).child(text(row.as_str(), BODY, ink).elide())));
+
+        let line = crossed.clamp(0.0, wide.min(width));
+
+        crossed -= wide.min(width);
+
+        if line > 0.5 {
+            layers.push(Box::new(Rectangle::new().width(line).height(1.5).radius(Full).fill(ink).translate(0.0, top + (one / 2.0).round())));
+        }
+    }
+
+    Rectangle::new().width(width).height(one * rows.len().max(1) as f32).child(Stack::new(layers))
 }
 
 /// The text of a task as it goes into the field.

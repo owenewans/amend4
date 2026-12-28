@@ -116,10 +116,14 @@ pub fn contents(c: &Scheme, note: &Notification, name: &str, place: &Place) -> (
     } else {
         // the time follows the title, as there is no line above
         let when = text(when, SMALL, c.on_surface_variant);
-        let room = inside - taken - ui::width_of(&when) - 10.0;
+        let wide = ui::width_of(&when);
+        let room = inside - taken - if wide > 0.0 { wide + 10.0 } else { 0.0 };
 
         put(left, 0.0, line(room, title));
-        put(left + room + 10.0, 0.0, line(ui::width_of(&when), when));
+
+        if wide > 0.0 {
+            put(left + room + 10.0, 0.0, line(wide, when));
+        }
 
         y = LINE;
     }
@@ -241,7 +245,11 @@ pub fn heading(c: &Scheme, notes: &[&Notification], name: &str, key: &str, place
 }
 
 fn line(width: f32, words: amane::Text) -> Rectangle {
-    Rectangle::new().width(width.max(0.0)).height(LINE).align_child(Start, Center).child(words)
+    line_of(width, words)
+}
+
+fn line_of(width: f32, what: impl Widget + 'static) -> Rectangle {
+    Rectangle::new().width(width.max(0.0)).height(LINE).align_child(Start, Center).child(what)
 }
 
 /// What lies on a card and stays lighter than it, also while the pointer lights the card up.
@@ -249,19 +257,22 @@ fn raised(c: &Scheme) -> Color {
     alpha(c.on_surface, 0.14)
 }
 
-/// Who sent it and how long ago.
+/// Who sent it, and how long ago unless that was just now.
 fn signature(c: &Scheme, name: &str, when: &str, room: f32) -> Rectangle {
-    let whole = text(format!("{name} \u{2022} {when}"), SMALL, c.on_surface_variant);
+    const APART: f32 = 8.0;
 
-    if ui::width_of(&whole) <= room {
-        return line(room, whole);
+    let name = strong(name, SMALL, c.on_surface_variant);
+
+    if when.is_empty() {
+        return line(room, name.elide());
     }
 
-    // the name gives way, the time stays
-    let when = text(format!("\u{2022} {when}"), SMALL, c.on_surface_variant);
-    let name = line(room - ui::width_of(&when) - 4.0, text(name, SMALL, c.on_surface_variant).elide());
+    let when = text(when, SMALL, c.on_surface_variant);
 
-    Rectangle::new().width(room.max(0.0)).height(LINE).align_child(Start, Center).child(Row::new(children![name, when]).gap(4.0).align(Center))
+    // the name gives way, the time stays
+    let wide = (ui::width_of(&name) + 1.0).min(room - ui::width_of(&when) - APART);
+
+    line_of(room, Row::new(children![line(wide, name.elide()), when]).gap(APART).align(Center))
 }
 
 /// What is at the right end of the first line, and how wide it is: a cross while the pointer is on
@@ -593,11 +604,12 @@ pub fn title(text: &str) -> String {
     String::from(text.trim_matches(blank))
 }
 
+/// Nothing for what has only just come.
 fn ago(received: SystemTime) -> String {
     let minutes = received.elapsed().map_or(0, |time| time.as_secs() / 60);
 
     match minutes {
-        0 => String::from(t("now", "сейчас")),
+        0 => String::new(),
         1..60 => format!("{minutes} {}", t("min", "мин")),
         60..1440 => format!("{} {}", minutes / 60, t("h", "ч")),
         _ => format!("{} {}", minutes / 1440, t("d", "дн")),

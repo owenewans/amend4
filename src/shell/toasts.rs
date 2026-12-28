@@ -8,7 +8,7 @@ use amane::{
     Vertical, Zone,
 };
 
-use crate::config::{Edge, Settings, Side};
+use crate::config::{Settings, Side};
 use crate::panels::note::{self, PAD, Place};
 use crate::services::held::{held, shared};
 use crate::state::{Panel, Panels, focused_output};
@@ -132,15 +132,14 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
         Side::Right => (WIDTH, 0.0),
     };
 
-    let top = settings.config.bar.edge == Edge::Top;
-    let frame = super::frame::width();
+    let around = bar::around();
 
-    let edge = if top { bar::thickness() } else { frame } + 12.0;
+    let edge = around.top + 12.0;
 
     let screen = (monitor.width as f32, monitor.height as f32);
 
     // the window reaches to the edge of the screen, so nothing is cut off on the way out
-    let beside = frame + 12.0;
+    let beside = if side == Side::Left { around.left } else { around.right } + 12.0;
 
     let (window, inset) = match side {
         Side::Left => (WIDTH + ROOM + beside, beside),

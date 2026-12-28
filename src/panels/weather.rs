@@ -8,7 +8,7 @@ use crate::services::clock::time_text;
 use crate::services::weather::{Forecast, State, Weather, degrees, describe, state_text};
 use crate::theme::Scheme;
 use crate::ui::sky::{live_sky, sky};
-use crate::ui::{self, BODY, Items, SMALL, icons, strong, text};
+use crate::ui::{self, BODY, Items, Look, SMALL, icons, strong, text};
 
 
 /// The field for the city.
@@ -66,13 +66,20 @@ fn without(c: &Scheme, state: State) -> Rectangle {
         return ui::sheet(c, WIDTH, 150.0, 24.0).child(ui::waiting(c, state_text(state)));
     }
 
-    let input = TextInput::new(CITY).placeholder(t("City", "Город")).focused().on_submit(|city: String| {
-        Settings::change(|config| config.weather.city = String::from(city.trim()));
+    let input = super::typed_into(TextInput::new(CITY)).placeholder(t("City", "Город")).on_submit(|city: String| {
+        Settings::change(|config| {
+            config.weather.city = String::from(city.trim());
+            config.weather.by_address = false;
+        });
     });
 
-    let field = ui::field(c, Some(icons::LOCATION_ON), Parent, 48.0, input);
+    let field = ui::field(c, Some(icons::LOCATION_ON), WIDTH - super::inset() * 2.0 - 48.0 - 8.0, 48.0, input);
 
-    let mut rows: Items = vec![Box::new(field)];
+    let find = ui::icon_button(c, "weather here", icons::MY_LOCATION, 48.0, Look::Tonal, || {
+        Settings::change(|config| config.weather.by_address = true);
+    });
+
+    let mut rows: Items = vec![Box::new(Row::new(children![field, find]).gap(8.0))];
 
     if state != State::NoCity {
         rows.push(Box::new(strong(state_text(state), SMALL, c.error)));

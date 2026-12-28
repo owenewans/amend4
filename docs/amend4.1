@@ -127,6 +127,9 @@ Open the settings, the tools or the task manager.
 Lock the screen. The password is checked by the PAM service
 .BR login .
 .TP
+.B restart
+Start the shell again in its place, also to begin using a newly installed version.
+.TP
 .B quit
 Stop the shell.
 .SH KEYS
@@ -148,7 +151,7 @@ Super+L	amend4 lock
 Two things on niri need lines in its own configuration.
 The settings window copies them and shows whether they are there.
 .PP
-A blurred wallpaper behind the workspaces of the overview:
+The wallpaper behind the workspaces of the overview, blurred as much as the settings say:
 .PP
 .RS
 .nf
@@ -168,6 +171,8 @@ section that is already there:
 background\-color "transparent"
 .fi
 .RE
+.PP
+Typing in the overview opens the launcher with what was typed, which the settings can turn off.
 .SH FILES
 .TP
 .I ~/.config/amend4/config.json
@@ -198,7 +203,7 @@ The settings window covers most of the file. These can only be set in it:
 .B bar.left, bar.center, bar.right
 The items on the bar, in their order. Arranging the bar writes the same lists.
 The names are
-.BR launcher ", " workspaces ", " active\-window ", " weather ", " resources ", " media ", " visualizer ", " todo ", " clipboard ", " screenshot ", " record ", " picker ", " wallpapers ", " tray ", " layout ", " volume ", " network ", " bluetooth ", " battery ", " clock ", " notifications ", " settings " and " power ,
+.BR launcher ", " workspaces ", " active\-window ", " weather ", " resources ", " media ", " visualizer ", " todo ", " clipboard ", " screenshot ", " record ", " picker ", " wallpapers ", " tray ", " layout ", " volume ", " microphone ", " network ", " bluetooth ", " battery ", " clock ", " notifications ", " settings " and " power ,
 and
 .BI plugin: file / item
 for one of a plugin.
@@ -212,11 +217,17 @@ Every desktop widget with its nearest corner, the distance from it and its
 from 0.6 to 1.6.
 A stretched clock also has its
 .BR size .
+One of a plugin has the kind
+.BI plugin: file / widget\fR.
 Arranging the widgets writes the same values.
 .SH NETWORK
 The shell connects to
 .B open-meteo.com
-when a city is set for the weather, to
+when there is a city for the weather, to
+.B get.geojs.io
+or, when that does not answer, to
+.B ipwho.is
+to find the city by the address of the network, only when that is switched on, to
 .B lrclib.net
 with the name of the playing song when lyrics are on, and to
 .B wallhaven.cc

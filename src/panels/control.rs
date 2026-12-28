@@ -291,6 +291,8 @@ fn main_page(c: &Scheme) -> (Column, f32) {
         |value| Audio::set_volume((value * 100.0).round() as u8),
     ))];
 
+    sliders.push(Box::new(microphone(c, Some(Page::Sound))));
+
     if brightness.present() {
         sliders.push(Box::new(level(
             c,
@@ -373,6 +375,16 @@ fn header(c: &Scheme) -> Row {
 }
 
 const LEVEL: f32 = 52.0;
+
+fn microphone(c: &Scheme, page: Option<Page>) -> Rectangle {
+    let audio = held::<Audio>();
+
+    let volume = f32::from(audio.microphone_volume()) / 100.0;
+
+    level(c, "microphone", ui::microphone_icon(audio.microphone_muted()), volume, page, |value| {
+        Audio::set_microphone_volume((value * 100.0).round() as u8);
+    })
+}
 
 /// A thick slider that carries its own icon, with what else there is to it on the right.
 fn level(
@@ -559,10 +571,9 @@ fn wifi_page(c: &Scheme) -> (Column, f32) {
                     Some(icons::KEY),
                     Parent,
                     44.0,
-                    TextInput::new(PASSWORD)
+                    super::typed_into(TextInput::new(PASSWORD))
                         .placeholder(t("Password", "Пароль"))
                         .password()
-                        .focused()
                         .on_submit(move |password| {
                             Network::connect(&ssid, Some(password.as_str()));
 
@@ -690,12 +701,12 @@ fn sound_page(c: &Scheme) -> (Column, f32) {
             .child(strong(label, SMALL, c.on_surface_variant))
     };
 
-    let groups: [(&str, &Vec<devices::Device>, fn(&str)); 2] = [
-        (t("Output", "Вывод"), &devices.outputs, devices::use_output),
-        (t("Input", "Ввод"), &devices.inputs, devices::use_input),
+    let groups: [(&str, &Vec<devices::Device>, fn(&str), bool); 2] = [
+        (t("Output", "Вывод"), &devices.outputs, devices::use_output, false),
+        (t("Input", "Ввод"), &devices.inputs, devices::use_input, true),
     ];
 
-    for (label, list, choose) in groups {
+    for (label, list, choose, inputs) in groups {
         if list.is_empty() {
             continue;
         }
@@ -720,7 +731,15 @@ fn sound_page(c: &Scheme) -> (Column, f32) {
 
         height += 8.0 + 28.0 + 4.0 + ui::rows_height(&rows);
 
-        blocks.push(Box::new(Column::new(children![heading(label), ui::rows(rows)]).gap(4.0).width(Parent)));
+        let mut block: Items = vec![Box::new(heading(label)), Box::new(ui::rows(rows))];
+
+        if inputs {
+            height += LEVEL + 4.0;
+
+            block.insert(1, Box::new(microphone(c, None)));
+        }
+
+        blocks.push(Box::new(Column::new(block).gap(4.0).width(Parent)));
     }
 
     let mut rows: Vec<Rectangle> = Vec::new();

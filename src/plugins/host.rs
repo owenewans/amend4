@@ -13,13 +13,15 @@ use mlua::{Error, Function, HookTriggers, Lua, LuaSerdeExt, MultiValue, Table, V
 use serde_json::{Value as Json, json};
 
 use super::node::{self, words};
+use super::scene::{self, Scene};
 use super::{Choice, ChoiceKind, Event, Found, Item, Launcher, Plugin, Plugins, State, Values, option, set_option, tell};
 use crate::commands;
-use crate::config::{BarItem, Mode, Settings, keep, write_atomically};
+use crate::config::{Anchor, BarItem, Mode, Placement, Settings, WidgetKind, keep, write_atomically};
 use crate::services::held::held;
 use crate::services::player::Media;
 use crate::paths;
 use crate::services::notify::Note;
+use crate::services::weather::{Weather, describe};
 use crate::services::windows::Windows;
 use crate::services::{self, quote, window_name};
 use crate::state::{Panel, Panels};
@@ -168,6 +170,7 @@ impl Host {
             self.change(|plugin| {
                 plugin.state = State::Failed;
                 plugin.items.clear();
+                plugin.scenes.clear();
             });
 
             return;
@@ -327,7 +330,14 @@ impl Host {
         let views: Vec<(String, Function)> = {
             let panels = Panels::read();
 
-            let seen = |id: &str| panels.is_open(Panel::Plugin(keep(&format!("{}/{id}", self.name))));
+            let widgets: Vec<String> = Plugins::read()
+                .list
+                .iter()
+                .filter(|plugin| plugin.name == self.name)
+                .flat_map(|plugin| plugin.items.iter().filter(|(_, item)| item.desktop).map(|(id, _)| id.clone()))
+                .collect();
+
+            let seen = |id: &str| widgets.iter().any(|known| known == id) || panels.is_open(Panel::Plugin(keep(&format!("{}/{id}", self.name))));
 
             self.inner
                 .borrow()
@@ -434,6 +444,75 @@ impl Host {
         });
     }
 
+    /// The same for the desktop.
+    fn place_widget(&self, id: &str) {
+        let full = format!("{}/{id}", self.name);
+
+        if !self.current() || Settings::read().config.plugins.placed.contains(&full) {
+            return;
+        }
+
+        Settings::change(|config| {
+            let kind = WidgetKind::Plugin(keep(&full));
+
+            if !config.widgets.iter().any(|placement| placement.kind == kind) {
+                config.widgets.push(Placement { kind, shown: true, anchor: Anchor::TopLeft, x: 24.0, y: 24.0, scale: 1.0, size: None });
+            }
+
+            config.plugins.placed.push(full);
+        });
+    }
+
+    /// Changes what is drawn over the screen.
+    fn set_scene(&self, id: &str, fields: &Table) -> mlua::Result<()> {
+        let known = Plugins::read()
+            .list
+            .iter()
+            .find(|plugin| plugin.name == self.name && plugin.run == self.run)
+            .and_then(|plugin| plugin.scenes.get(id).cloned());
+
+        let shader = match words(&fields.get::<Value>("shader")?) {
+            // the program itself, or the file it is in
+            Some(text) => {
+                let text = if text.contains('\n') {
+                    text
+                } else {
+                    std::fs::read_to_string(self.folder.join(&text)).map_err(|error| Error::runtime(format!("{text}: {error}")))?
+                };
+
+                scene::keep(&self.name, &text).map_err(Error::runtime)?
+            }
+            None => known.as_ref().map(|scene| scene.shader.clone()).ok_or_else(|| Error::runtime("a scene needs a shader"))?,
+        };
+
+        let front = match words(&fields.get::<Value>("layer")?).as_deref() {
+            Some("front") => true,
+            Some("back") => false,
+            Some(other) => return Err(Error::runtime(format!("a scene has no layer \"{other}\", there are front and back"))),
+            None => known.as_ref().is_none_or(|scene| scene.front),
+        };
+
+        let numbers = match fields.get::<Option<Vec<f64>>>("values")? {
+            Some(list) => std::array::from_fn(|index| list.get(index).copied().filter(|number| number.is_finite()).unwrap_or(0.0) as f32),
+            None => known.as_ref().map(|scene| scene.numbers).unwrap_or_default(),
+        };
+
+        let was = known.as_ref().is_some_and(|scene| scene.visible);
+        let visible = fields.get::<Option<bool>>("visible")?.unwrap_or(known.is_none() || was);
+
+        let since = known.as_ref().map(|scene| scene.since).filter(|_| was).unwrap_or_else(Instant::now);
+
+        let scene = Scene { shader, front, visible, numbers, since };
+
+        if known.as_ref() != Some(&scene) {
+            self.change(|plugin| {
+                plugin.scenes.insert(String::from(id), scene);
+            });
+        }
+
+        Ok(())
+    }
+
     fn set_item(&self, id: &str, fields: &Table) -> mlua::Result<()> {
         if id.is_empty() || !id.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_".contains(letter)) {
             return Err(Error::runtime(format!("\"{id}\" is not a name for an item")));
@@ -446,7 +525,7 @@ impl Host {
         let icon = text("icon")?.map(|name| node::icon(&name, &self.folder)).transpose()?;
 
         let (name, label, title, color) = (text("name")?, text("text")?, text("tooltip")?, text("color")?);
-        let (active, visible) = (flag("active")?, flag("visible")?);
+        let (active, visible, desktop) = (flag("active")?, flag("visible")?, flag("desktop")?);
 
         // false takes the ring away again
         let progress = match fields.get::<Value>("progress")? {
@@ -488,11 +567,16 @@ impl Host {
             item.visible = visible.unwrap_or(item.visible);
             item.progress = progress.unwrap_or(item.progress).map(|part| part.clamp(0.0, 1.0));
             item.panel = shows.then(|| width.or(item.panel).unwrap_or(320.0));
+            item.desktop = desktop.unwrap_or(item.desktop);
 
             (item.clicks, item.scrolls) = (clicks, scrolls);
         });
 
-        self.place(id, &text("side")?.unwrap_or_default());
+        if Plugins::read().item(&format!("{}/{id}", self.name)).is_some_and(|item| item.desktop) {
+            self.place_widget(id);
+        } else {
+            self.place(id, &text("side")?.unwrap_or_default());
+        }
 
         Ok(())
     }
@@ -617,6 +701,16 @@ impl Host {
 
         give!("set_item", |host, _lua, args: (String, Table)| host.set_item(&args.0, &args.1));
 
+        give!("set_scene", |host, _lua, args: (String, Table)| host.set_scene(&args.0, &args.1));
+
+        give!("scene_age", |host, _lua, id: String| {
+            let plugins = Plugins::read();
+
+            let scene = plugins.list.iter().find(|plugin| plugin.name == host.name).and_then(|plugin| plugin.scenes.get(&id));
+
+            Ok(scene.filter(|scene| scene.visible).map_or(0.0, |scene| scene.since.elapsed().as_secs_f64()))
+        });
+
         give!("open_panel", |host, _lua, args: (String, bool)| {
             super::show_panel(&format!("{}/{}", host.name, args.0), args.1);
 
@@ -702,7 +796,7 @@ impl Host {
         });
 
         give!("on", |host, _lua, args: (String, Function)| {
-            const SIGNALS: [&str; 9] = ["window", "workspace", "media", "volume", "battery", "network", "theme", "options", "minute"];
+            const SIGNALS: [&str; 10] = ["window", "workspace", "media", "volume", "battery", "network", "weather", "theme", "options", "minute"];
 
             if !SIGNALS.contains(&args.0.as_str()) {
                 return Err(Error::runtime(format!("nothing is called \"{}\", there are: {}", args.0, SIGNALS.join(", "))));
@@ -877,6 +971,18 @@ fn state(name: &str) -> Option<Json> {
 
             json!({ "link": link, "connected": network.connected(), "name": network.ssid() })
         }
+        "weather" => match &Weather::read().forecast {
+            Some(now) => json!({
+                "place": now.place,
+                "temperature": now.temperature,
+                "text": describe(now.code),
+                "code": now.code,
+                "day": now.day,
+                "rain": matches!(now.code, 51..=67 | 80..=82 | 95..=99),
+                "snow": matches!(now.code, 71..=77 | 85 | 86),
+            }),
+            None => json!({}),
+        },
         "theme" => {
             let c = Theme::colors();
 
@@ -897,7 +1003,7 @@ fn state(name: &str) -> Option<Json> {
 
 /// Looks at everything a plugin listens for, and says what has changed.
 pub fn watch() {
-    const SEEN: [&str; 8] = ["window", "workspace", "media", "volume", "battery", "network", "theme", "minute"];
+    const SEEN: [&str; 9] = ["window", "workspace", "media", "volume", "battery", "network", "weather", "theme", "minute"];
 
     let mut known = Values::new();
 

@@ -15,9 +15,9 @@ pub mod todo;
 pub mod wallpapers;
 pub mod weather;
 
-use amane::{Key, Monitor, Rectangle};
+use amane::{Key, Monitor, Rectangle, TextInput};
 
-use crate::config::{Edge, LauncherLook, Settings};
+use crate::config::{Edge, LauncherLook, LauncherPlace, Settings};
 use crate::plugins;
 use crate::shell::{bar, dock, frame};
 use crate::state::{Panel, Panels};
@@ -26,15 +26,19 @@ use crate::ui::{height_of, width_of};
 
 /// Where a panel sits.
 pub enum Spot {
-    /// Under the bar: 0 at the left end, 0.5 in the middle, 1 at the right end.
+    /// Next to the bar: 0 at its beginning, 0.5 in the middle, 1 at its end.
     Bar(f32),
-    /// Under the bar, with its middle this far along the screen where there is room.
+    /// Next to the bar, with its middle this far along the screen where there is room.
     Under(f32),
     Middle,
     /// In the middle across, near the top, for things that change their height while in use.
     High,
-    /// In the middle across, resting on the dock or on the edge of the screen.
-    Low,
+    /// Where the launcher was put: how far across and down in percent, and how tall it can get.
+    Placed(LauncherPlace, f32),
+    /// Resting on the dock or on the edge of the screen, this far across in percent.
+    Low(u8),
+    /// Grown out of whatever is at the lower edge, this far across in percent.
+    Grown(u8),
     /// In the corner under the bar.
     Side,
     /// Over the dock, with its middle this far along the screen.
@@ -73,15 +77,23 @@ pub fn build(c: &Scheme, monitor: &Monitor, panel: Panel) -> (Rectangle, Spot) {
 fn draw(c: &Scheme, monitor: &Monitor, panel: Panel) -> (Rectangle, Spot) {
     let (width, height) = (monitor.width as f32, monitor.height as f32);
 
-    let room = height - bar::thickness() - frame::width() - distance() * 2.0;
+    let around = bar::around();
+
+    let room = height - around.top - around.bottom - distance() * 2.0;
 
     match panel {
         Panel::Launcher => {
-            let look = Settings::read().config.launcher;
+            let settings = Settings::read();
+            let place = settings.config.launcher_place;
 
-            match look {
-                LauncherLook::Card | LauncherLook::Line => (launcher::view(c, room.min(height * 0.8)), Spot::High),
-                LauncherLook::Sheet => (launcher::view(c, room), Spot::Low),
+            match settings.config.launcher {
+                LauncherLook::Card | LauncherLook::Line => {
+                    let most = room.min(height * 0.8);
+
+                    (launcher::view(c, most), Spot::Placed(place, launcher::tallest(most)))
+                }
+                LauncherLook::Sheet => (launcher::view(c, room), Spot::Low(place.across)),
+                LauncherLook::Merged => (launcher::view(c, room), Spot::Grown(place.across)),
                 LauncherLook::Drawer => (launcher::view(c, room), Spot::Side),
             }
         }
@@ -103,11 +115,16 @@ fn draw(c: &Scheme, monitor: &Monitor, panel: Panel) -> (Rectangle, Spot) {
         }
         Panel::BarMenu => {
             // next to the bar, wherever on it the pointer was
-            let bar = bar::thickness() + distance();
+            let (x, y) = Panels::read().point.unwrap_or((width / 2.0, height / 2.0));
 
-            let x = Panels::read().point.map_or(width / 2.0, |(x, _)| x);
+            let (x, y) = match bar::edge() {
+                Edge::Top => (x, around.top + distance()),
+                Edge::Bottom => (x, height - around.bottom - distance()),
+                Edge::Left => (around.left + distance(), y),
+                Edge::Right => (width - around.right - distance(), y),
+            };
 
-            (menus::bar(c, &monitor.name), Spot::Point(x, if bar::at_bottom() { height - bar } else { bar }))
+            (menus::bar(c, &monitor.name), Spot::Point(x, y))
         }
         Panel::DesktopMenu => {
             let (x, y) = Panels::read().point.unwrap_or((width / 2.0, height / 2.0));
@@ -140,39 +157,54 @@ pub fn place(monitor: &Monitor, panel: &Rectangle, spot: &Spot) -> (f32, f32) {
     let (screen_width, screen_height) = (monitor.width as f32, monitor.height as f32);
     let (width, height) = (width_of(panel), height_of(panel));
 
-    let settings = Settings::read();
-    let distance = settings.config.panels.distance.clamp(0.0, 60.0).round();
-    let margin = frame::thickness(&settings.config) + distance;
-    let bottom = settings.config.bar.edge == Edge::Bottom;
-    let docked = settings.config.dock.shown && !settings.config.dock.hide;
+    let docked = dock::reserved() > 0.0;
+    let distance = distance();
 
-    drop(settings);
+    let around = bar::around();
+    let edge = bar::edge();
 
-    let bar = bar::thickness();
-    let under = if bottom { screen_height - bar - distance - height } else { bar + distance };
+    // the first and the last place a panel can be at, both ways
+    let (left, top) = (around.left + distance, around.top + distance);
+    let (right, low) = (screen_width - around.right - distance - width, screen_height - around.bottom - distance - height);
+
+    let within = |at: f32, first: f32, last: f32| at.min(last).max(first).round();
+
+    // next to the bar, this far along it
+    let beside = |x: f32, y: f32| match edge {
+        Edge::Top => (x, top),
+        Edge::Bottom => (x, low),
+        Edge::Left => (left, y),
+        Edge::Right => (right, y),
+    };
+
+    let along = |across: u8| (left + (right - left) * f32::from(across.min(100)) / 100.0).round();
 
     match *spot {
-        Spot::Bar(along) => {
-            let x = margin + (screen_width - width - margin * 2.0) * along;
-
-            (x, under)
-        }
-        Spot::Under(at) => ((at - width / 2.0).min(screen_width - margin - width).max(margin).round(), under),
-        Spot::Above(at) => {
-            ((at - width / 2.0).min(screen_width - margin - width).max(margin).round(), screen_height - dock::top() - 8.0 - height)
-        }
+        Spot::Bar(along) => beside(left + (right - left) * along, top + (low - top) * along),
+        Spot::Under(at) => beside(within(at - width / 2.0, left, right), within(at - height / 2.0, top, low)),
+        Spot::Above(at) => (within(at - width / 2.0, left, right), screen_height - dock::top() - 8.0 - height),
         Spot::Middle => ((screen_width - width) / 2.0, (screen_height - height) / 2.0),
         Spot::High => {
-            let y = (screen_height * 0.16).min((screen_height - height) / 2.0).max(if bottom { margin } else { bar + distance });
+            let y = (screen_height * 0.16).min((screen_height - height) / 2.0).max(top);
 
             ((screen_width - width) / 2.0, y)
         }
-        Spot::Low => {
-            let below = if docked { dock::top() } else if bottom { bar } else { margin - distance };
+        Spot::Placed(place, tallest) => {
+            let down = f32::from(place.down.min(100)) / 100.0;
 
-            ((screen_width - width) / 2.0, screen_height - below - distance - height)
+            // it grows down from where it is, except near the lower edge, where it grows up
+            let room = (low + height - top - tallest).max(0.0);
+            let rest = (tallest - height).max(0.0) * ((down - 0.5) * 2.0).max(0.0);
+
+            (along(place.across), (top + room * down + rest).min(low).max(top).round())
         }
-        Spot::Side => (margin, under),
+        Spot::Low(across) => {
+            let below = if docked { dock::top() } else { around.bottom };
+
+            (along(across), screen_height - below - distance - height)
+        }
+        Spot::Grown(across) => (along(across), screen_height - around.bottom - height),
+        Spot::Side => (if edge == Edge::Right { right } else { left }, if edge == Edge::Bottom { low } else { top }),
         Spot::Point(x, y) => {
             let edge = frame::width() + 4.0;
 
@@ -181,6 +213,12 @@ pub fn place(monitor: &Monitor, panel: &Rectangle, spot: &Spot) -> (f32, f32) {
             (turn(x, width, screen_width - edge), turn(y, height, screen_height - edge))
         }
     }
+}
+
+/// A field that is typed into as soon as its panel is there. A panel on its way out does not take
+/// the keyboard any more, or the next one would not get it.
+fn typed_into(input: TextInput) -> TextInput {
+    if Panels::read().open() { input.focused() } else { input }
 }
 
 pub fn key(panel: Panel, key: Key, screen: f32) {
