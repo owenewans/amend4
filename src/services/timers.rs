@@ -59,11 +59,9 @@ impl Service for Timers {
             if done {
                 let name = if timer.label.is_empty() { length_text(timer.total) } else { timer.label.clone() };
 
-                tell(t("Time is up", "Время вышло"), &name);
+                super::sound::alarm();
 
-                if super::has("canberra-gtk-play") {
-                    amane::spawn("canberra-gtk-play -i alarm-clock-elapsed");
-                }
+                tell(t("Time is up", "Время вышло"), &name);
             }
 
             !done

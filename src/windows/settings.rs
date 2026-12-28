@@ -10,8 +10,9 @@ use serde_json::json;
 
 use crate::config::{
     BarStyle, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, LauncherLook, LayoutSign, LevelLook, LoadStyle, Mode,
-    Numerals, Pace, Scene, Settings, Side, Transition, Wall, Wallpaper, Way, keep,
+    Numerals, Pace, Scene, Settings, Side, Sound, Transition, Wall, Wallpaper, Way, keep,
 };
+use crate::fonts::EmojiFont;
 use crate::i18n::t;
 use crate::panels::launcher;
 use crate::panels::wallpapers::{seeds, swatches, variant_name};
@@ -21,7 +22,7 @@ use crate::services::held::shared;
 use crate::services::notify::Note;
 use crate::services::wallpapers::random;
 use crate::services::windows::{Compositor, compositor};
-use crate::services::{quote, scenery, start};
+use crate::services::{emoji, quote, scenery, sound, start};
 use crate::shell::background::{self, Backdrop};
 use crate::shell::{arrange, bar, desktop, frame, level};
 use crate::state::{Panel, Panels, focused_output};
@@ -1092,6 +1093,8 @@ fn launching(pen: Pen) -> Vec<Part> {
         ));
     }
 
+    parts.extend(emoji_font(pen));
+
     parts
 }
 
@@ -1822,8 +1825,28 @@ fn notifications(pen: Pen) -> Vec<Section> {
             notifications.seconds,
             |config, seconds| config.notifications.seconds = seconds,
         ),
+        pen.pick(
+            "sound",
+            icons::MUSIC_NOTE,
+            t("Sound", "Звук"),
+            &[
+                (Sound::Off, t("Off", "Нет")),
+                (Sound::Pop, t("Pop", "Капля")),
+                (Sound::Chime, t("Chime", "Перезвон")),
+                (Sound::Glass, t("Glass", "Стекло")),
+                (Sound::Wood, t("Wood", "Дерево")),
+            ],
+            notifications.sound,
+            |config, chosen| {
+                config.notifications.sound = chosen;
+
+                // to hear what it is
+                sound::play(chosen);
+            },
+        ),
         pen.button("settings notify", icons::NOTIFICATIONS, t("Test notification", "Проверка"), t("Send", "Отправить"), Look::Tonal, || {
             Note::new(t("Test notification", "Пробное уведомление"), t("It comes up here", "Оно появляется здесь"))
+                .aloud()
                 .action("settings", t("Settings", "Настройки"), || open_at(Page::Notifications))
                 .send();
         }),
@@ -1999,8 +2022,15 @@ fn plugged(pen: Pen) -> Vec<Section> {
     sections
 }
 
-/// The name of a font with what opens the list of them all, and that list.
-fn font(pen: Pen, key: &'static str, name: &str, chosen: &str, set: impl Fn(serde_json::Value) + Clone + 'static) -> Vec<Part> {
+/// What is chosen with what opens the list of the others, and that list: whether each line is the
+/// chosen one, what it shows in which colour, and what choosing it does.
+fn unfolding(
+    pen: Pen,
+    key: &'static str,
+    (symbol, name): (&str, &str),
+    chosen: impl Widget + 'static,
+    lines: impl FnOnce() -> Vec<(bool, Box<dyn Fn(Color) -> Row>, Box<dyn Fn()>)>,
+) -> Vec<Part> {
     const LINE: f32 = 44.0;
     const LINES: f32 = 6.0;
 
@@ -2008,45 +2038,35 @@ fn font(pen: Pen, key: &'static str, name: &str, chosen: &str, set: impl Fn(serd
 
     let open = Shown::read().fonts == key;
 
-    let title = |font: &str| String::from(if font.is_empty() { t("Drawn", "Рисованный") } else { font });
-
-    // the name is written in the font itself
-    let label = strong(title(chosen), BODY, c.on_surface);
-    let label = if chosen.is_empty() { label } else { label.font(chosen) };
-
     let turn = spring(format!("{key} turn"), if open { 180.0 } else { 0.0 });
 
     let mark = Rectangle::new().width(24.0).height(24.0).rotate(turn).child(icon(icons::EXPAND_MORE, 24.0, c.on_surface_variant));
 
     let button = Rectangle::new()
-        .width(width_of(&label) + 24.0 + 8.0 + 28.0)
+        .width(width_of(&chosen) + 24.0 + 8.0 + 28.0)
         .height(40.0)
         .radius(squeezed(key, 20.0, 12.0))
         .fill(lit(key, c.surface_container_highest, c.on_surface))
         .align_child(Center, Center)
-        .child(Row::new(children![label, mark]).gap(8.0).align(Center));
+        .child(Row::new(children![chosen, mark]).gap(8.0).align(Center));
 
     let button = tap(button, key, move || Shown::write().fonts = if open { "" } else { key });
 
-    let mut parts = vec![pen.line("", name, button)];
+    let mut parts = vec![pen.line(symbol, name, button)];
 
     if open {
-        let rows = std::iter::once("").chain(crate::fonts::families().iter().map(String::as_str)).map(|font| {
-            let is = font == chosen;
-
+        let rows = lines().into_iter().enumerate().map(|(index, (is, line, choose))| {
             let ink = if is { c.on_secondary_container } else { c.on_surface };
 
-            let mut row: Items = vec![Box::new(ui::fill_width(24.0).align_child(Start, Center).child(strong(title(font), BODY, ink)))];
+            let mut row: Items = vec![Box::new(ui::fill_width(24.0).align_child(Start, Center).child(line(ink)))];
 
             if is {
                 row.push(Box::new(icon(icons::CHECK, 20.0, ink)));
             }
 
-            let (set, font) = (set.clone(), String::from(font));
-
             let row = Row::new(row).align(Center).width(Parent);
 
-            Box::new(ui::list_row(c, &format!("{key} {font}"), is, LINE, row, move |_| set(json!(font)))) as Box<dyn Widget>
+            Box::new(ui::list_row(c, &format!("{key} {index}"), is, LINE, row, move |_| choose())) as Box<dyn Widget>
         });
 
         let inside = pen.width - PAD * 2.0;
@@ -2061,6 +2081,71 @@ fn font(pen: Pen, key: &'static str, name: &str, chosen: &str, set: impl Fn(serd
     }
 
     parts
+}
+
+/// A font to write with, for the options of plugins.
+fn font(pen: Pen, key: &'static str, name: &str, chosen: &str, set: impl Fn(serde_json::Value) + Clone + 'static) -> Vec<Part> {
+    let title = |font: &str| String::from(if font.is_empty() { t("Drawn", "Рисованный") } else { font });
+
+    // the name is written in the font itself
+    let label = strong(title(chosen), BODY, pen.c.on_surface);
+    let label = if chosen.is_empty() { label } else { label.font(chosen) };
+
+    unfolding(pen, key, ("", name), label, || {
+        std::iter::once("")
+            .chain(crate::fonts::families().iter().map(String::as_str))
+            .map(|font| {
+                let set = set.clone();
+
+                let line = move |ink| Row::new(children![strong(title(font), BODY, ink)]);
+
+                (font == chosen, Box::new(line) as Box<dyn Fn(Color) -> Row>, Box::new(move || set(json!(font))) as Box<dyn Fn()>)
+            })
+            .collect()
+    })
+}
+
+/// The font emoji are drawn with, shown by a few of them.
+fn emoji_font(pen: Pen) -> Vec<Part> {
+    let title = (icons::MOOD, t("Emoji", "Эмодзи"));
+
+    let line = |font: &'static EmojiFont, ink: Color| {
+        let mut row: Items = ["😀", "🐱", "🍕"]
+            .into_iter()
+            .filter_map(|emoji| ui::emoji_in(Some(font), emojis::get(emoji)?, 22.0))
+            .map(|picture| Box::new(picture) as Box<dyn Widget>)
+            .collect();
+
+        row.push(Box::new(ui::space(4.0, 22.0)));
+        row.push(Box::new(strong(font.name.as_str(), BODY, ink)));
+
+        Row::new(row).gap(4.0).align(Center)
+    };
+
+    let Some(chosen) = emoji::font(&Settings::read().config.emoji_font) else {
+        return vec![pen.fact(title.0, title.1, t("No color font", "Нет цветного шрифта"))];
+    };
+
+    let fonts = crate::fonts::emoji();
+
+    let label = line(chosen, pen.c.on_surface);
+
+    if fonts.len() < 2 {
+        let label = Rectangle::new().width(width_of(&label)).height(40.0).align_child(End, Center).child(label);
+
+        return vec![pen.line(title.0, title.1, label)];
+    }
+
+    unfolding(pen, "settings emoji", title, label, || {
+        fonts
+            .iter()
+            .map(|font| {
+                let choose = || Settings::change(|config| config.emoji_font.clone_from(&font.name));
+
+                (font == chosen, Box::new(move |ink| line(font, ink)) as Box<dyn Fn(Color) -> Row>, Box::new(choose) as Box<dyn Fn()>)
+            })
+            .collect()
+    })
 }
 
 fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Vec<Part> {

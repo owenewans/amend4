@@ -21,6 +21,7 @@ pub struct Note {
     icon: String,
     picture: Option<String>,
     actions: Vec<(&'static str, &'static str, Act)>,
+    aloud: bool,
 }
 
 /// What the buttons of the last notifications do, by the number and the name of the button.
@@ -39,11 +40,20 @@ impl Note {
             icon: String::new(),
             picture: None,
             actions: Vec::new(),
+            aloud: false,
         }
     }
 
     pub fn from(mut self, name: &str) -> Self {
         self.from = String::from(name);
+
+        self
+    }
+
+    /// It makes a sound like those of other programs. Most of ours only answer to something that
+    /// was just done, so whoever did it is looking already.
+    pub fn aloud(mut self) -> Self {
+        self.aloud = true;
 
         self
     }
@@ -75,7 +85,9 @@ impl Note {
 
             let names = self.actions.iter().flat_map(|(name, label, _)| [String::from(*name), String::from(*label)]).collect();
 
-            let hints = self.picture.map(|path| (String::from("image-path"), Argument::Variant(Box::new(Argument::Text(path)))));
+            let picture = self.picture.map(|path| ("image-path", Argument::Text(path)));
+
+            let hints = [("suppress-sound", Argument::Bool(!self.aloud))].into_iter().chain(picture);
 
             let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -91,7 +103,7 @@ impl Note {
                     Argument::from(self.title.as_str()),
                     Argument::from(self.body.as_str()),
                     Argument::TextList(names),
-                    Argument::Map(hints.into_iter().collect()),
+                    Argument::Map(hints.map(|(name, hint)| (String::from(name), Argument::Variant(Box::new(hint)))).collect()),
                     Argument::Int(-1),
                 ],
             );

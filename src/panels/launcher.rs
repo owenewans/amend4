@@ -10,6 +10,8 @@ use amane::{
     Stack, TextInput, Widget, children,
 };
 
+use emojis::Emoji;
+
 use crate::config::{LauncherLook, Settings, write_atomically};
 use crate::i18n::t;
 use crate::paths;
@@ -95,6 +97,7 @@ enum Picture {
     /// A program without an icon, by its name.
     None(String),
     File(PathBuf),
+    Emoji(&'static Emoji),
 }
 
 #[derive(Clone)]
@@ -222,7 +225,7 @@ fn entries(query: &str) -> Vec<Entry> {
         return emoji::find(wanted, 60)
             .into_iter()
             .map(|emoji| Entry {
-                picture: emoji::picture(emoji).map_or_else(|| Picture::Symbol(String::from(icons::MOOD)), Picture::File),
+                picture: Picture::Emoji(emoji),
                 title: String::from(emoji.name()),
                 detail: String::new(),
                 act: Act::Copy(String::from(emoji.as_str())),
@@ -769,9 +772,12 @@ fn cell(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
 
     let id = cell_id(index);
 
+    let symbol = |symbol: &str| ui::boxed(ICON, ICON, icon(symbol, 24.0, c.on_surface_variant));
+
     let picture = match &entry.picture {
         Picture::File(path) => ui::tint::picture(c, path, ICON),
-        Picture::Symbol(symbol) => ui::boxed(ICON, ICON, icon(symbol, 24.0, c.on_surface_variant)),
+        Picture::Symbol(name) => symbol(name),
+        Picture::Emoji(emoji) => ui::emoji(emoji, ICON).unwrap_or_else(|| symbol(icons::MOOD)),
         Picture::None(name) => ui::stand_in(c, name, ICON),
     };
 
@@ -915,19 +921,23 @@ fn row(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
 
     let plain = |path| Rectangle::new().width(PICTURE).height(PICTURE).fill(Image::contain(path).thumbnail(72, 72));
 
-    let picture: Box<dyn Widget> = match &entry.picture {
-        Picture::Symbol(symbol) => Box::new(
-            Rectangle::new()
-                .width(PICTURE)
-                .height(PICTURE)
-                .radius(amane::Full)
-                .fill(if selected { c.surface_container_low } else { c.surface_container_highest })
-                .align_child(Center, Center)
-                .child(icon(symbol, 18.0, if selected { c.primary } else { c.on_surface_variant })),
-        ),
-        Picture::None(name) => Box::new(ui::stand_in(c, name, PICTURE)),
-        Picture::File(path) => Box::new(if tinted { ui::tint::picture(c, path, PICTURE) } else { plain(path) }),
+    let symbol = |symbol: &str| {
+        Rectangle::new()
+            .width(PICTURE)
+            .height(PICTURE)
+            .radius(amane::Full)
+            .fill(if selected { c.surface_container_low } else { c.surface_container_highest })
+            .align_child(Center, Center)
+            .child(icon(symbol, 18.0, if selected { c.primary } else { c.on_surface_variant }))
     };
+
+    let picture: Box<dyn Widget> = Box::new(match &entry.picture {
+        Picture::Symbol(name) => symbol(name),
+        Picture::None(name) => ui::stand_in(c, name, PICTURE),
+        Picture::File(path) if tinted => ui::tint::picture(c, path, PICTURE),
+        Picture::File(path) => plain(path),
+        Picture::Emoji(emoji) => ui::emoji(emoji, PICTURE).unwrap_or_else(|| symbol(icons::MOOD)),
+    });
 
     let title = strong(entry.title.as_str(), BODY, ink);
 

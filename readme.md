@@ -142,7 +142,8 @@ After every `git pull` the last two lines are needed again
 - `pactl` and `parec` for choosing the sound device and for the visualizer
 - `fd` for file search
 - `nvidia-smi` for the load of an NVIDIA card
-- `noto-fonts-cjk` and `noto-fonts-emoji` for kanji workspace numbers and emoji
+- `noto-fonts-cjk` for kanji workspace numbers
+- Any color emoji font, like Twemoji or `noto-fonts-emoji`, for the emoji in the launcher
 
 </details>
 

@@ -1,14 +1,18 @@
 use std::cell::RefCell;
 
 use amane::{
-    Apps, Button, Canvas, Center, Color, Column, Full, Padding, Parent, Pointer, Rectangle, Row, Scroll, Size,
+    Apps, Button, Canvas, Center, Color, Column, Full, Image, Padding, Parent, Pointer, Rectangle, Row, Scroll, Size,
     SpaceBetween, Stack, Start, Text, TextInput, Weight, Widget, children,
 };
 
+use emojis::Emoji;
+
 use super::shapes::{self, Form, Wave};
 
+use crate::config::Settings;
+use crate::fonts::EmojiFont;
 use crate::services::held::held;
-use crate::services;
+use crate::services::{self, emoji};
 use crate::theme::{Scheme, alpha, mix, own_color};
 
 use super::icons;
@@ -808,6 +812,23 @@ pub fn stand_in(c: &Scheme, name: &str, size: f32) -> Rectangle {
     let drawn = shapes::shape(FORMS[mark % FORMS.len()], size * 0.9, 0.0, own_color(c, mark / FORMS.len()));
 
     boxed(size, size, drawn)
+}
+
+/// An emoji in the font from the settings, or None when there is no picture of it.
+pub fn emoji(emoji: &Emoji, size: f32) -> Option<Rectangle> {
+    emoji_in(emoji::font(&Settings::read().config.emoji_font), emoji, size)
+}
+
+pub fn emoji_in(font: Option<&'static EmojiFont>, emoji: &Emoji, size: f32) -> Option<Rectangle> {
+    let place = Rectangle::new().width(size).height(size);
+
+    let detail = (size * 2.5) as u32;
+
+    match emoji::picture(font, emoji) {
+        emoji::Picture::Ready(path) => Some(place.fill(Image::contain(path).thumbnail(detail, detail))),
+        emoji::Picture::Soon => Some(place),
+        emoji::Picture::Never => None,
+    }
 }
 
 pub fn wifi_icon(strength: u8) -> &'static str {

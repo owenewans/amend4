@@ -463,6 +463,18 @@ pub enum Side {
     Right,
 }
 
+/// What a new notification sounds like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sound {
+    Off,
+    #[default]
+    Pop,
+    Chime,
+    Glass,
+    Wood,
+}
+
 /// What the clipboard keeps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -617,6 +629,7 @@ pub struct Notify {
     pub seconds: u32,
     pub quiet: bool,
     pub side: Side,
+    pub sound: Sound,
 }
 
 /// Screenshots and recordings.
@@ -675,6 +688,8 @@ pub struct Config {
     pub level: Level,
     pub launcher: LauncherLook,
     pub launcher_place: LauncherPlace,
+    /// The font emoji are drawn with, empty for the one the system prefers.
+    pub emoji_font: String,
     /// Typing in the overview of niri opens the launcher.
     pub overview_typing: bool,
     /// Program icons in the colours of the theme.
@@ -840,7 +855,7 @@ impl Default for Wallpaper {
 
 impl Default for Notify {
     fn default() -> Self {
-        Self { seconds: 5, quiet: false, side: Side::Right }
+        Self { seconds: 5, quiet: false, side: Side::Right, sound: Sound::default() }
     }
 }
 
@@ -885,6 +900,7 @@ impl Default for Config {
             level: Level::default(),
             launcher: LauncherLook::Card,
             launcher_place: LauncherPlace::default(),
+            emoji_font: String::new(),
             overview_typing: true,
             tint_icons: false,
             surface: Surface::default(),

@@ -27,6 +27,7 @@ use config::Settings;
 use plugins::scene;
 use services::clipboard::Clips;
 use services::snapshots::Snapshots;
+use services::sound::Bell;
 use services::todo::Todo;
 use services::windows::Windows;
 use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, toasts, typing};
@@ -119,6 +120,9 @@ fn start() {
     // both have work to do with every window closed
     drop(Clips::read());
     drop(Todo::read());
+
+    // before the first notification comes in
+    drop(Bell::read());
 
     services::movie::serve();
 

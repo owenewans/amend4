@@ -853,7 +853,7 @@ impl Host {
 
             let title = Some(text("title")).filter(|title| !title.is_empty()).unwrap_or_else(|| host.name.clone());
 
-            Note::new(&title, &text("text")).from(&host.name).symbol(icons::EXTENSION).send();
+            Note::new(&title, &text("text")).from(&host.name).symbol(icons::EXTENSION).aloud().send();
 
             Ok(())
         });
