@@ -9,6 +9,7 @@ use amane::Service;
 use serde_json::Value;
 
 use super::{own_id, quote};
+use crate::services::held::shared;
 
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Window {
@@ -45,6 +46,8 @@ pub fn compositor() -> Compositor {
         () => Compositor::Unknown,
     }
 }
+
+shared!(Windows);
 
 impl Service for Windows {
     fn new() -> Self {

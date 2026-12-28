@@ -4,6 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use amane::{Argument, Bus, Service};
+use crate::services::held::shared;
 
 const PROFILES: &str = "org.freedesktop.UPower.PowerProfiles";
 const PROFILES_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
@@ -17,6 +18,8 @@ pub struct Toggles {
     awake: Option<Child>,
     warm: Option<Child>,
 }
+
+shared!(Toggles);
 
 impl Service for Toggles {
     fn new() -> Self {

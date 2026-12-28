@@ -1,10 +1,13 @@
+use std::cell::RefCell;
+
 use amane::{
-    Apps, Button, Canvas, Center, Color, Column, Full, Padding, Parent, Pointer, Rectangle, Row, Scroll, Service, Size,
+    Apps, Button, Canvas, Center, Color, Column, Full, Padding, Parent, Pointer, Rectangle, Row, Scroll, Size,
     SpaceBetween, Stack, Start, Text, TextInput, Weight, Widget, children,
 };
 
 use super::shapes::{self, Form, Wave};
 
+use crate::services::held::held;
 use crate::services;
 use crate::theme::{Scheme, alpha, mix, own_color};
 
@@ -136,6 +139,57 @@ pub const ROW_GAP: f32 = 3.0;
 /// How tall [`rows`] will make these.
 pub fn rows_height(list: &[Rectangle]) -> f32 {
     list.iter().map(|row| height_of(row)).sum::<f32>() + ROW_GAP * list.len().saturating_sub(1) as f32
+}
+
+/// A list whose rows move to their new places when it changes, and fade in when they are new.
+pub struct Sliding {
+    place: String,
+    rows: Items,
+    tall: f32,
+}
+
+impl Sliding {
+    pub fn new(place: &str) -> Self {
+        Self { place: String::from(place), rows: Vec::new(), tall: 0.0 }
+    }
+
+    /// Where the next row begins.
+    pub fn tall(&self) -> f32 {
+        self.tall
+    }
+
+    pub fn space(&mut self, height: f32) {
+        self.tall += height;
+    }
+
+    pub fn row(&mut self, id: &str, height: f32, row: impl Widget + 'static) {
+        let name = format!("{} {id}", self.place);
+
+        let top = motion::glide(format!("{name} top"), self.tall, motion::STEADY);
+        let here = motion::glide_from(format!("{name} here"), 0.0, 1.0, motion::STEADY);
+
+        self.tall += height;
+
+        let row = fill_width(height).translate(0.0, top).child(Stack::new(vec![Box::new(row) as Box<dyn Widget>]));
+
+        self.rows.push(Box::new(if here < 1.0 { row.opacity(here) } else { row }));
+    }
+
+    pub fn done(self) -> Rectangle {
+        fill_width(self.tall.max(1.0)).child(Stack::new(self.rows))
+    }
+}
+
+/// The corners of a row that is the first or the last of a group. They change with its neighbours.
+pub fn grouped(id: &str, rectangle: Rectangle, (first, last): (bool, bool)) -> Rectangle {
+    const OUTER: f32 = 18.0;
+    const INNER: f32 = 6.0;
+
+    let corner = |side: &str, end: bool| motion::glide(format!("{id} {side} corner"), if end { OUTER } else { INNER }, motion::STEADY);
+
+    let (top, bottom) = (corner("top", first), corner("bottom", last));
+
+    rectangle.radius_top_left(top).radius_top_right(top).radius_bottom_left(bottom).radius_bottom_right(bottom)
 }
 
 /// A card on a panel. One card holds one kind of thing.
@@ -650,8 +704,45 @@ pub fn rim(c: &Scheme) -> Color {
     alpha(c.outline_variant, 0.55)
 }
 
+thread_local! {
+    /// The panel that is being drawn.
+    static DRAWN: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Draws a panel whose sheet moves from the size it had to the one it needs now.
+pub fn sized<T>(panel: impl std::fmt::Debug, draw: impl FnOnce() -> T) -> T {
+    DRAWN.set(Some(format!("sheet {panel:?}")));
+
+    let drawn = draw();
+
+    DRAWN.set(None);
+
+    drawn
+}
+
+/// The panel is closed, and opens at the size it has then.
+pub fn unsized_again() {
+    motion::forget_all("sheet ");
+}
+
 /// The background of a panel. What belongs together sits on it in a [`group`] or in [`rows`].
 pub fn sheet(c: &Scheme, width: f32, height: f32, padding: f32) -> Rectangle {
+    let drawn = DRAWN.with_borrow(Clone::clone);
+
+    let now = |side: &str, size: f32| match &drawn {
+        Some(panel) => motion::glide(format!("{panel} {side}"), size.round(), motion::QUICK).round(),
+        None => size,
+    };
+
+    let (wide, tall) = (now("width", width), now("height", height));
+
+    let sheet = paper(c, wide, tall, padding);
+
+    // what is on it has its size already, and is uncovered
+    if wide < width.round() || tall < height.round() { sheet.clip() } else { sheet }
+}
+
+fn paper(c: &Scheme, width: f32, height: f32, padding: f32) -> Rectangle {
     Rectangle::new()
         .width(width)
         .height(height)
@@ -689,7 +780,7 @@ pub fn app(c: &Scheme, app: &str, size: f32) -> Rectangle {
         return boxed(size, size, stack_center(size, size, sign, icon(symbol, (size * 0.56).round(), c.on_primary_container)));
     }
 
-    match services::app_icon(&Apps::read(), app) {
+    match services::app_icon(&held::<Apps>(), app) {
         Some(path) => super::tint::picture(c, &path, size),
         None => stand_in(c, app, size),
     }

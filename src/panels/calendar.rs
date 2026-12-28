@@ -1,16 +1,20 @@
 //! A month at a glance, the day that was picked in it, and the running timers.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use amane::{Center, Color, Column, Full, Parent, Rectangle, Row, Scroll, Service, Stack, Start, Weight, children};
+use amane::{Center, Color, Column, End, Full, Parent, Rectangle, Row, Scroll, Service, Stack, Start, Weight, children};
 use chrono::{Datelike, Days, Months, NaiveDate};
 
 use crate::config::Settings;
 use crate::i18n::{self, plural, t};
 use crate::services::clock::Clock;
+use crate::services::held::shared;
 use crate::services::timers::{Timer, Timers, length_text};
+use crate::services::todo::{Due, Todo};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, alpha};
+use crate::ui::motion::spring;
 use crate::ui::shapes::{self, Form};
 use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icon, icons, joined, lit, squeezed, strong, tap, text};
 use crate::windows;
@@ -33,6 +37,8 @@ pub struct Turned {
     months: i32,
     picked: Option<NaiveDate>,
 }
+
+shared!(Turned);
 
 impl Service for Turned {
     fn new() -> Self {
@@ -125,6 +131,10 @@ pub fn month(c: &Scheme, place: &str, width: f32, choose: fn(NaiveDate)) -> Rect
         weekdays.push(Box::new(ui::boxed(cell, WEEKDAYS, strong(i18n::weekday(weekday), SMALL, ink))));
     }
 
+    // the days something is still to be done on
+    let busy: HashSet<NaiveDate> =
+        Todo::read().tasks.iter().filter(|task| !task.done).filter_map(|task| task.due.map(Due::date)).collect();
+
     let mut rows: Items = vec![Box::new(Row::new(weekdays))];
 
     let mut day = first_cell(month, monday_first);
@@ -133,7 +143,7 @@ pub fn month(c: &Scheme, place: &str, width: f32, choose: fn(NaiveDate)) -> Rect
         let mut week: Items = Vec::new();
 
         for _ in 0..7 {
-            week.push(Box::new(day_cell(c, place, day, (month, today, picked), cell, choose)));
+            week.push(Box::new(day_cell(c, place, day, (month, today, picked), busy.contains(&day), cell, choose)));
 
             day = day.succ_opt().unwrap_or(day);
         }
@@ -176,10 +186,12 @@ fn day_cell(
     place: &str,
     day: NaiveDate,
     (month, today, picked): (NaiveDate, NaiveDate, Option<NaiveDate>),
+    busy: bool,
     width: f32,
     choose: fn(NaiveDate),
 ) -> Rectangle {
     const MARK: f32 = 34.0;
+    const DOT: f32 = 5.0;
 
     let id = format!("{place} day {day}");
 
@@ -206,8 +218,14 @@ fn day_cell(
         mark.align_child(Center, Center).child(number)
     };
 
+    let there = spring(format!("{id} busy"), if busy { 1.0 } else { 0.0 }).max(0.0);
+
+    let dot = Rectangle::new().width(DOT * there).height(DOT * there).radius(Full).fill(if day == today { c.on_primary } else { c.primary });
+
+    let low = Rectangle::new().width(MARK).height(MARK).padding(amane::Padding { bottom: 4.0, ..Default::default() }).align_child(Center, End).child(dot);
+
     // the whole cell takes the click, not just the mark in it
-    tap(ui::boxed(width, WEEK, mark), &id, move || choose(day))
+    tap(ui::boxed(width, WEEK, Stack::new(children![mark, low]).width(MARK).height(MARK)), &id, move || choose(day))
 }
 
 /// How far a day is from today, in words.
@@ -292,9 +310,9 @@ fn timer_row(c: &Scheme, timer: &Timer) -> Row {
 const TIMER: f32 = 44.0;
 
 pub fn view(c: &Scheme) -> Rectangle {
-    const WIDTH: f32 = 392.0;
-    const PADDING: f32 = 16.0;
-    const INSIDE: f32 = WIDTH - PADDING * 2.0;
+    const INSIDE: f32 = 360.0;
+
+    let padding = super::inset();
 
     let timers = Timers::read();
 
@@ -350,12 +368,26 @@ pub fn view(c: &Scheme) -> Rectangle {
     let card = ui::group(c, INSIDE, timers_height, 12.0)
         .child(Column::new(lines).gap(8.0).width(Parent));
 
-    let height = HEADLINE + HEIGHT + timers_height + 12.0 * 2.0 + PADDING * 2.0;
+    let day = Turned::read().picked.unwrap_or(Clock::read().now.date_naive());
 
-    let height = ui::motion::glide("calendar height", height, ui::motion::STEADY);
+    let (tasks, tasks_height) = super::todo::of_day(c, day, INSIDE);
 
-    ui::sheet(c, WIDTH, height, PADDING).clip().child(Stack::new(children![
-        Column::new(children![headline(c, INSIDE), month(c, "panel", INSIDE, pick), card]).gap(12.0).width(Parent)
+    // it takes its room with it when the last one goes
+    let gap = 12.0_f32.min(tasks_height);
+
+    let height = HEADLINE + HEIGHT + timers_height + 12.0 * 2.0 + tasks_height + gap + padding * 2.0;
+
+    ui::sheet(c, INSIDE + padding * 2.0, height, padding).clip().child(Stack::new(children![
+        Column::new(children![
+            headline(c, INSIDE),
+            ui::space(1.0, 12.0),
+            month(c, "panel", INSIDE, pick),
+            ui::space(1.0, 12.0),
+            card,
+            ui::space(1.0, gap),
+            tasks,
+        ])
+        .width(Parent)
     ]))
 }
 

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use amane::Service;
 
 use super::stats::HISTORY;
+use crate::services::held::shared;
 
 #[derive(Clone, PartialEq)]
 pub struct Process {
@@ -52,6 +53,8 @@ pub fn keep_watching() {
 const TICKS: f32 = 100.0;
 
 const PAGE: u64 = 4096;
+
+shared!(Processes);
 
 impl Service for Processes {
     fn new() -> Self {

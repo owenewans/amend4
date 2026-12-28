@@ -19,7 +19,7 @@ Mango does not list its windows, so the window switcher and the program icon on 
 .TP
 .BI toggle " panel"
 Open or close a panel:
-.BR launcher ", " control ", " notifications ", " media ", " calendar ", " weather ", " resources ", " power ", " windows " or " wallpapers .
+.BR launcher ", " clipboard ", " todo ", " control ", " notifications ", " media ", " calendar ", " weather ", " resources ", " power ", " windows " or " wallpapers .
 .TP
 .B close
 Close the open panel.
@@ -86,7 +86,9 @@ which the settings can change.
 Start recording the screen or an area of it. The same command stops the recording.
 .TP
 .BR wallpaper " \fIfile\fR|" random
-Change the wallpaper to a PNG or JPEG file, given by its absolute path, or to a random one from the wallpaper folder.
+Change the wallpaper to a file, given by its absolute path, or to a random one from the wallpaper folder.
+PNG and JPEG pictures work by themselves; MP4, WebM, MKV, MOV and GIF files are played by
+.BR ffmpeg (1).
 .TP
 .BR mode " [" dark | light ]
 Switch between dark and light.
@@ -102,6 +104,12 @@ Start a timer.
 .I time
 is written like
 .BR 90s ", " 10m ", " 1h30m " or " 12:30 .
+.TP
+.BR todo " [" add " \fItext\fR|" done " \fInumber\fR]"
+Print the tasks with their numbers, add one, or tick one off.
+A day and a time in the text, like
+.BR "tomorrow 9:30" ,
+become the time it is due.
 .TP
 .BR widgets " [" edit | done ]
 Arrange the desktop widgets.
@@ -121,6 +129,45 @@ Lock the screen. The password is checked by the PAM service
 .TP
 .B quit
 Stop the shell.
+.SH KEYS
+The shell binds no keys. The compositor starts
+.B amend4
+and runs its commands, for example:
+.PP
+.RS
+.nf
+.ta 18n
+Super+Space	amend4 toggle launcher
+Super+V	amend4 toggle clipboard
+Print, Super+S	amend4 screenshot
+Super+Tab	amend4 windows next
+Super+L	amend4 lock
+.fi
+.RE
+.SH NIRI
+Two things on niri need lines in its own configuration.
+The settings window copies them and shows whether they are there.
+.PP
+A blurred wallpaper behind the workspaces of the overview:
+.PP
+.RS
+.nf
+layer-rule {
+    match namespace="^amend4\-backdrop$"
+    place\-within\-backdrop true
+}
+.fi
+.RE
+.PP
+A wallpaper that goes along with the workspaces, inside the
+.B layout
+section that is already there:
+.PP
+.RS
+.nf
+background\-color "transparent"
+.fi
+.RE
 .SH FILES
 .TP
 .I ~/.config/amend4/config.json
@@ -135,6 +182,13 @@ The palette for other programs, written again on every change:
 .I ~/.config/amend4/plugins/
 Plugins, described in
 .BR amend4-plugins (5).
+One that is deleted in the settings goes to the trash.
+.TP
+.I ~/.local/state/amend4/todo.json
+The to-do list.
+.TP
+.I ~/.local/state/amend4/clipboard
+The clipboard history, unless the settings say to forget it.
 .TP
 .I ~/.local/share/fonts/amend4/
 The fonts of the shell, put there when it starts.
@@ -144,7 +198,7 @@ The settings window covers most of the file. These can only be set in it:
 .B bar.left, bar.center, bar.right
 The items on the bar, in their order. Arranging the bar writes the same lists.
 The names are
-.BR launcher ", " workspaces ", " active\-window ", " weather ", " resources ", " media ", " visualizer ", " screenshot ", " record ", " picker ", " wallpapers ", " tray ", " layout ", " volume ", " network ", " bluetooth ", " battery ", " clock ", " notifications ", " settings " and " power ,
+.BR launcher ", " workspaces ", " active\-window ", " weather ", " resources ", " media ", " visualizer ", " todo ", " clipboard ", " screenshot ", " record ", " picker ", " wallpapers ", " tray ", " layout ", " volume ", " network ", " bluetooth ", " battery ", " clock ", " notifications ", " settings " and " power ,
 and
 .BI plugin: file / item
 for one of a plugin.
@@ -156,6 +210,8 @@ Programs that stay in the dock, by the name of their desktop file. The menu of t
 Every desktop widget with its nearest corner, the distance from it and its
 .BR scale ,
 from 0.6 to 1.6.
+A stretched clock also has its
+.BR size .
 Arranging the widgets writes the same values.
 .SH NETWORK
 The shell connects to

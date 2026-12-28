@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::config::Settings;
 use crate::i18n::{self, t};
+use crate::services::held::shared;
 use crate::ui::icons;
 
 use super::web;
@@ -55,6 +56,8 @@ pub struct Weather {
     pub state: State,
     pub forecast: Option<Forecast>,
 }
+
+shared!(Weather);
 
 impl Service for Weather {
     fn new() -> Self {

@@ -1,0 +1,342 @@
+//! The level that shows up when the volume or the brightness changes.
+
+use std::time::{Duration, Instant, SystemTime};
+
+use amane::{
+    Animation, Audio, Brightness, Canvas, Center, Color, Full, Horizontal, Layer, LayerWindow, Margin, Monitor,
+    Rectangle, Service, Stack, Vertical, Zone, children,
+};
+
+use crate::config::{Edge, LevelLook, Settings, Wall};
+use crate::services::held::{held, shared};
+use crate::state::{Panel, Panels};
+use crate::theme::{Scheme, Theme};
+use crate::ui::motion::{self, glide};
+use crate::ui::shapes::{Wave, wavy_column, wavy_line};
+use crate::ui::{self, BODY, Items, icon, icons, text};
+
+use super::toasts::is_here;
+use super::{bar, dock, frame};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Level {
+    Volume,
+    Brightness,
+}
+
+/// The volume or brightness that just changed.
+pub struct Osd {
+    level: Level,
+    until: Option<Instant>,
+    shown: Animation,
+    volume: Option<(u8, bool)>,
+    brightness: Option<u8>,
+    started: SystemTime,
+}
+
+shared!(Osd);
+
+impl Service for Osd {
+    fn new() -> Self {
+        Self {
+            level: Level::Volume,
+            until: None,
+            shown: motion::animation(200),
+            volume: None,
+            brightness: None,
+            started: SystemTime::now(),
+        }
+    }
+
+    fn interval() -> Duration {
+        Duration::from_millis(50)
+    }
+
+    fn update(&mut self) -> bool {
+        let audio = held::<Audio>();
+        let brightness = held::<Brightness>();
+
+        let volume = Some((audio.volume(), audio.muted()));
+        let light = brightness.present().then(|| brightness.percent());
+
+        // values settling while the shell starts are not changes the user made
+        let settled = self.started.elapsed().unwrap_or_default() > Duration::from_secs(3);
+
+        let changed = match () {
+            () if self.volume.is_some() && self.volume != volume => Some(Level::Volume),
+            () if self.brightness.is_some() && self.brightness != light => Some(Level::Brightness),
+            () => None,
+        };
+
+        (self.volume, self.brightness) = (volume, light);
+
+        // the control center has its own sliders
+        let busy = Panels::read().is_open(Panel::Control);
+
+        if let Some(level) = changed.filter(|_| settled && !busy) {
+            self.level = level;
+            self.until = Some(Instant::now() + Duration::from_millis(1600));
+            self.shown.to(1.0);
+
+            return true;
+        }
+
+        if self.until.is_some_and(|until| until < Instant::now()) {
+            self.until = None;
+            self.shown.to(0.0);
+
+            return true;
+        }
+
+        false
+    }
+}
+
+/// How far the card keeps from the edge of the screen, and its content from the edge of the card.
+const AWAY: f32 = 14.0;
+const PADDING: f32 = 12.0;
+
+const TRACK: f32 = 200.0;
+const GAP: f32 = 8.0;
+
+/// A part of the card, given along the track and across it. The track starts at the empty end.
+struct Axis {
+    upright: bool,
+}
+
+impl Axis {
+    fn size(&self, along: f32, across: f32) -> Rectangle {
+        let (width, height) = if self.upright { (across, along) } else { (along, across) };
+
+        Rectangle::new().width(width.max(0.0)).height(height.max(0.0))
+    }
+
+    fn put(&self, part: Rectangle, along: f32, across: f32) -> Rectangle {
+        let (x, y) = if self.upright { (across, along) } else { (along, across) };
+
+        part.translate(x, y)
+    }
+}
+
+pub fn view(monitor: &Monitor) -> LayerWindow {
+    let osd = Osd::read();
+    let c = Theme::colors();
+
+    let amount = motion::effects(osd.shown.value());
+
+    if amount <= 0.0 || !is_here(monitor) {
+        return super::away("amend4-osd", Layer::Overlay);
+    }
+
+    let settings = Settings::read();
+    let wall = settings.config.level.wall;
+    let look = settings.config.level.look;
+
+    let (value, symbol) = match osd.level {
+        Level::Volume => {
+            let (volume, muted) = osd.volume.unwrap_or_default();
+
+            (if muted { 0 } else { volume }, ui::volume_icon(volume, muted))
+        }
+        Level::Brightness => (osd.brightness.unwrap_or(0), icons::BRIGHTNESS_6),
+    };
+
+    let level = glide("osd level", (f32::from(value) / 100.0).min(1.0), 120).clamp(0.0, 1.0);
+
+    let axis = Axis { upright: matches!(wall, Wall::Left | Wall::Right) };
+
+    let number = text(value.to_string(), BODY + 1.0, c.on_surface).weight(amane::Weight::Medium);
+
+    let (content, across, radius) = match look {
+        LevelLook::Slider => slider(&c, &axis, level, symbol, number),
+        LevelLook::Wave => wave(&c, &axis, level, symbol, number, value > 0),
+    };
+
+    let along = LONG;
+
+    let (width, height) = if axis.upright { (across, along) } else { (along, across) };
+
+    let edge = settings.config.bar.edge;
+
+    let behind_bar = match (wall, edge) {
+        (Wall::Top, Edge::Top) => bar::thickness(),
+        (Wall::Bottom, Edge::Bottom) => bar::thickness() + dock::reserved(),
+        // above the dock, which is where the pointer often is
+        (Wall::Bottom, _) => frame::width() + dock::reserved(),
+        _ => frame::width(),
+    };
+
+    let away = behind_bar + AWAY;
+
+    let screen = (monitor.width as f32, monitor.height as f32);
+
+    let (x, y) = match wall {
+        Wall::Left => (away, (screen.1 - height) / 2.0),
+        Wall::Right => (screen.0 - width - away, (screen.1 - height) / 2.0),
+        Wall::Top => ((screen.0 - width) / 2.0, away),
+        Wall::Bottom => ((screen.0 - width) / 2.0, screen.1 - height - away),
+    };
+
+    let card = Rectangle::new()
+        .width(width)
+        .height(height)
+        .radius(radius)
+        .fill(ui::surface::paint(&c, c.surface_container))
+        .border(1.0, ui::rim(&c))
+        .child(content);
+
+    let place = ui::surface::Spot { x, y, screen };
+
+    let rest = 20.0 * (1.0 - amount);
+
+    let (from_x, from_y) = match wall {
+        Wall::Left => (-rest, 0.0),
+        Wall::Right => (rest, 0.0),
+        Wall::Top => (0.0, -rest),
+        Wall::Bottom => (0.0, rest),
+    };
+
+    let card = ui::surface::mounted(&c, card, place, radius, false).opacity(amount).translate(from_x, from_y);
+
+    let window = LayerWindow::new()
+        .width(width)
+        .height(height)
+        .layer(Layer::Overlay)
+        .space(Zone::Ignore)
+        .namespace("amend4-osd")
+        .click_through();
+
+    let away = away as i32;
+    let none = Margin { top: 0, right: 0, bottom: 0, left: 0 };
+
+    let window = match wall {
+        Wall::Left => window.anchor_horizontal(Horizontal::Left).margin(Margin { left: away, ..none }),
+        Wall::Right => window.anchor_horizontal(Horizontal::Right).margin(Margin { right: away, ..none }),
+        Wall::Top => window.anchor_vertical(Vertical::Top).margin(Margin { top: away, ..none }),
+        Wall::Bottom => window.anchor_vertical(Vertical::Bottom).margin(Margin { bottom: away, ..none }),
+    };
+
+    window.child(card)
+}
+
+/// The room for the number, along the track.
+const NUMBER: f32 = 30.0;
+
+/// The whole card along the track.
+const LONG: f32 = PADDING * 2.0 + TRACK + GAP + NUMBER;
+
+/// Where the track starts: the number is above it, or to its right.
+fn starts(axis: &Axis) -> (f32, f32) {
+    if axis.upright { (PADDING, PADDING + NUMBER + GAP) } else { (LONG - PADDING - NUMBER, PADDING) }
+}
+
+/// Two thick parts with a handle between them. Every side has the same room, and the corners of
+/// the card go around the ones of the track.
+fn slider(c: &Scheme, axis: &Axis, level: f32, symbol: &str, number: amane::Text) -> (Stack, f32, f32) {
+    const THICK: f32 = 44.0;
+    const HANDLE: f32 = 4.0;
+    const BESIDE: f32 = 6.0;
+    const OUTER: f32 = 16.0;
+    const INNER: f32 = 3.0;
+
+    let across = THICK + PADDING * 2.0;
+
+    let (at_number, start) = starts(axis);
+
+    // counted from the empty end when it stands, and from the full one when it lies
+    let room = TRACK - HANDLE;
+    let handle = room * if axis.upright { 1.0 - level } else { level };
+
+    let part = |from: f32, to: f32, color: Color, first: bool| {
+        let long = (to - from).max(0.0);
+
+        // a sliver has no room for round corners
+        let round = |radius: f32| radius.min(long / 2.0);
+
+        let (outer, inner) = (round(OUTER), round(INNER));
+
+        let shape = axis.size(long, THICK).fill(color);
+
+        let shape = match (axis.upright, first) {
+            (true, true) => shape.radius_top_left(outer).radius_top_right(outer).radius_bottom_left(inner).radius_bottom_right(inner),
+            (true, false) => shape.radius_top_left(inner).radius_top_right(inner).radius_bottom_left(outer).radius_bottom_right(outer),
+            (false, true) => shape.radius_top_left(outer).radius_bottom_left(outer).radius_top_right(inner).radius_bottom_right(inner),
+            (false, false) => shape.radius_top_left(inner).radius_bottom_left(inner).radius_top_right(outer).radius_bottom_right(outer),
+        };
+
+        Box::new(axis.put(shape, start + from, PADDING))
+    };
+
+    let back = c.surface_container_highest;
+
+    let (first, second) = if axis.upright { (back, c.primary) } else { (c.primary, back) };
+
+    let grip = axis.size(HANDLE, THICK + 12.0).radius(Full).fill(c.primary);
+
+    // the symbol stands at the full end, on whichever part is there
+    let filled = TRACK * level;
+    let ink = if filled > 46.0 { c.on_primary } else { c.on_surface_variant };
+
+    let (sign, sign_at) = if axis.upright {
+        // moves above the handle when there is no room under it
+        (axis.size(24.0, THICK), if filled > 46.0 { TRACK - 34.0 } else { (handle - 40.0).min(TRACK - 34.0) })
+    } else {
+        (axis.size(24.0, THICK), if filled > 46.0 { 10.0 } else { (handle + 18.0).max(10.0) })
+    };
+
+    let parts: Items = vec![
+        part(0.0, handle - BESIDE, first, true),
+        part(handle + HANDLE + BESIDE, TRACK, second, false),
+        Box::new(axis.put(grip, start + handle, PADDING - 6.0)),
+        Box::new(axis.put(sign.align_child(Center, Center).child(icon(symbol, 24.0, ink)), start + sign_at, PADDING)),
+        Box::new(axis.put(axis.size(NUMBER, THICK).align_child(Center, Center).child(number), at_number, PADDING)),
+    ];
+
+    (Stack::new(parts), across, OUTER + PADDING)
+}
+
+/// A line that ripples as far as the level goes, with the symbol at its beginning.
+fn wave(c: &Scheme, axis: &Axis, level: f32, symbol: &str, number: amane::Text, on: bool) -> (Stack, f32, f32) {
+    const THICK: f32 = 36.0;
+    const STROKE: f32 = 8.0;
+    const APART: f32 = 6.0;
+
+    let across = THICK + PADDING * 2.0;
+
+    let (at_number, start) = starts(axis);
+
+    let long = TRACK - THICK - GAP;
+
+    let line = long * level;
+
+    let time = motion::seconds(on);
+
+    let wave = Wave { stroke: STROKE, swing: 5.0, length: 40.0, phase: (time * 0.7) % 1.0 };
+
+    let front: Canvas = if axis.upright { wavy_column(THICK, line.max(STROKE), wave, c.primary) } else { wavy_line(line.max(STROKE), THICK, wave, c.primary) };
+
+    // where the line begins, seen from the start of the track
+    let (badge_at, line_at, rest_at) = if axis.upright {
+        (TRACK - THICK, long - line.max(STROKE), 0.0)
+    } else {
+        (0.0, THICK + GAP, THICK + GAP + line + APART)
+    };
+
+    let rest = axis.size(long - line - APART, STROKE).radius(Full).fill(c.surface_container_highest);
+
+    let dot_at = if axis.upright { 2.0 } else { TRACK - 6.0 };
+
+    let dot = axis.size(4.0, 4.0).radius(Full).fill(if long - line > 18.0 { c.primary } else { Color::TRANSPARENT });
+
+    let badge = axis.size(THICK, THICK).radius(Full).fill(c.secondary_container).align_child(Center, Center).child(icon(symbol, 22.0, c.on_secondary_container));
+
+    let parts: Items = vec![
+        Box::new(axis.put(rest, start + rest_at, PADDING + (THICK - STROKE) / 2.0)),
+        Box::new(axis.put(dot, start + dot_at, PADDING + (THICK - 4.0) / 2.0)),
+        Box::new(axis.put(axis.size(line.max(STROKE), THICK).child(Stack::new(children![front])), start + line_at, PADDING)),
+        Box::new(axis.put(badge, start + badge_at, PADDING)),
+        Box::new(axis.put(axis.size(NUMBER, THICK).align_child(Center, Center).child(number), at_number, PADDING)),
+    ];
+
+    (Stack::new(parts), across, across / 2.0)
+}

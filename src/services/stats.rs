@@ -5,6 +5,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use amane::{Bus, Service};
+use crate::services::held::shared;
 
 pub const HISTORY: usize = 60;
 
@@ -42,6 +43,8 @@ pub struct Stats {
     ticks: Vec<(u64, u64)>,
     traffic: Option<(u64, u64, Instant)>,
 }
+
+shared!(Stats);
 
 impl Service for Stats {
     fn new() -> Self {

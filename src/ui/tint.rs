@@ -10,6 +10,7 @@ use amane::{Image, Rectangle, Service};
 use resvg::{tiny_skia, usvg};
 
 use crate::paths;
+use crate::services::held::shared;
 use crate::theme::{Scheme, luminance};
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -28,6 +29,8 @@ type Wanted = (PathBuf, [u8; 3], [u8; 3]);
 /// Which icons are ready, and where. None while one is being made, or when it cannot be.
 #[derive(Default)]
 pub struct Tints(HashMap<Wanted, Option<PathBuf>>);
+
+shared!(Tints);
 
 impl Service for Tints {
     fn new() -> Self {

@@ -9,6 +9,7 @@ use std::time::Duration;
 use amane::{Argument, Bus, Service, Value, arguments};
 
 use crate::paths;
+use crate::services::held::shared;
 
 use super::track::hash;
 
@@ -67,6 +68,8 @@ static REGISTERED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 fn registered() -> Vec<(String, String)> {
     REGISTERED.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
+
+shared!(Tray);
 
 impl Service for Tray {
     fn new() -> Self {

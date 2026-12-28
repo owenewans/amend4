@@ -3,6 +3,7 @@
 use amane::{Center, Column, Key, Lock, Rectangle, Row, Service, children};
 
 use crate::i18n::t;
+use crate::services::held::shared;
 use crate::services::power_command;
 use crate::services::windows::log_out;
 use crate::state::Panels;
@@ -14,6 +15,8 @@ use crate::ui::{self, BODY, Items, icon, icons, joined, line_icon, lit, squeezed
 pub struct Chosen {
     index: usize,
 }
+
+shared!(Chosen);
 
 impl Service for Chosen {
     fn new() -> Self {
@@ -76,8 +79,8 @@ pub fn view(c: &Scheme) -> Rectangle {
     const WIDE: f32 = 160.0;
     const TALL: f32 = 124.0;
     const GAP: f32 = 4.0;
-    const PADDING: f32 = 16.0;
 
+    let padding = super::inset();
     let chosen = Chosen::read().index;
 
     let count = CHOICES.len();
@@ -115,6 +118,6 @@ pub fn view(c: &Scheme) -> Rectangle {
         row.push(Box::new(tap(joined(tile, (index == 0, index + 1 == count), 20.0, inner), &id, move || run(index))));
     }
 
-    ui::sheet(c, inside + PADDING * 2.0, TALL + PADDING * 2.0, PADDING)
+    ui::sheet(c, inside + padding * 2.0, TALL + padding * 2.0, padding)
         .child(ui::fill_width(TALL).align_child(Center, Center).child(Row::new(row).gap(GAP)))
 }

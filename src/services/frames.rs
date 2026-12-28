@@ -158,17 +158,51 @@ impl Frame {
 
     /// Writes a PNG. A quick one is large, for files that are read once and thrown away.
     pub fn save(&self, path: &Path, quick: bool) -> io::Result<()> {
+        let compression = if quick { png::Compression::NoCompression } else { png::Compression::Balanced };
+
+        self.write(path, compression, png::ColorType::Rgb, &self.pixels)
+    }
+
+    /// Saves it with nothing where round corners leave the picture off.
+    pub fn save_round(&self, path: &Path, radius: f32) -> io::Result<()> {
+        let mut pixels = Vec::with_capacity(self.width * self.height * 4);
+
+        for (index, color) in self.pixels.chunks_exact(3).enumerate() {
+            let there = self.covered(index % self.width, index / self.width, radius);
+
+            pixels.extend_from_slice(color);
+            pixels.push((there * 255.0).round() as u8);
+        }
+
+        self.write(path, png::Compression::Balanced, png::ColorType::Rgba, &pixels)
+    }
+
+    /// How much of a pixel lies inside of the round corners, from 0 to 1.
+    fn covered(&self, x: usize, y: usize, radius: f32) -> f32 {
+        let radius = radius.min(self.width.min(self.height) as f32 / 2.0);
+
+        if radius <= 0.0 {
+            return 1.0;
+        }
+
+        // how far the middle of the pixel is into the square a corner is drawn in
+        let into = |at: usize, size: usize| (radius - (at as f32 + 0.5).min(size as f32 - at as f32 - 0.5)).max(0.0);
+
+        (radius - into(x, self.width).hypot(into(y, self.height)) + 0.5).clamp(0.0, 1.0)
+    }
+
+    fn write(&self, path: &Path, compression: png::Compression, color: png::ColorType, pixels: &[u8]) -> io::Result<()> {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
 
         let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), self.width as u32, self.height as u32);
 
-        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_color(color);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(if quick { png::Compression::NoCompression } else { png::Compression::Balanced });
+        encoder.set_compression(compression);
 
-        encoder.write_header()?.write_image_data(&self.pixels)?;
+        encoder.write_header()?.write_image_data(pixels)?;
 
         Ok(())
     }
@@ -183,6 +217,17 @@ mod tests {
         let pixels = (0..4_u8).flat_map(|row| (0..6_u8).flat_map(move |column| [column * 10, row * 10, 0])).collect();
 
         Frame { width: 6, height: 4, pixels }
+    }
+
+    #[test]
+    fn round_corners_only_touch_the_corners() {
+        let frame = Frame { width: 40, height: 20, pixels: Vec::new() };
+
+        assert_eq!(frame.covered(0, 0, 8.0), 0.0);
+        assert_eq!(frame.covered(39, 19, 8.0), 0.0);
+        assert_eq!(frame.covered(20, 0, 8.0), 1.0);
+        assert_eq!(frame.covered(0, 10, 8.0), 1.0);
+        assert_eq!(frame.covered(0, 0, 0.0), 1.0);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Draws the panel of a plugin.
 
 use amane::{
-    Align, Center, Color, Column, Image, Padding, Parent, Rectangle, Row, ScrollArea, Service, SpaceBetween, Stack, Start,
+    Align, Center, Color, Column, Image, Padding, Parent, Rectangle, Row, ScrollArea, SpaceBetween, Stack, Start,
     TextInput, Widget,
 };
 use serde_json::json;
@@ -9,10 +9,10 @@ use serde_json::json;
 use super::node::{Icon, Kind, Node};
 use super::{Event, Plugins, send};
 use crate::config::keep;
+use crate::panels::inset;
 use crate::theme::{Scheme, parse_hex};
 use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icon, icons, lit, shapes, squeezed, strong, surface, tap, text, width_of};
 
-const PADDING: f32 = 16.0;
 const GAP: f32 = 10.0;
 
 /// Where a piece is drawn: the plugin and item it belongs to, and how much room it has.
@@ -41,19 +41,19 @@ pub fn panel(c: &Scheme, name: &'static str, room: f32) -> Rectangle {
     let width = item.and_then(|item| item.panel).unwrap_or(320.0);
 
     let Some(node) = item.and_then(|item| item.node.as_ref()) else {
-        return ui::sheet(c, width, 96.0, PADDING).align_child(Center, Center).child(ui::loader(36.0, c.primary));
+        return ui::sheet(c, width, 96.0, inset()).align_child(Center, Center).child(ui::loader(36.0, c.primary));
     };
 
-    let place = Place { c, name, width: width - PADDING * 2.0 };
+    let place = Place { c, name, width: width - inset() * 2.0 };
 
     let body = draw(place, node);
     let height = ui::height_of(&*body);
 
-    if height + PADDING * 2.0 <= room {
-        return ui::sheet(c, width, height + PADDING * 2.0, PADDING).child(Row::new(vec![body]));
+    if height + inset() * 2.0 <= room {
+        return ui::sheet(c, width, height + inset() * 2.0, inset()).child(Row::new(vec![body]));
     }
 
-    ui::sheet(c, width, room, PADDING).clip().child(ScrollArea::new(name, Row::new(vec![body])))
+    ui::sheet(c, width, room, inset()).clip().child(ScrollArea::new(name, Row::new(vec![body])))
 }
 
 pub fn color(c: &Scheme, name: &str, usual: Color) -> Color {

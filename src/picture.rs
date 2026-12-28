@@ -10,6 +10,7 @@ use material_colors::color::Rgb;
 use material_colors::hct::Hct;
 
 use crate::paths;
+use crate::services::scenery::take_still;
 use crate::theme::luminance;
 
 pub const COLUMNS: usize = 16;
@@ -30,7 +31,7 @@ pub struct Picture {
 
 impl Picture {
     pub fn open(wallpaper: &str) -> Self {
-        let Some((width, pixels)) = sample(&paths::expand(wallpaper)) else {
+        let Some((width, pixels)) = sample(&take_still(&paths::expand(wallpaper))) else {
             // a neutral clay, for a shell that has no wallpaper yet
             let clay = Rgb::new(0xb4, 0x8a, 0x78);
 
@@ -210,7 +211,7 @@ fn sample(path: &Path) -> Option<(usize, Vec<Rgb>)> {
     (!pixels.is_empty()).then_some((width.div_ceil(step), pixels))
 }
 
-fn decode(path: &Path) -> Option<(usize, usize, usize, Vec<u8>)> {
+pub fn decode(path: &Path) -> Option<(usize, usize, usize, Vec<u8>)> {
     let bytes = fs::read(path).ok()?;
 
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {

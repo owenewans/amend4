@@ -1,15 +1,18 @@
 use std::time::Duration;
 
 use amane::Service;
-use chrono::{DateTime, Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
 
 use crate::config::Settings;
 use crate::i18n;
+use crate::services::held::shared;
 
 /// The time, to the minute. Windows showing it redraw once a minute.
 pub struct Clock {
     pub now: DateTime<Local>,
 }
+
+shared!(Clock);
 
 impl Service for Clock {
     fn new() -> Self {
@@ -40,11 +43,7 @@ impl Clock {
 
     /// "Tue 17 Nov", or "вт 17 ноя".
     pub fn short_date(&self) -> String {
-        let month: String = i18n::month(self.now.month()).chars().take(3).collect();
-
-        let month = if i18n::russian() { month.to_lowercase() } else { month };
-
-        format!("{} {} {month}", capital(i18n::weekday(self.now.weekday().num_days_from_monday())), self.now.day())
+        short(self.now.date_naive())
     }
 
     pub fn long_date(&self) -> String {
@@ -52,6 +51,14 @@ impl Clock {
 
         format!("{weekday}, {}", i18n::day_month(self.now.day(), self.now.month()))
     }
+}
+
+pub fn short(day: NaiveDate) -> String {
+    let month: String = i18n::month(day.month()).chars().take(3).collect();
+
+    let month = if i18n::russian() { month.to_lowercase() } else { month };
+
+    format!("{} {} {month}", capital(i18n::weekday(day.weekday().num_days_from_monday())), day.day())
 }
 
 /// Russian weekdays are not written with a capital, except at the start of a line.

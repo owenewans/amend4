@@ -3,12 +3,15 @@
 use amane::Service;
 
 use super::windows::{Compositor, ask, compositor, hyprland_events};
+use crate::services::held::shared;
 
 #[derive(Default, Clone, PartialEq)]
 pub struct Layout {
     names: Vec<String>,
     current: usize,
 }
+
+shared!(Layout);
 
 impl Service for Layout {
     fn new() -> Self {

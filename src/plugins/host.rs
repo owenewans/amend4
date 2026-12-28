@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use amane::{Audio, Battery, Link, Media, Network, Service, Workspaces};
+use amane::{Audio, Battery, Link, Network, Service, Workspaces};
 use mlua::{Error, Function, HookTriggers, Lua, LuaSerdeExt, MultiValue, Table, Value, VmState};
 use serde_json::{Value as Json, json};
 
@@ -16,10 +16,12 @@ use super::node::{self, words};
 use super::{Choice, ChoiceKind, Event, Found, Item, Launcher, Plugin, Plugins, State, Values, option, set_option, tell};
 use crate::commands;
 use crate::config::{BarItem, Mode, Settings, keep, write_atomically};
+use crate::services::held::held;
+use crate::services::player::Media;
 use crate::paths;
 use crate::services::notify::Note;
 use crate::services::windows::Windows;
-use crate::services::{quote, window_name};
+use crate::services::{self, quote, window_name};
 use crate::state::{Panel, Panels};
 use crate::theme::Theme;
 
@@ -662,7 +664,7 @@ impl Host {
         });
 
         give!("spawn", |_host, _lua, command: String| {
-            amane::spawn(&command);
+            services::start(&command);
 
             Ok(())
         });
@@ -758,7 +760,7 @@ impl Host {
         });
 
         give!("copy", |_host, _lua, text: String| {
-            amane::spawn(&format!("printf %s {} | wl-copy", quote(&text)));
+            services::clipboard::Clips::copy_text(&text);
 
             Ok(())
         });
@@ -835,12 +837,12 @@ fn state(name: &str) -> Option<Json> {
     Some(match name {
         "window" => match Windows::read().focused() {
             Some(window) => {
-                json!({ "app": window.app, "title": window.title, "name": window_name(&amane::Apps::read(), &window.app, &window.title) })
+                json!({ "app": window.app, "title": window.title, "name": window_name(&held::<amane::Apps>(), &window.app, &window.title) })
             }
             None => json!({}),
         },
         "workspace" => {
-            let workspaces = Workspaces::read();
+            let workspaces = held::<Workspaces>();
 
             match workspaces.list().iter().find(|workspace| workspace.focused()) {
                 Some(workspace) => json!({ "index": workspace.index(), "name": workspace.name(), "output": workspace.output() }),
@@ -853,17 +855,17 @@ fn state(name: &str) -> Option<Json> {
             json!({ "title": media.title(), "artist": media.artist(), "playing": media.playing() })
         }
         "volume" => {
-            let audio = Audio::read();
+            let audio = held::<Audio>();
 
             json!({ "level": audio.volume(), "muted": audio.muted() })
         }
         "battery" => {
-            let battery = Battery::read();
+            let battery = held::<Battery>();
 
             json!({ "present": battery.present(), "percent": battery.percent(), "charging": battery.charging() })
         }
         "network" => {
-            let network = Network::read();
+            let network = held::<Network>();
 
             let link = match network.link() {
                 Link::Wifi => "wifi",

@@ -1,12 +1,15 @@
 //! What the running shell can be asked to do, from a key bind or a terminal.
 
-use amane::{App, Audio, Brightness, Lock, Media, Notifications, Service};
+use amane::{App, Audio, Brightness, Lock, Notifications};
 
 use crate::config::{Mode, Settings};
 use crate::panels::{control, launcher, switcher};
 use crate::plugins;
 use crate::services::capture::{self, Shot};
+use crate::services::held::held;
+use crate::services::player::Media;
 use crate::services::timers::{Timers, parse};
+use crate::services::todo::{Task, Todo};
 use crate::services::wallpapers;
 use crate::shell::{arrange, desktop};
 use crate::state::{Panel, Panels, focused_output};
@@ -52,7 +55,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "toggle",
         usage: "toggle <panel>",
-        does: "open or close launcher, control, notifications, media, calendar, weather, resources, power, windows or wallpapers",
+        does: "open or close launcher, clipboard, todo, control, notifications, media, calendar, weather, resources, power, windows or wallpapers",
         run: |words| match Panel::named(first(words)) {
             Some(panel) => {
                 Panels::toggle(panel, &focused_output());
@@ -128,7 +131,7 @@ pub const COMMANDS: &[Command] = &[
         usage: "volume [40|+5|-5|mute]",
         does: "print or set the volume",
         run: |words| {
-            let now = Audio::read().volume();
+            let now = held::<Audio>().volume();
 
             match (first(words), level(first(words), now)) {
                 ("", _) => return now.to_string(),
@@ -145,7 +148,7 @@ pub const COMMANDS: &[Command] = &[
         usage: "brightness [40|+5|-5]",
         does: "print or set the brightness",
         run: |words| {
-            let now = Brightness::read().percent();
+            let now = held::<Brightness>().percent();
 
             match (first(words), level(first(words), now)) {
                 ("", _) => return now.to_string(),
@@ -244,6 +247,34 @@ pub const COMMANDS: &[Command] = &[
                     _ => !config.notifications.quiet,
                 };
             });
+
+            ok()
+        },
+    },
+    Command {
+        name: "todo",
+        usage: "todo [add <text>|done <number>]",
+        does: "print the to-do list, add to it with a time in the text (\"tomorrow 9:00 call mum\"), or tick something off",
+        run: |words| {
+            match first(words) {
+                "" => {
+                    let today = chrono::Local::now().date_naive();
+
+                    let line = |task: &Task| {
+                        let due = task.due.map(|due| format!("  ({})", due.text(today))).unwrap_or_default();
+
+                        format!("{} {}  {}{due}", if task.done { "x" } else { "-" }, task.id, task.text)
+                    };
+
+                    return Todo::read().sorted().into_iter().map(line).collect::<Vec<_>>().join("\n");
+                }
+                "add" if words.len() > 1 => Todo::add(&words[1..].join(" ")),
+                "done" => match words.get(1).and_then(|number| number.parse().ok()) {
+                    Some(id) if Todo::read().tasks.iter().any(|task| task.id == id) => Todo::toggle(id),
+                    _ => return String::from("no such task"),
+                },
+                _ => return String::from("usage: todo [add <text>|done <number>]"),
+            }
 
             ok()
         },
@@ -363,6 +394,8 @@ pub const COMMANDS: &[Command] = &[
         does: "stop the shell",
         run: |_| {
             crate::services::toggles::stop();
+
+            Settings::save();
 
             // the reply has to leave before the process does
             std::thread::spawn(|| {

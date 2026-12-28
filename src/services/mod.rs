@@ -2,16 +2,22 @@
 
 pub mod calc;
 pub mod capture;
+pub mod clipboard;
 pub mod clock;
 pub mod devices;
 pub mod emoji;
 pub mod files;
+pub mod held;
 pub mod frames;
 pub mod layout;
 pub mod marks;
+pub mod movie;
 pub mod notify;
 pub mod places;
+pub mod player;
+pub mod pointer;
 pub mod processes;
+pub mod scenery;
 pub mod snapshots;
 pub mod stats;
 pub mod timers;
@@ -25,7 +31,9 @@ pub mod weather;
 pub mod web;
 pub mod windows;
 
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use amane::{Apps, Bus, arguments};
 
@@ -138,6 +146,20 @@ fn find_app<'a>(apps: &'a Apps, app_id: &str) -> Option<&'a amane::DesktopApp> {
         // foot and "Foot Server" run the same program; the plain one has the shorter name
         .max_by_key(|(rank, app)| (*rank, std::cmp::Reverse(app.name().len())))
         .map(|(_, app)| app)
+}
+
+/// Starts a program that lives on by itself. What it prints stays out of the terminal the shell was
+/// started from, and Ctrl+C there ends the shell but not the program.
+pub fn start(command: &str) {
+    let mut shell = Command::new("sh");
+
+    shell.arg("-c").arg(command).process_group(0);
+
+    match shell.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        // one that has finished stays behind until somebody asks how it ended
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(error) => eprintln!("amend4: could not start {command}: {error}"),
+    }
 }
 
 /// Tells programs what an object on the session bus can do. Some of them ask for that before

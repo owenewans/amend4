@@ -3,23 +3,27 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use amane::{
-    Apps, Center, Clipboard, Color, Column, DesktopApp, Image, Key, Parent, Rectangle, Row, Scroll, Service,
+    Apps, Center, Color, Column, DesktopApp, Image, Key, Parent, Rectangle, Row, Scroll, Service,
     Stack, TextInput, Widget, children,
 };
 
-use crate::config::{Settings, write_atomically};
+use crate::config::{LauncherLook, Settings, write_atomically};
 use crate::i18n::t;
 use crate::paths;
 use crate::plugins;
 use crate::services::capture::{self, Shot};
+use crate::services::clipboard::Clips;
 use crate::services::files::{self, Files};
-use crate::services::{calc, emoji, has, quote, wallpapers, web};
+use crate::services::held::{held, shared};
+use crate::services::todo::Todo;
+use crate::services::{calc, emoji, quote, start, todo, wallpapers, web};
 use crate::shell::desktop as widgets;
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::Scheme;
-use crate::ui::motion::{self, QUICK, glide};
+use crate::ui::motion;
 use crate::ui::{self, BODY, Items, SMALL, icon, icons, strong, text};
 use crate::windows;
 
@@ -31,14 +35,28 @@ const CELL: f32 = 52.0;
 const GAP: f32 = 2.0;
 
 const EDGE: f32 = 12.0;
-const WIDTH: f32 = CELL * 7.0 + GAP * 6.0 + EDGE * 2.0;
-const INSIDE: f32 = WIDTH - EDGE * 2.0;
 const FIELD: f32 = 48.0;
 const ROW: f32 = 44.0;
 const FOOTER: f32 = 40.0;
 
-/// How many rows are in view.
+/// How many rows are in view, unless the launcher is as tall as the screen.
 const SHOWN: usize = 6;
+
+/// How many rows there was room for when it was drawn last.
+static ROWS: AtomicUsize = AtomicUsize::new(SHOWN);
+
+fn look() -> LauncherLook {
+    Settings::read().config.launcher
+}
+
+/// The width of what is in it.
+fn inside() -> f32 {
+    match look() {
+        LauncherLook::Card | LauncherLook::Drawer => CELL * 7.0 + GAP * 6.0,
+        LauncherLook::Line => 580.0,
+        LauncherLook::Sheet => 500.0,
+    }
+}
 
 /// The first characters that lead to a mode.
 const MODES: [&str; 6] = ["/", "~", ";", ":", "?", "$"];
@@ -52,6 +70,8 @@ pub struct Launcher {
     top: usize,
     launches: HashMap<String, u32>,
 }
+
+shared!(Launcher);
 
 impl Service for Launcher {
     fn new() -> Self {
@@ -80,6 +100,9 @@ enum Picture {
 enum Act {
     Launch(DesktopApp),
     Copy(String),
+    /// Something that was copied before.
+    Clip(u64),
+    Todo(String),
     Open(String),
     Run(String),
     Do(fn()),
@@ -115,8 +138,6 @@ fn split(query: &str) -> (&'static str, &str) {
 /// Opens in one of the modes, by its prefix.
 pub fn open_with(text: &str) {
     show(text);
-
-    motion::forget("launcher height");
 }
 
 /// How well a name matches what was typed; None when it does not.
@@ -169,6 +190,8 @@ fn commands() -> Vec<Entry> {
         entry(icons::SETTINGS, "Settings", "Настройки", windows::settings::open),
         entry(icons::TIMER, "Tools", "Инструменты", windows::tools::open),
         entry(icons::MONITORING, "Task manager", "Диспетчер задач", windows::tasks::open),
+        entry(icons::CHECKLIST, "To-do", "Дела", || panel(Panel::Todo)),
+        entry(icons::CONTENT_PASTE, "Clipboard", "Буфер обмена", || panel(Panel::Clipboard)),
         entry(icons::IMAGE, "Choose a wallpaper", "Выбрать обои", || panel(Panel::Wallpapers)),
         entry(icons::SHUFFLE, "Random wallpaper", "Случайные обои", wallpapers::random),
         entry(icons::WIDGETS, "Arrange widgets", "Расставить виджеты", || widgets::set_editing(true)),
@@ -226,6 +249,10 @@ fn entries(query: &str) -> Vec<Entry> {
         return if command.is_empty() { Vec::new() } else { vec![run(command)] };
     }
 
+    if let Some(task) = rest("+") {
+        return if task.is_empty() { Vec::new() } else { vec![new_task(task)] };
+    }
+
     if let Some(sum) = rest("=") {
         return sums(sum);
     }
@@ -276,11 +303,19 @@ fn sums(query: &str) -> Vec<Entry> {
 fn clipboard(wanted: &str) -> Vec<Entry> {
     let wanted = wanted.to_lowercase();
 
-    Clipboard::read()
-        .list()
+    Clips::read()
+        .list
         .iter()
-        .filter(|entry| wanted.is_empty() || entry.to_lowercase().contains(&wanted))
-        .map(|entry| {
+        .filter(|clip| wanted.is_empty() || clip.text.to_lowercase().contains(&wanted))
+        .map(|clip| {
+            if let Some(path) = clip.path() {
+                let title = t("Picture", "Картинка");
+
+                return Entry { picture: Picture::File(path), title: String::from(title), detail: String::new(), act: Act::Clip(clip.id) };
+            }
+
+            let entry = &clip.text;
+
             let lines = entry.trim().lines().count() as u64;
 
             let detail = if lines > 1 {
@@ -297,7 +332,7 @@ fn clipboard(wanted: &str) -> Vec<Entry> {
 
             let title: String = entry.trim().lines().next().unwrap_or("").chars().take(120).collect();
 
-            Entry::new(icons::CONTENT_COPY, title, detail, Act::Copy(entry.clone()))
+            Entry::new(icons::CONTENT_COPY, title, detail, Act::Clip(clip.id))
         })
         .collect()
 }
@@ -344,6 +379,15 @@ fn search(wanted: &str) -> Entry {
     Entry::new(icons::TRAVEL_EXPLORE, title, "", Act::Open(address))
 }
 
+/// A new thing to do, with the time that was found in the text.
+fn new_task(typed: &str) -> Entry {
+    let now = chrono::Local::now().naive_local();
+
+    let (text, due) = todo::parse(typed, now);
+
+    Entry::new(icons::ADD_TASK, text, due.map(|due| due.text(now.date())).unwrap_or_default(), Act::Todo(String::from(typed)))
+}
+
 fn run(command: &str) -> Entry {
     Entry::new(icons::TERMINAL, command, "", Act::Run(String::from(command)))
 }
@@ -358,7 +402,7 @@ fn app_entry(app: &DesktopApp) -> Entry {
 }
 
 fn everything(query: &str, plugged: Vec<Entry>) -> Vec<Entry> {
-    let apps = Apps::read();
+    let apps = held::<Apps>();
     let launcher = Launcher::read();
 
     let used = |app: &DesktopApp| launcher.launches.get(app.exec()).copied().unwrap_or(0);
@@ -416,7 +460,7 @@ fn activate(entry: &Entry) {
 
     match &entry.act {
         Act::Launch(app) => {
-            app.launch();
+            start(app.exec());
 
             let mut launcher = Launcher::write();
 
@@ -430,24 +474,34 @@ fn activate(entry: &Entry) {
                 eprintln!("amend4: could not remember the launch: {error}");
             }
         }
-        Act::Copy(text) if has("wl-copy") => amane::spawn(&format!("printf %s {} | wl-copy", quote(text))),
-        // without wl-copy the text is typed into the program that has focus
-        Act::Copy(text) => Clipboard::paste(text),
-        Act::Open(target) => amane::spawn(&format!("xdg-open {}", quote(target))),
-        Act::Run(command) if !command.is_empty() => amane::spawn(command),
+        Act::Copy(text) => Clips::copy_text(text),
+        Act::Clip(id) => Clips::pick(*id),
+        Act::Todo(text) => Todo::add(text),
+        Act::Open(target) => start(&format!("xdg-open {}", quote(target))),
+        Act::Run(command) if !command.is_empty() => start(command),
         Act::Do(action) => action(),
         Act::Plugin(plugin, index) => plugins::choose(plugin, *index),
         Act::Run(_) => {}
     }
 }
 
-/// Nothing is asked for yet, so the programs used most stand in one row, as icons.
+/// Nothing is asked for yet.
 fn is_idle(query: &str) -> bool {
     query.trim().is_empty()
 }
 
+/// The programs used most stand in one row, as icons.
+fn is_row(query: &str) -> bool {
+    is_idle(query) && look() == LauncherLook::Card
+}
+
 /// The web, the terminal and the file search have nothing to list before there are words.
 fn is_waiting(query: &str) -> bool {
+    // a line is only a line until something is typed
+    if is_idle(query) {
+        return look() == LauncherLook::Line;
+    }
+
     let (mode, typed) = split(query);
 
     match mode {
@@ -459,7 +513,7 @@ fn is_waiting(query: &str) -> bool {
 
 /// How many entries are in view.
 fn room(query: &str) -> usize {
-    if is_idle(query) { ACROSS } else { SHOWN }
+    if is_row(query) { ACROSS } else { ROWS.load(Ordering::Relaxed) }
 }
 
 /// The first entry in view, moved no further than it takes to have the selected one in view.
@@ -473,9 +527,10 @@ pub fn key(key: Key) {
     let query = Launcher::read().query.clone();
 
     match key {
-        Key::Character(letter) => return show(&format!("{query}{letter}")),
-        Key::Space if !is_idle(&query) => return show(&format!("{query} ")),
-        Key::Backspace => {
+        // there is a field that takes these, except in the row of icons
+        Key::Character(letter) if is_row(&query) => return show(&format!("{query}{letter}")),
+        Key::Space if is_row(&query) => return,
+        Key::Backspace if is_row(&query) || split(&query).1.is_empty() => {
             let mut query = query;
 
             query.pop();
@@ -488,7 +543,7 @@ pub fn key(key: Key) {
 
     let count = entries(&query).len();
 
-    if count == 0 {
+    if count == 0 || is_waiting(&query) {
         return;
     }
 
@@ -510,18 +565,36 @@ fn submit() {
         (launcher.query.clone(), launcher.selected)
     };
 
+    if is_waiting(&query) && is_idle(&query) {
+        return;
+    }
+
     if let Some(entry) = entries(&query).get(selected) {
         activate(entry);
     }
 }
 
-pub fn view(c: &Scheme) -> Rectangle {
+/// `most` is how tall it may be.
+pub fn view(c: &Scheme, most: f32) -> Rectangle {
+    let look = look();
+    let inside = inside();
+    let inset = super::inset();
+
+    let bar = look != LauncherLook::Line;
+
+    // everything but the rows
+    let around = inset * 2.0 + FIELD + if bar { EDGE + FOOTER } else { 0.0 };
+
+    let fits = ((most - around - EDGE) / ROW).floor().max(3.0) as usize;
+
+    ROWS.store(if look == LauncherLook::Drawer { fits } else { fits.min(SHOWN) }, Ordering::Relaxed);
+
     let launcher = Launcher::read();
 
     let query = launcher.query.as_str();
     let entries = entries(query);
 
-    let idle = is_idle(query);
+    let icons_only = is_row(query);
     let room = room(query);
 
     let last = entries.len().saturating_sub(room);
@@ -531,14 +604,14 @@ pub fn view(c: &Scheme) -> Rectangle {
 
     let visible = entries.iter().enumerate().skip(top).take(room);
 
-    let (list, tall): (Box<dyn Widget>, f32) = if idle {
+    let (list, tall): (Box<dyn Widget>, f32) = if icons_only {
         let cells = visible.map(|(index, entry)| Box::new(cell(c, entry, index, index == selected)) as Box<dyn Widget>);
 
         (Box::new(Row::new(cells.collect()).gap(GAP)), CELL)
-    } else if entries.is_empty() && is_waiting(query) {
+    } else if is_waiting(query) && (entries.is_empty() || is_idle(query)) {
         (Box::new(Rectangle::new().width(0.0).height(0.0)), 0.0)
     } else if entries.is_empty() {
-        (Box::new(ui::boxed(INSIDE, ROW, text(nothing(query), BODY, c.on_surface_variant))), ROW)
+        (Box::new(ui::boxed(inside, ROW, text(nothing(query), BODY, c.on_surface_variant))), ROW)
     } else {
         let rows: Items = visible.map(|(index, entry)| Box::new(row(c, entry, index, index == selected)) as Box<dyn Widget>).collect();
 
@@ -562,27 +635,50 @@ pub fn view(c: &Scheme) -> Rectangle {
     let pointed = entries.iter().enumerate().find(|(index, _)| motion::is_hovered(&cell_id(*index)));
 
     let named = match pointed {
-        Some((_, entry)) if idle => Some(entry.title.as_str()),
-        None if idle && selected > 0 => entries.get(selected).map(|entry| entry.title.as_str()),
+        Some((_, entry)) if icons_only => Some(entry.title.as_str()),
+        None if icons_only && selected > 0 => entries.get(selected).map(|entry| entry.title.as_str()),
         _ => None,
     };
 
-    let height = glide("launcher height", EDGE * 3.0 + FIELD + FOOTER + if tall > 0.0 { tall + EDGE } else { 0.0 }, QUICK);
+    // it goes on to the end of the screen, whatever is in it
+    let tall = if look == LauncherLook::Drawer { most - around - EDGE } else { tall };
 
-    let mut parts: Items = vec![Box::new(field(c, query, named))];
+    let list = Rectangle::new().width(Parent).height(tall).child(list);
 
-    if tall > 0.0 {
-        parts.push(Box::new(list));
+    let height = around + if tall > 0.0 { tall + EDGE } else { 0.0 };
+
+    let field = field(c, query, named, inside);
+
+    let mut parts: Items = Vec::new();
+
+    match look {
+        // everything is where the hands are, and the list grows away from them
+        LauncherLook::Sheet => {
+            parts.push(Box::new(modes_bar(c, query, inside)));
+
+            if tall > 0.0 {
+                parts.push(Box::new(list));
+            }
+
+            parts.push(Box::new(field));
+        }
+        _ => {
+            parts.push(Box::new(field));
+
+            if tall > 0.0 {
+                parts.push(Box::new(list));
+            }
+
+            if bar {
+                parts.push(Box::new(modes_bar(c, query, inside)));
+            }
+        }
     }
 
-    parts.push(Box::new(modes_bar(c, query)));
-
-    ui::sheet(c, WIDTH, height, EDGE)
-        .clip()
-        .child(Column::new(parts).gap(EDGE).width(Parent))
+    ui::sheet(c, inside + inset * 2.0, height, inset).clip().child(Column::new(parts).gap(EDGE).width(Parent))
 }
 
-fn field(c: &Scheme, query: &str, named: Option<&str>) -> Rectangle {
+fn field(c: &Scheme, query: &str, named: Option<&str>, width: f32) -> Rectangle {
     const SIZE: f32 = 16.0;
 
     // the glass stands over the icons of the list, and the text over the names
@@ -605,13 +701,13 @@ fn field(c: &Scheme, query: &str, named: Option<&str>) -> Rectangle {
     let tall = ui::height_of(&hint);
 
     // beside the cursor, not under it
-    let hint = Rectangle::new().width(INSIDE - 80.0).height(tall).translate(5.0, 0.0).child(hint.elide());
+    let hint = Rectangle::new().width(width - 80.0).height(tall).translate(5.0, 0.0).child(hint.elide());
 
     let input = || TextInput::new(INPUT).focused().size(SIZE).color(c.on_surface).on_change(changed).on_submit(|_| submit());
 
     let line = Rectangle::new().width(Parent).height(tall);
 
-    let line = if is_idle(query) {
+    let line = if is_row(query) {
         let cursor = Rectangle::new().width(1.5).height(tall).fill(c.on_surface);
 
         line.child(Stack::new(children![hint, cursor]))
@@ -621,7 +717,10 @@ fn field(c: &Scheme, query: &str, named: Option<&str>) -> Rectangle {
         line.child(input())
     };
 
-    let mut inside: Items = vec![Box::new(icon(icons::SEARCH, 22.0, c.on_surface_variant)), Box::new(line)];
+    // a line has nothing else that tells which mode it is in
+    let sign = BAR.iter().find(|(prefix, _)| !mode.is_empty() && *prefix == mode).map_or(icons::SEARCH, |(_, symbol)| symbol);
+
+    let mut inside: Items = vec![Box::new(icon(sign, 22.0, c.on_surface_variant)), Box::new(line)];
 
     if !typed.is_empty() {
         inside.push(Box::new(ui::icon_button(c, "launcher clear", icons::CLOSE, 36.0, ui::Look::Plain, move || show(mode))));
@@ -669,20 +768,22 @@ fn cell(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
 }
 
 /// What can be searched. Each has a first character that leads to it too.
-fn modes_bar(c: &Scheme, query: &str) -> Row {
-    const MODES: [(&str, &str); ACROSS] = [
-        ("", icons::APPS),
-        ("/", icons::BOLT),
-        ("~", icons::FOLDER),
-        (";", icons::CONTENT_PASTE),
-        (":", icons::MOOD),
-        ("?", icons::PUBLIC),
-        ("$", icons::TERMINAL),
-    ];
+const BAR: [(&str, &str); ACROSS] = [
+    ("", icons::APPS),
+    ("/", icons::BOLT),
+    ("~", icons::FOLDER),
+    (";", icons::CONTENT_PASTE),
+    (":", icons::MOOD),
+    ("?", icons::PUBLIC),
+    ("$", icons::TERMINAL),
+];
 
+fn modes_bar(c: &Scheme, query: &str, width: f32) -> Row {
     let (mode, _) = split(query);
 
-    let cells = MODES.into_iter().enumerate().map(|(index, (prefix, symbol))| {
+    let each = (width - GAP * (ACROSS - 1) as f32) / ACROSS as f32;
+
+    let cells = BAR.into_iter().enumerate().map(|(index, (prefix, symbol))| {
         let id = format!("launcher mode {index}");
         let chosen = prefix == mode;
 
@@ -692,7 +793,7 @@ fn modes_bar(c: &Scheme, query: &str) -> Row {
             if chosen { (c.primary, c.on_primary) } else { (ui::surface::inner(c.surface_container_highest), c.on_surface_variant) };
 
         let cell = Rectangle::new()
-            .width(CELL)
+            .width(each)
             .height(FOOTER)
             .fill(ui::lit(&id, base, c.on_surface))
             .align_child(Center, Center)
@@ -796,7 +897,7 @@ fn row(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
     let title = strong(entry.title.as_str(), BODY, ink);
 
     // only a few have something to add: the folder of a file, the sum behind a result
-    let most = INSIDE - 28.0 - PICTURE - 12.0;
+    let most = inside() - 28.0 - PICTURE - 12.0;
     let width = (ui::width_of(&title) + 1.0).min(if entry.detail.is_empty() { most } else { most * 0.7 });
 
     let words = Row::new(children![

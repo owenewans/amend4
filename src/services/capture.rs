@@ -14,6 +14,7 @@ use chrono::Local;
 use crate::config::Settings;
 use crate::i18n::t;
 use crate::paths;
+use crate::services::held::shared;
 use crate::state::Panels;
 use crate::ui::motion;
 
@@ -21,6 +22,7 @@ use super::frames::{Area, Frame};
 use super::marks::{Mark, Tool, render};
 use super::notify::{self, Note};
 use super::places::{Place, places};
+use super::clipboard::Clips;
 use super::{has, quote, snapshots, windows};
 
 /// What the screen was frozen for.
@@ -64,6 +66,15 @@ impl Still {
         Area::new(0.0, 0.0, self.size.0, self.size.1)
     }
 
+    /// How round the corners of an area are. The whole screen has none.
+    pub fn corners(&self, area: &Area) -> f32 {
+        if *area == self.whole() {
+            return 0.0;
+        }
+
+        Settings::read().config.capture.radius.clamp(0.0, area.width.min(area.height) / 2.0)
+    }
+
     /// The window in front at this point.
     pub fn window_at(&self, x: f32, y: f32) -> Option<&Place> {
         self.places.iter().rev().find(|place| place.area.holds(x, y))
@@ -92,6 +103,8 @@ pub struct Capture {
     pub shown: Animation,
     busy: bool,
 }
+
+shared!(Capture, Recording);
 
 impl Service for Capture {
     fn new() -> Self {
@@ -236,7 +249,7 @@ pub fn screenshot(shot: Shot) {
         return;
     }
 
-    if missing(&["grim", "wl-copy"]) {
+    if missing(&["grim"]) {
         return;
     }
 
@@ -251,7 +264,7 @@ pub fn screenshot(shot: Shot) {
         let at = frames.iter().position(|(name, ..)| *name == focused).unwrap_or(0);
 
         if at < frames.len() {
-            deliver(&frames.swap_remove(at).1, true);
+            deliver(&frames.swap_remove(at).1, 0.0, true);
         }
     });
 }
@@ -259,10 +272,9 @@ pub fn screenshot(shot: Shot) {
 /// Does something with the chosen area and lets go of the screen.
 pub fn finish(act: Act) {
     let needed: &[&str] = match act {
-        Act::Copy => &["wl-copy"],
-        Act::Save => &[],
-        Act::Text => &["tesseract", "wl-copy"],
-        Act::Code => &["zbarimg", "wl-copy"],
+        Act::Copy | Act::Save => &[],
+        Act::Text => &["tesseract"],
+        Act::Code => &["zbarimg"],
         Act::Record => &["wf-recorder"],
     };
 
@@ -281,8 +293,8 @@ pub fn finish(act: Act) {
             let area = capture.area.unwrap_or(still.whole());
 
             match act {
-                Act::Copy => deliver(&render(&still.frame, area, still.scale(), &capture.marks), true),
-                Act::Save => deliver(&render(&still.frame, area, still.scale(), &capture.marks), false),
+                Act::Copy => deliver(&render(&still.frame, area, still.scale(), &capture.marks), still.corners(&area) * still.scale(), true),
+                Act::Save => deliver(&render(&still.frame, area, still.scale(), &capture.marks), still.corners(&area) * still.scale(), false),
                 Act::Text | Act::Code => read(&render(&still.frame, area, still.scale(), &[]), act),
                 Act::Record => record(&capture.output, capture.area),
             }
@@ -293,7 +305,7 @@ pub fn finish(act: Act) {
 }
 
 /// Copies a picture and saves it, as far as that is wanted, and says so.
-fn deliver(picture: &Frame, copy: bool) {
+fn deliver(picture: &Frame, radius: f32, copy: bool) {
     let settings = Settings::read().config.capture.clone();
 
     let keep = settings.keep || !copy;
@@ -302,16 +314,16 @@ fn deliver(picture: &Frame, copy: bool) {
 
     let path = folder.join(format!("{}.png", stamp()));
 
-    if let Err(error) = picture.save(&path, false) {
+    let saved = if settings.round && radius > 0.0 { picture.save_round(&path, radius) } else { picture.save(&path, false) };
+
+    if let Err(error) = saved {
         tell(t("The screenshot could not be saved", "Не удалось сохранить снимок"), &error.to_string());
 
         return;
     }
 
-    let file = quote(&path.to_string_lossy());
-
     if copy {
-        amane::spawn(&format!("wl-copy -t image/png < {file}"));
+        Clips::copy_picture(&path);
     }
 
     let title = if copy { t("Screenshot copied", "Снимок скопирован") } else { t("Screenshot saved", "Снимок сохранён") };
@@ -373,7 +385,7 @@ fn read(picture: &Frame, act: Act) {
         return;
     }
 
-    amane::spawn(&format!("printf %s {} | wl-copy", quote(found)));
+    Clips::copy_text(found);
 
     tell(if act == Act::Text { t("Text copied", "Текст скопирован") } else { t("Code copied", "Код скопирован") }, found);
 }
@@ -382,13 +394,9 @@ fn read(picture: &Frame, act: Act) {
 pub fn take_color(color: Color) {
     Capture::cancel();
 
-    if missing(&["wl-copy"]) {
-        return;
-    }
-
     let hex = color.hex();
 
-    amane::spawn(&format!("printf %s {} | wl-copy", quote(&hex)));
+    Clips::copy_text(&hex);
 
     // the colour itself says more than its name
     let path = folder().join("color.png");

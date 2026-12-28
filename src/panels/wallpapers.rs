@@ -9,6 +9,8 @@ use amane::{
 
 use crate::config::{Mode, Settings, Variant};
 use crate::i18n::t;
+use crate::services::held::shared;
+use crate::services::scenery::{is_movie, still};
 use crate::services::wallpapers::{Search, Wallpapers, choose, random, take};
 use crate::theme::{Scheme, Theme, alpha, luminance};
 use crate::ui::shapes::{Form, shape};
@@ -27,6 +29,8 @@ pub enum Source {
 pub struct Picker {
     source: Source,
 }
+
+shared!(Picker);
 
 impl Service for Picker {
     fn new() -> Self {
@@ -182,7 +186,8 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
     let source = Picker::read().source;
 
     let width = (screen - 80.0).min(1160.0);
-    let inside = width - 40.0;
+    let padding = super::inset();
+    let inside = width - padding * 2.0;
 
     let columns = ((inside + 12.0) / 270.0).floor().max(2.0);
     let tile_width = ((inside - 12.0 * (columns - 1.0)) / columns).floor();
@@ -245,7 +250,7 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
     let size = (tile_width, tile_height);
 
     // what stands around the pictures
-    let around = 40.0 + 40.0 + PALETTE + 32.0;
+    let around = padding * 2.0 + 40.0 + PALETTE + 32.0;
 
     let shown = match source {
         Source::Folder => Wallpapers::read().list.len(),
@@ -256,7 +261,7 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
     let lines = (shown as f32 / columns).ceil();
     let tall = if shown == 0 { 176.0 } else { lines * (tile_height + 12.0) - 12.0 };
 
-    let height = ui::motion::glide("wallpapers height", (around + tall).min(room.min(700.0)), ui::motion::STEADY);
+    let height = (around + tall).min(room.min(700.0));
 
     let body: Box<dyn Widget> = match source {
         Source::Folder | Source::Favourites => {
@@ -283,7 +288,7 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
         Source::Online => online(c, size, columns as usize),
     };
 
-    ui::sheet(c, width, height, 20.0).clip().child(
+    ui::sheet(c, width, height, padding).clip().child(
         Column::new(vec![
             Box::new(ui::spread(tabs, right)),
             Box::new(Rectangle::new().width(Parent).height((height - around).max(1.0)).child(Column::new(vec![body]).width(Parent).height(Parent))),
@@ -314,7 +319,7 @@ fn picture(path: &PathBuf, id: &str, (width, height): (f32, f32), selected: bool
         .width(width)
         .height(height)
         .radius(20.0)
-        .fill(Image::cover(path).thumbnail(540, 304))
+        .fill(Image::cover(still(path)).thumbnail(540, 304))
         .border(if selected { 3.0 } else { 2.0 * amount }, if selected { c.primary } else { alpha(c.primary, amount) })
 }
 
@@ -356,7 +361,26 @@ fn local(c: &Scheme, path: &PathBuf, current: &str, favourites: &[String], size:
 
     let path = path.clone();
 
-    tap(tile, &id, move || choose(&path))
+    let tile = tap(tile, &id, {
+        let path = path.clone();
+
+        move || choose(&path)
+    });
+
+    if !is_movie(&path) {
+        return tile;
+    }
+
+    let mark = Rectangle::new()
+        .width(28.0)
+        .height(28.0)
+        .radius(Full)
+        .fill(alpha(c.surface, 0.88))
+        .align_child(Center, Center)
+        .translate(10.0, size.1 - 38.0)
+        .child(ui::icon(icons::PLAY_ARROW, 18.0, c.on_surface));
+
+    Rectangle::new().width(size.0).height(size.1).child(Stack::new(children![tile, mark]))
 }
 
 fn online(c: &Scheme, size: (f32, f32), columns: usize) -> Box<dyn Widget> {

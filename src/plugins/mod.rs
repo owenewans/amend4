@@ -22,7 +22,10 @@ pub use node::Icon;
 pub use view::{color, panel, picture, sign};
 
 use crate::config::{BarItem, Settings, keep, write_atomically};
+use crate::i18n::t;
 use crate::paths;
+use crate::services::held::shared;
+use crate::services::notify::Note;
 use crate::state::{Panel, Panels};
 use crate::ui::icons;
 use node::Node;
@@ -182,6 +185,8 @@ pub fn add(name: &str) {
 
     std::thread::spawn(rescan);
 }
+
+shared!(Plugins);
 
 impl Service for Plugins {
     fn new() -> Self {
@@ -348,6 +353,40 @@ pub fn reload() {
     for plugin in &mut Plugins::write().list {
         plugin.changed.clear();
     }
+
+    std::thread::spawn(rescan);
+}
+
+/// Moves a plugin to the trash, and takes what the settings keep about it out of them.
+pub fn remove(name: &str) {
+    let Some((_, script)) = installed().into_iter().find(|(known, _)| known == name) else {
+        return;
+    };
+
+    // a folder goes as a whole
+    let folder = script.file_name().is_some_and(|file| file == "init.lua").then(|| script.parent()).flatten();
+
+    if let Err(error) = paths::trash(folder.unwrap_or(&script)) {
+        Note::new(t("The plugin could not be deleted", "Не удалось удалить плагин"), &error.to_string()).send();
+
+        return;
+    }
+
+    let name = String::from(name);
+
+    Settings::change(|config| {
+        let own = format!("{name}/");
+
+        let stays = |item: &BarItem| !matches!(item, BarItem::Plugin(item) if item.starts_with(&own));
+
+        for items in [&mut config.bar.left, &mut config.bar.center, &mut config.bar.right] {
+            items.retain(stays);
+        }
+
+        config.plugins.off.retain(|known| *known != name);
+        config.plugins.placed.retain(|item| !item.starts_with(&own));
+        config.plugins.options.remove(&name);
+    });
 
     std::thread::spawn(rescan);
 }

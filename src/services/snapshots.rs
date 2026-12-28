@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use amane::Service;
 
 use crate::paths;
+use crate::services::held::shared;
 use crate::state::Panels;
 
 use super::frames::Frame;
@@ -36,6 +37,8 @@ const SIZE: (usize, usize) = (640, 400);
 const EVERY: Duration = Duration::from_secs(3);
 
 static SERIAL: AtomicU32 = AtomicU32::new(0);
+
+shared!(Snapshots);
 
 impl Service for Snapshots {
     fn new() -> Self {

@@ -1,6 +1,6 @@
 //! The forecast: now, the next hours and the week.
 
-use amane::{Center, Column, End, Full, Padding, Parent, Rectangle, Row, Service, Start, TextInput, Weight, Widget, children};
+use amane::{Center, Column, End, Full, Padding, Parent, Rectangle, Row, Start, TextInput, Weight, Widget, children};
 
 use crate::config::Settings;
 use crate::i18n::{self, t};
@@ -10,12 +10,10 @@ use crate::theme::Scheme;
 use crate::ui::sky::{live_sky, sky};
 use crate::ui::{self, BODY, Items, SMALL, icons, strong, text};
 
-const WIDTH: f32 = 440.0;
-const PADDING: f32 = 16.0;
 
 /// The field for the city.
 const CITY: &str = "weather city";
-const INSIDE: f32 = WIDTH - PADDING * 2.0;
+const INSIDE: f32 = 408.0;
 
 pub fn view(c: &Scheme) -> Rectangle {
     let weather = Weather::read();
@@ -53,9 +51,9 @@ pub fn view(c: &Scheme) -> Rectangle {
     let days = ui::group(c, INSIDE, days_height, Padding { top: 10.0, right: 16.0, bottom: 10.0, left: 16.0 })
         .child(Column::new(days).width(Parent));
 
-    let height = PADDING * 2.0 + NOW + FACTS + HOURS + days_height + 8.0 * 3.0;
+    let height = super::inset() * 2.0 + NOW + FACTS + HOURS + days_height + 8.0 * 3.0;
 
-    ui::sheet(c, WIDTH, height, PADDING).child(
+    ui::sheet(c, INSIDE + super::inset() * 2.0, height, super::inset()).child(
         Column::new(children![current(c, now, INSIDE, true), facts, hours, days]).gap(8.0).width(Parent),
     )
 }
@@ -80,9 +78,9 @@ fn without(c: &Scheme, state: State) -> Rectangle {
         rows.push(Box::new(strong(state_text(state), SMALL, c.error)));
     }
 
-    let height = PADDING * 2.0 + 48.0 + if rows.len() > 1 { 28.0 } else { 0.0 };
+    let height = super::inset() * 2.0 + 48.0 + if rows.len() > 1 { 28.0 } else { 0.0 };
 
-    ui::sheet(c, WIDTH, height, PADDING).child(Column::new(rows).gap(8.0).align(Center).width(Parent))
+    ui::sheet(c, WIDTH, height, super::inset()).child(Column::new(rows).gap(8.0).align(Center).width(Parent))
 }
 
 pub const NOW: f32 = 128.0;

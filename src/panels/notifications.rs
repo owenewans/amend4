@@ -3,7 +3,7 @@
 use std::time::SystemTime;
 
 use amane::{
-    Center, Column, Image, Notification, Notifications, Parent, Rectangle, Row, ScrollArea, Service, Start, Urgency,
+    Center, Column, Image, Notification, Notifications, Parent, Rectangle, Row, ScrollArea, Start, Urgency,
     Widget, children,
 };
 
@@ -11,16 +11,14 @@ use crate::config::Settings;
 use crate::i18n::t;
 use crate::services::app_icon;
 use crate::services::clock::Clock;
+use crate::services::held::held;
 use crate::services::web;
 use crate::state::Panels;
 use crate::theme::{Scheme, alpha};
 use crate::ui::grip::{self, Release};
-use crate::ui::motion::{STEADY, glide};
 use crate::ui::{self, BODY, Items, Look, SMALL, icons, strong, text};
 
-const WIDTH: f32 = 420.0;
-const PADDING: f32 = 16.0;
-const INSIDE: f32 = WIDTH - PADDING * 2.0;
+const INSIDE: f32 = 388.0;
 
 /// The text of a notification without its markup.
 pub fn plain(body: &str) -> String {
@@ -79,7 +77,7 @@ fn ago(received: SystemTime) -> String {
 pub fn contents(c: &Scheme, note: &Notification, width: f32, place: &str, lines: usize) -> (Column, f32) {
     const PICTURE: f32 = 40.0;
 
-    let apps = amane::Apps::read();
+    let apps = held::<amane::Apps>();
 
     let path = |name: &str| {
         let path = web::decode(name.strip_prefix("file://").unwrap_or(name));
@@ -197,7 +195,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
     // read so that "5 min" moves on
     let _now = Clock::read();
 
-    let notifications = Notifications::read();
+    let notifications = held::<Notifications>();
     let quiet = Settings::read().config.notifications.quiet;
 
     let mut blocks: Items = Vec::new();
@@ -279,15 +277,13 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
         Box::new(ui::button(c, "notifications clear", None, t("Clear all", "Очистить"), Look::Tonal, Notifications::clear))
     };
 
-    let height = (PADDING * 2.0 + 40.0 + 10.0 + if empty { 148.0 } else { tall }).min(room);
-
-    let height = glide("notifications height", height, STEADY);
+    let height = (super::inset() * 2.0 + 40.0 + 10.0 + if empty { 148.0 } else { tall }).min(room);
 
     let list = Rectangle::new().width(Parent).height(Parent).child(Column::new(vec![list]).width(Parent).height(Parent));
 
     let footer = Row::new(vec![Box::new(toggle), clear]).width(Parent).justify(amane::SpaceBetween).align(Center);
 
-    grip::ground(ui::sheet(c, WIDTH, height, PADDING), let_go)
+    grip::ground(ui::sheet(c, INSIDE + super::inset() * 2.0, height, super::inset()), let_go)
         .clip()
         .child(Column::new(vec![Box::new(list), Box::new(footer)]).gap(10.0).width(Parent).height(Parent))
 }

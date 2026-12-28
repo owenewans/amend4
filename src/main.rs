@@ -20,11 +20,13 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
-use amane::{App, IpcCall, Service, ipc_socket};
+use amane::{App, IpcCall, ipc_socket};
 
 use config::Settings;
+use services::clipboard::Clips;
 use services::snapshots::Snapshots;
-use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, lock, overlay, toasts};
+use services::todo::Todo;
+use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, toasts};
 
 const FONTS: [(&str, &[u8]); 4] = [
     ("Amend4Sans.ttf", include_bytes!("../assets/fonts/Amend4Sans.ttf")),
@@ -122,17 +124,26 @@ fn start() {
     install_fonts();
 
     Settings::read().apply();
+    Settings::serve();
 
     services::describe_notifications();
 
     // looks at windows from the start on, so the switcher has pictures the first time it opens
     drop(Snapshots::read());
 
+    // both have work to do with every window closed
+    drop(Clips::read());
+    drop(Todo::read());
+
+    services::movie::serve();
+
     let app = App::new().font("Amend4 Sans").scale_factor(config::scale()).lock(lock::view);
 
     // panels open over the popups, since what the user asked for matters more
     let app = windows!(
         app,
+        // on the same layer the one that comes first is the lowest
+        background::behind,
         background::view,
         desktop::view,
         desktop::load,
@@ -145,7 +156,7 @@ fn start() {
         dock::view,
         toasts::popups,
         overlay::view,
-        toasts::osd,
+        level::view,
         arrange::view,
         capture::view,
         corners::top_left,

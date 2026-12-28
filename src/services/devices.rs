@@ -7,6 +7,7 @@ use amane::Service;
 use serde_json::Value;
 
 use super::quote;
+use crate::services::held::shared;
 
 #[derive(Clone, PartialEq, Default)]
 pub struct Device {
@@ -36,6 +37,8 @@ static WATCHED: AtomicBool = AtomicBool::new(false);
 pub fn watch(on: bool) {
     WATCHED.store(on, Ordering::Relaxed);
 }
+
+shared!(Devices);
 
 impl Service for Devices {
     fn new() -> Self {

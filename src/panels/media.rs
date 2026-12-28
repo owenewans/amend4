@@ -1,30 +1,40 @@
-//! The player card: cover, synced lyrics, seeking. The desktop widget and the panel are the same card.
+//! The player: the cover behind everything, lyrics in large letters that are followed to the word,
+//! and the buttons. The desktop widget and the panel are the same card.
+
+use std::cell::RefCell;
+use std::time::Duration;
 
 use amane::{
-    Center, Column, Image, Media, Parent, Rectangle, Row, Service, Stack, Start, Weight, Widget, children,
+    Center, Color, Column, End, Full, Image, Pointer, Rectangle, Row, Stack, Start, Weight, Widget, children,
 };
 
+use crate::config::{Mode, Settings};
 use crate::i18n::t;
-use crate::services::track::{self, Playhead, Track, time_text};
-use crate::theme::{Scheme, alpha};
-use crate::ui::motion::{self, STEADY, glide, spring};
-use crate::ui::shapes::Form;
-use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icons, squeezed, strong, surface, tap, text};
+use crate::services::player::{Media, Repeat};
+use crate::services::track::{Line, Playhead, Track, time_text};
+use crate::theme::{Scheme, alpha, blend, luminance};
+use crate::ui::motion::{self, glide, spring};
+use crate::ui::shapes::{Form, Wave, wavy_line};
+use crate::ui::{self, BODY, Items, SMALL, TITLE, at, icons, squeezed, strong, tap, text};
 
 pub const WIDTH: f32 = 400.0;
 
-/// The card without lyrics, and what they add on the desktop and in the panel.
-pub const SHORT: f32 = PADDING * 2.0 + COVER + 10.0 + SKIP;
-pub const SOME: f32 = 10.0 + SMALL_LINE * 2.0;
-const MANY: f32 = 10.0 + LARGE_LINE * 5.0;
+/// Around everything on the card in the desktop. The panel follows the settings.
+const PADDING: f32 = 12.0;
 
-const PADDING: f32 = 16.0;
-const COVER: f32 = 76.0;
-const PLAY: f32 = 60.0;
-const SKIP: f32 = 40.0;
+const COVER: f32 = 64.0;
+const SEEK: f32 = 20.0;
+const BUTTONS: f32 = 48.0;
+const GAP: f32 = 10.0;
+const PLAYERS: f32 = 32.0;
 
-const SMALL_LINE: f32 = 26.0;
-const LARGE_LINE: f32 = 32.0;
+/// The card without its padding and without lyrics.
+const BASE: f32 = COVER + GAP + SEEK + GAP + BUTTONS;
+
+/// The height of the desktop card, and what lyrics add to it.
+pub const SHORT: f32 = BASE + PADDING * 2.0;
+pub const SOME: f32 = GAP + 76.0;
+const MANY: f32 = GAP + 248.0;
 
 /// How much of the lyrics a card shows.
 #[derive(Clone, Copy, PartialEq)]
@@ -35,157 +45,596 @@ pub enum Lines {
     Many,
 }
 
+/// How lyrics are set.
+struct Type {
+    size: f32,
+    /// The height of a row, and the space after a line of one or more rows.
+    row: f32,
+    gap: f32,
+    /// Where the line being sung stands.
+    top: f32,
+}
+
+impl Lines {
+    fn set(self) -> Type {
+        match self {
+            Lines::Some => Type { size: 20.0, row: 26.0, gap: 10.0, top: 2.0 },
+            Lines::Many => Type { size: 27.0, row: 35.0, gap: 15.0, top: 52.0 },
+        }
+    }
+}
+
 pub fn view(c: &Scheme) -> Rectangle {
-    if Media::read().title().is_empty() {
+    let media = Media::read();
+
+    if media.title().is_empty() {
         let title = t("Nothing is playing", "Ничего не играет");
 
         return ui::sheet(c, WIDTH, 176.0, 16.0).child(ui::empty(c, icons::MUSIC_NOTE, title, ""));
     }
 
-    let height = SHORT + if Track::read().lyrics.is_empty() { 0.0 } else { MANY };
+    let several = media.players.iter().filter(|player| !player.title().is_empty()).count() > 1;
 
-    card(c, (WIDTH, glide("media panel", height, STEADY)), Lines::Many, true)
-        .fill(surface::paint(c, c.surface_container_low))
+    let padding = super::inset();
+
+    let height = padding * 2.0
+        + BASE
+        + if Track::read().lyrics.is_empty() { 0.0 } else { MANY }
+        + if several { PLAYERS + GAP } else { 0.0 };
+
+    let width = WIDTH + 20.0;
+
+    let height = glide("media panel", height, motion::STEADY).round();
+
+    card(c, "panel", (width, height), Lines::Many, true, padding)
         .border(1.0, ui::rim(c))
-        .on_hover(|_| ui::motion::set_hovered("", true))
+        .on_hover(|_| motion::set_hovered("", true))
         .on_click(|_| {})
 }
 
+thread_local! {
+    /// The colours the player had with the cover before this one, and the ones it has now.
+    static COLORS: RefCell<Option<(String, Scheme, Scheme)>> = const { RefCell::new(None) };
+}
+
+/// The colours of the cover, or the ones of the shell when they are not wanted.
+fn colors(c: &Scheme, track: &Track) -> Scheme {
+    let config = &Settings::read().config;
+
+    let of_cover = track.colors.filter(|_| config.cover_colors && config.theme.scheme.is_empty());
+
+    let target = match (of_cover, config.theme.mode) {
+        (Some((dark, _)), Mode::Dark) => dark,
+        (Some((_, light)), Mode::Light) => light,
+        (None, _) => *c,
+    };
+
+    let key = format!("{:?} {:?} {}", config.theme.mode, track.cover, of_cover.is_some());
+
+    let part = motion::fresh("cover colors", &key);
+
+    COLORS.with_borrow_mut(|known| {
+        let (from, now) = match known.take() {
+            Some((last, from, _)) if last == key => (from, target),
+            Some((_, _, before)) => (before, target),
+            None => (target, target),
+        };
+
+        *known = Some((key, from, now));
+
+        blend(from, now, part)
+    })
+}
+
 /// The played part ripples while the song goes on, unless nobody is there to see it.
-pub fn card(c: &Scheme, (width, height): (f32, f32), lines: Lines, seen: bool) -> Rectangle {
+pub fn card(
+    c: &Scheme,
+    place: &'static str,
+    (width, height): (f32, f32),
+    lines: Lines,
+    seen: bool,
+    padding: f32,
+) -> Rectangle {
     let media = Media::read();
     let track = Track::read();
     let playhead = Playhead::read();
 
-    let playing = media.playing();
+    let c = &colors(c, &track);
 
-    let cover: Rectangle = match &track.cover {
-        Some(path) => {
-            Rectangle::new().width(COVER).height(COVER).radius(20.0).fill(Image::cover(path).thumbnail(228, 228))
+    let playing = media.playing();
+    let inside = width - padding * 2.0;
+
+    // between two seconds only the eye can tell, so the exact place is only worked out for it
+    let position = if seen && playing { media.position() } else { playhead.position };
+    let time = motion::seconds(seen && playing);
+
+    let mut parts: Items = Vec::new();
+    let mut top = padding;
+
+    let mut put = |top: f32, part: Rectangle| parts.push(Box::new(at(padding, top, part)));
+
+    put(top, header(c, &media, &track, inside));
+
+    top += COVER + GAP;
+
+    let players: Vec<(String, String)> = media
+        .players
+        .iter()
+        .filter(|player| !player.title().is_empty())
+        .map(|player| (String::from(player.name()), player.identity.clone()))
+        .collect();
+
+    if lines == Lines::Many && players.len() > 1 {
+        let active = media.active().map(|player| String::from(player.name())).unwrap_or_default();
+
+        put(top, choice(c, &players, &active, inside));
+
+        top += PLAYERS + GAP;
+    }
+
+    let bottom = height - padding - BUTTONS;
+
+    put(bottom - GAP - SEEK, seek(c, place, &playhead, position, inside, playing.then_some(time)));
+    put(bottom, buttons(c, place, &media, inside));
+
+    let room = bottom - GAP - SEEK - GAP - top;
+
+    // the number of lines changes all the time, so they come after everything that can be pressed
+    if room > 20.0 && !track.lyrics.is_empty() {
+        let song = format!("{} {}", media.title(), media.artist());
+
+        let words = lyrics(c, place, &song, &track.lyrics, (position, playhead.length), (inside, room), lines);
+
+        put(top, words);
+    }
+
+    let mut layers: Items = Vec::new();
+
+    let fill = ui::surface::paint(c, c.surface_container);
+
+    match &track.cover {
+        Some(path) if Settings::read().config.cover_back => {
+            let new = motion::fresh(&format!("{place} cover back"), &path.to_string_lossy());
+
+            // nothing sharp is left of it, so a few pixels are enough
+            let picture = Rectangle::new().width(width).height(height).fill(Image::cover(path).thumbnail(72, 72).blurred(6));
+
+            let veil = if luminance(c.surface) > 0.5 { 0.8 } else { 0.72 };
+
+            layers.push(Box::new(Rectangle::new().width(width).height(height).fill(c.surface_container)));
+            layers.push(Box::new(picture.opacity(new)));
+            layers.push(Box::new(Rectangle::new().width(width).height(height).fill(alpha(c.surface_container_lowest, veil))));
         }
+        _ => layers.push(Box::new(Rectangle::new().width(width).height(height).fill(fill))),
+    }
+
+    layers.extend(parts);
+
+    Rectangle::new().width(width).height(height).radius(28.0).clip().child(Stack::new(layers).width(width).height(height))
+}
+
+fn header(c: &Scheme, media: &Media, track: &Track, width: f32) -> Rectangle {
+    let cover: Rectangle = match &track.cover {
+        Some(path) => Rectangle::new().width(COVER).height(COVER).radius(18.0).fill(Image::cover(path).thumbnail(192, 192)),
         None => ui::badge(icons::MUSIC_NOTE, Form::Cookie(9), COVER, c.secondary_container, c.on_secondary_container),
     };
 
     let title = if media.title().is_empty() { t("Player", "Плеер") } else { media.title() };
 
-    let mut words: Items = vec![Box::new(strong(title, TITLE, c.on_surface).elide())];
+    let mut words: Items = vec![Box::new(text(title, TITLE + 1.0, c.on_surface).weight(Weight::Bold).elide())];
 
     if !media.artist().is_empty() {
-        words.push(Box::new(text(media.artist(), BODY, c.on_surface_variant).elide()));
+        words.push(Box::new(strong(media.artist(), BODY, c.on_surface_variant).elide()));
     }
 
-    if !playhead.length.is_zero() {
-        let time = format!("{} / {}", time_text(playhead.position), time_text(playhead.length));
+    let new = motion::fresh("player title", title);
 
-        words.push(Box::new(text(time, SMALL, c.on_surface_variant)));
-    }
+    let left = width - COVER - 14.0;
 
-    // square while a song plays and round while it waits
-    let shape = spring("play shape", if playing { 18.0 } else { PLAY / 2.0 });
+    let words = Rectangle::new()
+        .width(left)
+        .height(COVER)
+        .align_child(Start, Center)
+        .opacity(new)
+        .translate(0.0, (1.0 - new) * 10.0)
+        .child(Column::new(words).gap(2.0).width(left));
 
-    let play = Rectangle::new()
-        .width(PLAY)
-        .height(PLAY)
-        .radius(squeezed("media play", shape, 12.0))
-        .fill(c.primary)
-        .align_child(Center, Center)
-        .child(ui::icon(if playing { icons::PAUSE } else { icons::PLAY_ARROW }, 32.0, c.on_primary));
-
-    let header = Row::new(children![
-        cover,
-        ui::fill_width(COVER).align_child(Start, Center).child(Column::new(words).gap(2.0).width(Parent)),
-        tap(play, "media play", Media::play_pause),
-    ])
-    .gap(14.0)
-    .align(Center)
-    .width(Parent);
-
-    let mut parts: Items = vec![Box::new(header), Box::new(ui::space(1.0, 10.0))];
-
-    let inside = width - PADDING * 2.0;
-    let room = height - SHORT - 10.0;
-
-    if room > 20.0 && !track.lyrics.is_empty() {
-        parts.push(Box::new(lyrics(c, &track, &playhead, (inside, room), lines)));
-        parts.push(Box::new(ui::space(1.0, 10.0)));
-    }
-
-    let part = if playhead.length.is_zero() { 0.0 } else { playhead.position.as_secs_f32() / playhead.length.as_secs_f32() };
-
-    let seek = ui::Track {
-        height: 6.0,
-        front: c.primary,
-        back: c.surface_container_highest,
-        symbol: None,
-        wave: playing.then(|| motion::seconds(seen)),
-    };
-
-    parts.push(Box::new(
-        Row::new(children![
-            ui::icon_button(c, "media previous", icons::SKIP_PREVIOUS, SKIP, Look::Plain, Media::previous),
-            ui::slider_with("seek", part, inside - SKIP * 2.0 - 16.0, seek, seek_soon),
-            ui::icon_button(c, "media next", icons::SKIP_NEXT, SKIP, Look::Plain, Media::next),
-        ])
-        .gap(8.0)
-        .align(Center),
-    ));
-
-    Rectangle::new()
-        .width(width)
-        .height(height)
-        .radius(28.0)
-        .fill(surface::paint(c, c.surface_container))
-        .clip()
-        .padding(PADDING)
-        .child(Column::new(parts).width(Parent))
+    Rectangle::new().width(width).height(COVER).child(Row::new(children![cover, words]).gap(14.0).align(Center))
 }
 
-/// The line being sung stays in its place as the rest scrolls by.
-fn lyrics(c: &Scheme, track: &Track, playhead: &Playhead, (width, height): (f32, f32), lines: Lines) -> Rectangle {
-    let (line, size, before) = match lines {
-        Lines::Some => (SMALL_LINE, 16.0, 0.0),
-        Lines::Many => (LARGE_LINE, 16.0, 2.0),
-    };
+/// Which of several players is shown.
+fn choice(c: &Scheme, players: &[(String, String)], active: &str, width: f32) -> Rectangle {
+    const JOINT: f32 = 3.0;
 
-    // before the first line there is nothing to sing yet, but something to look forward to
-    let current = playhead.line.map_or(0.0, |line| line as f32);
+    let count = players.len().min(4);
 
-    let scrolled = glide(format!("lyrics {line}"), current, 320);
+    let each = ((width - JOINT * (count - 1) as f32) / count as f32).floor();
 
-    let mut shown: Vec<Box<dyn Widget>> = Vec::new();
+    let cells = players.iter().take(count).enumerate().map(|(index, (name, identity))| {
+        let id = format!("player {name}");
+        let on = name == active;
 
-    for (index, words) in track.lyrics.iter().enumerate() {
-        let away = index as f32 - scrolled;
+        let round = spring(format!("{id} round"), if on { 1.0 } else { 0.0 });
 
-        let y = (before + away) * line;
+        let fill = motion::color(&id, if on { c.secondary_container } else { alpha(c.surface_container_highest, 0.7) });
+        let ink = if on { c.on_secondary_container } else { c.on_surface_variant };
 
-        if y < -line || y > height {
-            continue;
-        }
+        let label = strong(if identity.is_empty() { name.as_str() } else { identity.as_str() }, SMALL, ink);
 
-        let sung = if playhead.line.is_some() { (1.0 - away.abs().min(1.0)).max(0.0) } else { 0.0 };
+        let label = if ui::width_of(&label) > each - 20.0 { label.elide() } else { label };
 
-        // fades towards the top and the bottom instead of being cut
-        let edge = match lines {
-            Lines::Some => (1.0 + (y / line).min(0.0)).clamp(0.0, 1.0),
-            Lines::Many => (1.0 - away.abs() / 3.2).clamp(0.0, 1.0),
-        };
+        let cell = Rectangle::new()
+            .width(each)
+            .height(PLAYERS)
+            .fill(ui::lit(&id, fill, c.on_surface))
+            .padding(amane::Padding { left: 10.0, right: 10.0, ..Default::default() })
+            .align_child(Center, Center)
+            .child(label);
 
-        let ink = alpha(crate::theme::mix(c.on_surface_variant, c.primary, sung), (0.72 + 0.28 * sung) * edge.sqrt());
+        let cell = ui::joined(cell, (index == 0, index + 1 == count), PLAYERS / 2.0, squeezed(&id, 6.0 + 10.0 * round, 4.0));
 
-        let words = if words.text.is_empty() { "♪" } else { words.text.as_str() };
+        let name = name.clone();
 
-        shown.push(Box::new(
-            Rectangle::new()
-                .width(width)
-                .height(line)
-                .align_child(Start, Center)
-                .translate(0.0, y)
-                .child(text(words, size, ink).weight(Weight::Medium).elide()),
-        ));
+        Box::new(tap(cell, &id, move || Media::pick(&name))) as Box<dyn Widget>
+    });
+
+    Rectangle::new().width(width).height(PLAYERS).child(Row::new(cells.collect()).gap(JOINT))
+}
+
+fn seek(c: &Scheme, place: &'static str, playhead: &Playhead, position: Duration, width: f32, wave: Option<f32>) -> Rectangle {
+    let length = playhead.length;
+
+    let part = if length.is_zero() { 0.0 } else { position.as_secs_f32() / length.as_secs_f32() };
+
+    let track = ui::Track { height: 8.0, front: c.primary, back: alpha(c.on_surface, 0.16), symbol: None, wave };
+
+    let id = if place == "panel" { "seek panel" } else { "seek desk" };
+
+    // a live stream has no end to show or to go to
+    if length.is_zero() {
+        return Rectangle::new().width(width).height(SEEK).child(ui::slider_with(id, 0.0, width, track, |_| {}));
     }
 
-    Rectangle::new().width(width).height(height).clip().child(Stack::new(shown))
+    let time = |time: Duration| strong(time_text(time), SMALL, c.on_surface_variant);
+
+    let (now, end) = (time(position), time(length));
+
+    // as wide as the longest it gets, or the slider would change its length every second
+    let side = ui::width_of(&time(length)).max(28.0) + 8.0;
+
+    let label = || Rectangle::new().width(side).height(SEEK);
+
+    Rectangle::new().width(width).height(SEEK).child(
+        Row::new(children![
+            label().align_child(Start, Center).child(now),
+            ui::slider_with(id, part, width - side * 2.0, track, seek_soon),
+            label().align_child(End, Center).child(end),
+        ])
+        .align(Center),
+    )
+}
+
+/// One group from edge to edge: a held button takes a little room from the large one.
+fn buttons(c: &Scheme, place: &str, media: &Media, width: f32) -> Rectangle {
+    const JOINT: f32 = 4.0;
+    const SIDE: f32 = 54.0;
+    const GROWS: f32 = 10.0;
+
+    let playing = media.playing();
+
+    let (shuffle, repeat) = media.active().map_or((None, None), |player| (player.shuffle, player.repeat));
+
+    let back = alpha(c.surface_container_highest, 0.75);
+
+    let mut sides: Vec<(&str, &str, bool, Box<dyn Fn()>)> = Vec::new();
+
+    if let Some(on) = shuffle {
+        sides.push(("shuffle", icons::SHUFFLE, on, Box::new(move || Media::shuffle(!on))));
+    }
+
+    sides.push(("previous", icons::SKIP_PREVIOUS, false, Box::new(Media::previous)));
+
+    let before = sides.len();
+
+    sides.push(("next", icons::SKIP_NEXT, false, Box::new(Media::next)));
+
+    if let Some(repeat) = repeat {
+        let (symbol, next) = match repeat {
+            Repeat::Off => (icons::REPEAT, Repeat::All),
+            Repeat::All => (icons::REPEAT, Repeat::One),
+            Repeat::One => (icons::REPEAT_ONE, Repeat::Off),
+        };
+
+        sides.push(("repeat", symbol, repeat != Repeat::Off, Box::new(move || Media::repeat(next))));
+    }
+
+    let count = sides.len();
+
+    let grown: f32 = sides.iter().map(|(name, ..)| GROWS * motion::pressed(&format!("{place} {name}"))).sum();
+
+    let large = width - count as f32 * (SIDE + JOINT) - grown;
+
+    let mut row: Items = Vec::new();
+
+    for (index, (name, symbol, on, action)) in sides.into_iter().enumerate() {
+        if index == before {
+            row.push(Box::new(play(c, place, playing, large)));
+        }
+
+        let id = format!("{place} {name}");
+
+        let round = spring(format!("{id} round"), if on { 1.0 } else { 0.0 });
+
+        let fill = motion::color(&id, if on { c.secondary_container } else { back });
+        let ink = if on { c.on_secondary_container } else { c.on_surface };
+
+        let button = Rectangle::new()
+            .width((SIDE + GROWS * motion::pressed(&id)).max(1.0))
+            .height(BUTTONS)
+            .fill(ui::lit(&id, fill, c.on_surface))
+            .align_child(Center, Center)
+            .child(ui::icon(symbol, 24.0, ink));
+
+        let inner = squeezed(&id, 10.0 + 14.0 * round, 7.0);
+
+        row.push(Box::new(tap(ui::joined(button, (index == 0, index + 1 == count), BUTTONS / 2.0, inner), &id, action)));
+    }
+
+    Rectangle::new().width(width).height(BUTTONS).child(Row::new(row).gap(JOINT))
+}
+
+/// Square while a song plays and round while it waits.
+fn play(c: &Scheme, place: &str, playing: bool, width: f32) -> Rectangle {
+    let id = format!("{place} play");
+
+    let shape = spring(format!("{id} shape"), if playing { 16.0 } else { BUTTONS / 2.0 });
+
+    let button = Rectangle::new()
+        .width(width.max(1.0))
+        .height(BUTTONS)
+        .radius(squeezed(&id, shape, 10.0))
+        .fill(ui::lit(&id, c.primary, c.on_primary))
+        .align_child(Center, Center)
+        .child(ui::icon(if playing { icons::PAUSE } else { icons::PLAY_ARROW }, 30.0, c.on_primary));
+
+    tap(button, &id, Media::play_pause)
+}
+
+/// A line of the lyrics broken into rows that fit the card.
+struct Laid {
+    rows: Vec<(String, f32)>,
+    top: f32,
+    tall: f32,
+}
+
+/// The lyrics of one song at one width.
+struct Page {
+    song: String,
+    lines: Vec<Laid>,
+}
+
+thread_local! {
+    static PAGES: RefCell<Vec<(&'static str, Page)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Breaks words into rows no wider than `width`.
+fn broken(words: &str, width: f32, measure: impl Fn(&str) -> f32) -> Vec<(String, f32)> {
+    let mut rows: Vec<(String, f32)> = Vec::new();
+
+    for word in words.split_whitespace() {
+        if let Some((row, wide)) = rows.last_mut() {
+            let longer = format!("{row} {word}");
+            let size = measure(&longer);
+
+            if size <= width {
+                (*row, *wide) = (longer, size);
+
+                continue;
+            }
+        }
+
+        rows.push((String::from(word), measure(word)));
+    }
+
+    rows
+}
+
+fn lay(lines: &[Line], width: f32, set: &Type) -> Vec<Laid> {
+    let measure = |words: &str| ui::width_of(&text(words, set.size, Color::BLACK).weight(Weight::Bold));
+
+    let mut top = 0.0;
+
+    lines
+        .iter()
+        .map(|line| {
+            let rows = broken(&line.text, width, measure);
+
+            let tall = rows.len().max(1) as f32 * set.row;
+
+            let laid = Laid { rows, top, tall };
+
+            top += tall + set.gap;
+
+            laid
+        })
+        .collect()
+}
+
+/// How long the words of a line take, as far as that can be told without the song.
+fn sung_in(words: &str, until_next: Duration) -> Duration {
+    let guess = Duration::from_millis(700 + 75 * words.chars().count() as u64);
+
+    guess.min(until_next).max(Duration::from_millis(200))
+}
+
+/// The line being sung stays in its place and fills up with the voice. The others follow it one
+/// after the other, as if they hung on it.
+fn lyrics(
+    c: &Scheme,
+    place: &'static str,
+    song: &str,
+    lines: &[Line],
+    (position, length): (Duration, Duration),
+    (width, height): (f32, f32),
+    kind: Lines,
+) -> Rectangle {
+    let set = kind.set();
+
+    let key = format!("{song} {} {width}", lines.len());
+
+    PAGES.with_borrow_mut(|pages| {
+        if pages.iter().any(|(known, page)| *known == place && page.song == key) {
+            return;
+        }
+
+        motion::forget_all(&format!("lyric {place} "));
+
+        pages.retain(|(known, _)| *known != place);
+        pages.push((place, Page { song: key.clone(), lines: lay(lines, width, &set) }));
+    });
+
+    let current = lines.partition_point(|line| line.at <= position).checked_sub(1);
+
+    let mut shown: Items = Vec::new();
+
+    PAGES.with_borrow(|pages| {
+        let Some((_, page)) = pages.iter().find(|(known, _)| *known == place) else {
+            return;
+        };
+
+        let from = page.lines.get(current.unwrap_or(0)).map_or(0.0, |line| line.top);
+
+        for (index, laid) in page.lines.iter().enumerate() {
+            let away = index as i64 - current.unwrap_or(0) as i64;
+
+            // far lines are neither seen nor moved
+            if !(-6..=12).contains(&away) {
+                continue;
+            }
+
+            let id = format!("lyric {place} {index}");
+
+            let slow = 360 + 60 * away.clamp(0, 6) as u64;
+
+            let y = glide(format!("{id} y"), set.top + laid.top - from, slow);
+
+            if y > height || y + laid.tall < 0.0 {
+                continue;
+            }
+
+            let now = current == Some(index);
+
+            // what has been sung goes, what comes is there already
+            let bright = glide(format!("{id} bright"), if now { 1.0 } else if away < 0 { 0.3 } else { 0.5 }, 280);
+
+            // a row fades out before the edge would cut it
+            let seen = |top: f32| {
+                let inside = (y + top + set.row).min(height - y - top) / set.row;
+
+                ((inside - 0.6) / 0.4).clamp(0.0, 1.0)
+            };
+
+            let next = lines.get(index + 1).map_or(length, |next| next.at);
+
+            let body: Rectangle = if laid.rows.is_empty() {
+                pause(c, &lines[index], next, position, now, set.row, bright).opacity(seen(0.0))
+            } else {
+                let part = if now {
+                    let time = sung_in(&lines[index].text, next.saturating_sub(lines[index].at));
+
+                    (position.saturating_sub(lines[index].at).as_secs_f32() / time.as_secs_f32()).min(1.0)
+                } else {
+                    0.0
+                };
+
+                words(c, laid, part, now, bright, &set, width, seen)
+            };
+
+            let at = lines[index].at;
+
+            let line = Rectangle::new().width(width).height(laid.tall).translate(0.0, y).child(body);
+
+            let line = if length.is_zero() {
+                line
+            } else {
+                line.cursor(Pointer).on_click(move |_| Media::seek(at.as_secs_f32() / length.as_secs_f32()))
+            };
+
+            shown.push(Box::new(line));
+        }
+    });
+
+    Rectangle::new().width(width).height(height).clip().child(Stack::new(shown).width(width).height(height))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn words(
+    c: &Scheme,
+    laid: &Laid,
+    part: f32,
+    now: bool,
+    bright: f32,
+    set: &Type,
+    width: f32,
+    seen: impl Fn(f32) -> f32,
+) -> Rectangle {
+    let whole: f32 = laid.rows.iter().map(|(_, wide)| wide).sum();
+
+    let mut sung = part * whole;
+
+    let mut rows: Items = Vec::new();
+
+    for (index, (row, wide)) in laid.rows.iter().enumerate() {
+        let top = index as f32 * set.row;
+
+        let line = |ink: Color| text(row.as_str(), set.size, ink).weight(Weight::Bold);
+
+        // while it is sung the rest of the line waits in the light of the ones after it
+        let rest = if now { 0.5 } else { bright };
+
+        let place = Rectangle::new().width(width).height(set.row).translate(0.0, top).align_child(Start, Center);
+
+        rows.push(Box::new(place.child(line(alpha(c.on_surface, rest * seen(top))))));
+
+        let filled = sung.clamp(0.0, *wide);
+
+        sung -= wide;
+
+        if now && filled > 0.5 {
+            let front = Rectangle::new().width(filled).height(set.row).clip().align_child(Start, Center).translate(0.0, top);
+
+            rows.push(Box::new(front.child(line(alpha(c.primary, seen(top))))));
+        }
+    }
+
+    Rectangle::new().width(width).height(laid.tall).child(Stack::new(rows))
+}
+
+/// Music without words: a wave that runs towards the next line.
+fn pause(c: &Scheme, line: &Line, next: Duration, position: Duration, now: bool, tall: f32, bright: f32) -> Rectangle {
+    const WIDE: f32 = 120.0;
+
+    let whole = next.saturating_sub(line.at).as_secs_f32().max(0.1);
+    let part = if now { (position.saturating_sub(line.at).as_secs_f32() / whole).clamp(0.0, 1.0) } else { 0.0 };
+
+    let done = if part > 0.05 { WIDE * part + 6.0 } else { 0.0 };
+
+    let back = Rectangle::new()
+        .width((WIDE - done).max(0.0))
+        .height(6.0)
+        .radius(Full)
+        .fill(alpha(c.on_surface, 0.22 * (0.4 + bright)))
+        .translate(done, (tall - 6.0) / 2.0);
+
+    let mut layers: Items = vec![Box::new(back)];
+
+    if part > 0.05 {
+        let wave = Wave { stroke: 6.0, swing: 3.0, length: 24.0, phase: position.as_secs_f32() * 0.8 % 1.0 };
+
+        layers.push(Box::new(wavy_line(WIDE * part, tall, wave, c.primary)));
+    }
+
+    Rectangle::new().width(WIDE).height(tall).child(Stack::new(layers))
 }
 
 /// Seeks once the slider has rested, because players stutter when they are asked on every pixel.
@@ -197,10 +646,35 @@ fn seek_soon(part: f32) {
     LATEST.store(part.to_bits(), Ordering::Relaxed);
 
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(120));
 
         if LATEST.load(Ordering::Relaxed) == part.to_bits() {
-            track::seek(part);
+            Media::seek(part);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_are_broken_between_words() {
+        // every letter is ten wide
+        let rows = |words: &str| {
+            broken(words, 100.0, |words| words.chars().count() as f32 * 10.0).into_iter().map(|(row, _)| row).collect::<Vec<_>>()
+        };
+
+        assert_eq!(rows("sharp edges have consequences"), ["sharp", "edges have", "consequences"]);
+        assert_eq!(rows("one two"), ["one two"]);
+        assert!(rows("  ").is_empty());
+    }
+
+    #[test]
+    fn a_line_never_lasts_into_the_next() {
+        let second = Duration::from_secs(1);
+
+        assert_eq!(sung_in("a very long line that takes its time", second), second);
+        assert!(sung_in("oh", second * 20) < second * 2);
+    }
 }

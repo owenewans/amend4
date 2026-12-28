@@ -3,6 +3,7 @@
 use amane::{Apps, Center, Column, Image, Key, Rectangle, Row, Service, Stack, Widget, children};
 
 use crate::i18n::t;
+use crate::services::held::{held, shared};
 use crate::services::snapshots::Snapshots;
 use crate::services::windows::{Compositor, Window, Windows, close, compositor, focus};
 use crate::services::window_name;
@@ -22,6 +23,8 @@ const TITLE: f32 = 40.0;
 pub struct Chosen {
     index: usize,
 }
+
+shared!(Chosen);
 
 impl Service for Chosen {
     fn new() -> Self {
@@ -198,7 +201,7 @@ fn plan(shapes: &[f32], screen: (f32, f32)) -> Plan {
 
 pub fn view(c: &Scheme, screen: (f32, f32)) -> Rectangle {
     let windows = Windows::read();
-    let apps = Apps::read();
+    let apps = held::<Apps>();
 
     let chosen = Chosen::read().index.min(windows.list.len().saturating_sub(1));
 

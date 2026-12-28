@@ -8,7 +8,7 @@ description = "Material desktop shell for Wayland, built on Amane"
 
 [dependencies]
 amane = { git = "https://github.com/MystiaFin/amane", rev = "0f4092a49227ccf64d82f1123ba0bb50effd9d26" }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 emojis = "0.8"
 inotify = { version = "0.11", default-features = false }
 material-colors = { version = "0.5", default-features = false, features = ["std", "quantize"] }
@@ -22,6 +22,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ttf-parser = "0.25"
 ureq = { version = "3", features = ["json"] }
+# what has been copied is asked for without amane, which only keeps text
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 zune-core = "0.5"
 zune-jpeg = "0.5"
 

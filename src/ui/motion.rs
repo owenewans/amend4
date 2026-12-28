@@ -3,15 +3,16 @@
 //! A view says what a value should be now; this remembers what it was and moves between the
 //! two. It only ever runs on the thread that draws, so it lives in thread-local storage.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use amane::{Animation, Easing, Service};
+use amane::{Animation, Color, Easing, Service};
 
 use crate::config::Pace;
+use crate::services::held::shared;
 
 pub const QUICK: u64 = 200;
 pub const STEADY: u64 = 350;
@@ -70,9 +71,24 @@ fn along([x1, y1, x2, y2]: Curve, part: f32) -> f32 {
 thread_local! {
     static VALUES: RefCell<HashMap<String, Move>> = RefCell::new(HashMap::new());
     static HOVERED: RefCell<(String, Option<Instant>)> = const { RefCell::new((String::new(), None)) };
+    /// What the pointer is over, with everything around it.
+    static OVER: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+
     static PRESSED: RefCell<String> = const { RefCell::new(String::new()) };
     static DRAGGED: RefCell<Option<(String, f32, Instant)>> = const { RefCell::new(None) };
     static STARTED: Instant = Instant::now();
+
+    /// Whether something moves in the view that runs now.
+    static MOVING: Cell<bool> = const { Cell::new(false) };
+
+    /// The windows whose next frame is only there to look at the last one again.
+    static AGAIN: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+
+    /// Colours that change, as what they were and what they become.
+    static COLORS: RefCell<HashMap<String, (Color, Color)>> = RefCell::new(HashMap::new());
+
+    /// What stood somewhere the last time, to tell when it is something else.
+    static KEYS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
 
 // shared, since the settings can change on any thread
@@ -98,6 +114,94 @@ pub fn set_still(still: bool) {
 
 pub fn still() -> bool {
     STILL.load(Ordering::Relaxed)
+}
+
+/*
+ * amane keeps the letters it has drawn in a picture of a fixed size. when that is full, the ones
+ * that do not fit are left out until the window is drawn the next time, and that may take a
+ * minute. so whatever is drawn last is drawn once more
+ */
+pub fn settled<T>(window: &str, view: impl FnOnce() -> T) -> T {
+    MOVING.set(false);
+
+    let made = view();
+
+    AGAIN.with_borrow_mut(|windows| {
+        let again = windows.entry(String::from(window)).or_default();
+
+        *again = !MOVING.get() && !*again;
+
+        if *again {
+            amane::request_frame();
+        }
+    });
+
+    made
+}
+
+/// Tells that something moves by itself and brings its own next frame.
+pub fn moves() {
+    MOVING.set(true);
+}
+
+/// How far something new has come in since it took the place of something else, from 0 to 1.
+pub fn fresh(id: &str, key: &str) -> f32 {
+    let name = format!("fresh {id}");
+
+    let changed = KEYS.with_borrow_mut(|keys| {
+        if keys.get(id).is_some_and(|known| known == key) {
+            return false;
+        }
+
+        keys.insert(String::from(id), String::from(key)).is_some()
+    });
+
+    if changed {
+        put(&name, 0.0);
+    }
+
+    glide(name, 1.0, STEADY)
+}
+
+/// How much of something is there while it comes and goes. It grows from nothing when it is new.
+pub fn present(id: &str, here: bool) -> f32 {
+    travel(format!("present {id}"), 0.0, if here { 1.0 } else { 0.0 }, STEADY, EFFECTS)
+}
+
+/// The colour on its way to `target`. The first call starts at the target.
+pub fn color(id: &str, target: Color) -> Color {
+    let name = format!("color {id}");
+
+    let part = |name: &str| glide(name, 1.0, QUICK);
+
+    COLORS.with_borrow_mut(|colors| {
+        if colors.len() > 1024 {
+            colors.clear();
+        }
+
+        let (from, to) = colors.entry(String::from(id)).or_insert((target, target));
+
+        if *to != target {
+            *from = between(*from, *to, part(&name));
+            *to = target;
+
+            put(&name, 0.0);
+        }
+
+        between(*from, *to, part(&name))
+    })
+}
+
+/// A mix of two colours that may be see-through.
+fn between(from: Color, to: Color, amount: f32) -> Color {
+    let mix = |from: u8, to: u8| (f32::from(from) + (f32::from(to) - f32::from(from)) * amount.clamp(0.0, 1.0)).round() as u8;
+
+    Color::rgba(
+        mix(from.red(), to.red()),
+        mix(from.green(), to.green()),
+        mix(from.blue(), to.blue()),
+        mix(from.alpha(), to.alpha()),
+    )
 }
 
 /// The value on its way to `target`. The first call starts at the target.
@@ -135,6 +239,8 @@ fn travel(id: String, start: f32, target: f32, milliseconds: u64, curve: Curve) 
         }
 
         if known.part() < 1.0 {
+            moves();
+
             amane::request_frame();
         }
 
@@ -149,8 +255,8 @@ pub fn put(id: &str, value: f32) {
     });
 }
 
-pub fn forget(id: &str) {
-    VALUES.with_borrow_mut(|values| values.remove(id));
+pub fn forget_all(start: &str) {
+    VALUES.with_borrow_mut(|values| values.retain(|id, _| !id.starts_with(start)));
 }
 
 /// Seconds that go on for as long as this is read, for things that never rest. Stands still at
@@ -161,6 +267,8 @@ pub fn seconds(moving: bool) -> f32 {
     }
 
     Beat::ask();
+
+    moves();
 
     // wrapped before a float gets too coarse for smooth steps; every use repeats within this
     (STARTED.with(Instant::elapsed).as_secs_f64() % 3600.0) as f32
@@ -174,6 +282,8 @@ pub struct Beat;
 static ASKED: AtomicU64 = AtomicU64::new(0);
 static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
 static WAITING: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+shared!(Beat);
 
 impl Service for Beat {
     fn new() -> Self {
@@ -256,6 +366,15 @@ pub fn is_hovered(id: &str) -> bool {
     HOVERED.with_borrow(|(hovered, _)| hovered == id)
 }
 
+/// For something with buttons in it, which take the hover from it while the pointer is on them.
+pub fn set_over(id: &str, inside: bool) {
+    OVER.with_borrow_mut(|over| if inside { over.insert(String::from(id)) } else { over.remove(id) });
+}
+
+pub fn is_over(id: &str) -> bool {
+    OVER.with_borrow(|over| over.contains(id))
+}
+
 /// How far the label of a hovered element has faded in. It waits for the pointer to rest.
 pub fn lingers(id: &str) -> f32 {
     let since = HOVERED.with_borrow(|(hovered, since)| if hovered == id { *since } else { None });
@@ -263,6 +382,8 @@ pub fn lingers(id: &str) -> f32 {
     let ready = since.is_some_and(|since| since.elapsed() >= PATIENCE);
 
     if since.is_some() && !ready {
+        moves();
+
         amane::request_frame();
     }
 

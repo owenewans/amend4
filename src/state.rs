@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use amane::{Animation, Service, Workspaces};
 
-use crate::services::snapshots;
+use crate::services::held::{held, shared};
+use crate::services::{pointer, snapshots};
 use crate::ui::motion;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub enum Panel {
     Power,
     Windows,
     Wallpapers,
+    Clipboard,
+    Todo,
     TrayMenu,
     DesktopMenu,
     BarMenu,
@@ -29,7 +32,7 @@ pub enum Panel {
 }
 
 impl Panel {
-    pub const ALL: [(&'static str, Panel); 10] = [
+    pub const ALL: [(&'static str, Panel); 12] = [
         ("launcher", Panel::Launcher),
         ("control", Panel::Control),
         ("notifications", Panel::Notifications),
@@ -40,7 +43,14 @@ impl Panel {
         ("power", Panel::Power),
         ("windows", Panel::Windows),
         ("wallpapers", Panel::Wallpapers),
+        ("clipboard", Panel::Clipboard),
+        ("todo", Panel::Todo),
     ];
+
+    /// Menus that open where they were asked for.
+    pub fn at_pointer(self) -> bool {
+        matches!(self, Panel::DesktopMenu | Panel::BarMenu)
+    }
 
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.iter().find(|(known, _)| *known == name).map(|(_, panel)| *panel)
@@ -51,11 +61,12 @@ pub struct Panels {
     /// Stays set while the panel fades out.
     pub current: Panel,
     pub output: String,
-    /// Where a menu was asked for, from the top left of its monitor.
-    pub point: (f32, f32),
+    /// Where a menu was asked for on its monitor. Nothing for as long as that is being found out.
+    pub point: Option<(f32, f32)>,
 
     open: bool,
-    /// Open, but nothing is drawn yet: a picture of the screen without it is being taken.
+    /// Open, but nothing is drawn yet: a picture of the screen without it is being taken, or the
+    /// place it goes to is not known.
     waiting: bool,
     progress: Animation,
     /// How far it was in when it began to close.
@@ -67,12 +78,14 @@ pub struct Panels {
 const OPENS: u64 = 320;
 const CLOSES: u64 = 140;
 
+shared!(Panels);
+
 impl Service for Panels {
     fn new() -> Self {
         Self {
             current: Panel::Launcher,
             output: String::new(),
-            point: (0.0, 0.0),
+            point: None,
             open: false,
             waiting: false,
             progress: motion::animation(OPENS),
@@ -101,6 +114,10 @@ impl Panels {
 
         let part = self.progress.value();
 
+        if part < 1.0 && (self.open || self.left > 0.0) {
+            motion::moves();
+        }
+
         if self.open { part } else { self.left * (1.0 - part) }
     }
 
@@ -116,7 +133,8 @@ impl Panels {
 
         panels.current = panel;
         panels.output = String::from(output);
-        panels.waiting = panel == Panel::Windows && !panels.open;
+        panels.waiting = (panel == Panel::Windows && !panels.open) || panel.at_pointer();
+        panels.point = None;
         panels.open = true;
         panels.progress.to(1.0);
 
@@ -126,17 +144,60 @@ impl Panels {
 
         motion::set_hovered("", true);
 
-        if waiting {
-            snapshots::renew(|| {
-                let mut panels = Self::write();
+        if waiting && !panel.at_pointer() {
+            snapshots::renew(|| Self::write().begin());
+        }
+    }
 
-                panels.waiting = false;
+    fn begin(&mut self) {
+        self.waiting = false;
 
-                if panels.open {
-                    panels.progress = motion::animation(OPENS);
-                    panels.progress.to(1.0);
+        if self.open {
+            self.progress = motion::animation(OPENS);
+            self.progress.to(1.0);
+        }
+    }
+
+    /// Opens a menu where the pointer is.
+    ///
+    /// amane does not say where a click happened, but the window the menu opens on covers the
+    /// screen, and the compositor tells a new window at once where the pointer is on it.
+    pub fn show_here(panel: Panel, output: &str) {
+        /// Times to look again, and the milliseconds before each.
+        const TIMES: u32 = 12;
+        const REST: u64 = 60;
+
+        Self::show(panel, output);
+
+        let output = String::from(output);
+
+        std::thread::spawn(move || {
+            for _ in 0..TIMES {
+                // not every compositor says so by itself
+                pointer::ask(&output);
+
+                std::thread::sleep(Duration::from_millis(REST));
+
+                let panels = Self::read();
+
+                if !panels.is_open(panel) || !panels.waiting {
+                    return;
                 }
-            });
+            }
+
+            // a touch screen has no pointer, and then the menu opens in the middle
+            Self::write().begin();
+        });
+    }
+
+    /// The menu that waits for the pointer goes here.
+    pub fn found(point: (f32, f32)) {
+        let mut panels = Self::write();
+
+        if panels.waiting && panels.current.at_pointer() {
+            panels.point = Some(point);
+
+            panels.begin();
         }
     }
 
@@ -153,12 +214,6 @@ impl Panels {
 
     pub fn waiting(&self) -> bool {
         self.waiting
-    }
-
-    pub fn show_at(panel: Panel, output: &str, point: (f32, f32)) {
-        Self::write().point = point;
-
-        Self::show(panel, output);
     }
 
     pub fn close() {
@@ -188,7 +243,7 @@ impl Panels {
 
 /// The monitor with keyboard focus, empty when the compositor does not say.
 pub fn focused_output() -> String {
-    Workspaces::read()
+    held::<Workspaces>()
         .list()
         .iter()
         .find(|workspace| workspace.focused())

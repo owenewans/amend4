@@ -12,6 +12,7 @@ use super::{bar, frame};
 use crate::config::{Bar, BarItem, Edge, Settings};
 use crate::i18n::t;
 use crate::plugins::Plugins;
+use crate::services::held::shared;
 use crate::state::{Panels, focused_output};
 use crate::theme::{Scheme, Theme, alpha, mix};
 use crate::ui::grip::{self, Release};
@@ -21,8 +22,8 @@ use crate::ui::{self, BODY, Items, Look, at, icon, lit, strong, width_of};
 /// Between the items on the bar.
 const GAP: f32 = 6.0;
 
-/// The height of a lane, and the room at its ends.
-const LANE: f32 = 40.0;
+/// What a lane is taller than the buttons in it, on each side, and the room at its ends.
+const AROUND: f32 = 4.0;
 const PAD: f32 = 4.0;
 
 /// The shelf.
@@ -35,6 +36,8 @@ pub struct Arranging {
     output: Option<String>,
     shown: Animation,
 }
+
+shared!(Arranging);
 
 impl Service for Arranging {
     fn new() -> Self {
@@ -219,8 +222,13 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let tall = bar::thickness();
     let top = if bottom { height - tall } else { 0.0 };
 
-    // where the lanes are, in the middle of what the bar takes without the border
-    let line = top + if bottom { 0.0 } else { thick } + (tall - thick - LANE) / 2.0;
+    let measures = bar::Measures::of(&config.bar);
+    let size = measures.size;
+
+    // the border and the gap the bar keeps from it
+    let away = tall - measures.height();
+
+    let row = if bottom { height - away - measures.below - size } else { away + measures.above };
 
     let (from, to) = (thick + 8.0, width - thick - 8.0);
 
@@ -257,7 +265,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         let mut x = begin(part, rest[part], length(pieces));
 
         for piece in pieces {
-            home.push((piece.item, x, line + (LANE - 32.0) / 2.0, piece.width));
+            home.push((piece.item, x, row, piece.width));
 
             x += piece.width + GAP;
         }
@@ -359,11 +367,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
         let lane = Rectangle::new()
             .width((right - left).max(1.0))
-            .height(LANE)
-            .radius(LANE / 2.0)
+            .height(size + AROUND * 2.0)
+            .radius(size / 2.0 + AROUND)
             .fill(mix(c.surface_container, c.primary_container, light * 0.6));
 
-        layers.push(Box::new(at(left, line, lane)));
+        layers.push(Box::new(at(left, row - AROUND, lane)));
     }
 
     let shelf_light = glide("arrange over shelf", if target == Some(Target::Shelf) && taken.is_some_and(|item| config.bar.holds(item)) { 1.0 } else { 0.0 }, QUICK);
@@ -396,11 +404,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
             if Some(*item) != taken {
                 let left = spring(format!("{id} x"), x);
-                let up = spring(format!("{id} y"), line + 4.0);
+                let up = spring(format!("{id} y"), row);
 
                 let sample = parts[part].iter_mut().find(|piece| piece.item == *item).and_then(|piece| piece.sample.take());
 
-                layers.push(Box::new(at(left, up, on_bar(&c, *item, &id, *wide, sample).opacity(shown))));
+                layers.push(Box::new(at(left, up, on_bar(&c, *item, &id, (*wide, size), sample).opacity(shown))));
 
                 if motion::is_hovered(&id) && held.is_none() {
                     named = Some((*item, left, *wide, motion::lingers(&id)));
@@ -431,7 +439,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         // it turns into its chip under the pointer, wherever on the item it was taken
         let part = ((start.x - x) / wide).clamp(0.0, 1.0);
 
-        let (x, y) = (point.x - part * chip_wide, y + point.y - start.y - (CHIP - 32.0) / 2.0);
+        let (x, y) = (point.x - part * chip_wide, y + point.y - start.y - (CHIP - size) / 2.0);
 
         // so that it flies on from here once it is let go
         motion::put(&format!("{id} x"), x);
@@ -467,16 +475,14 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 }
 
 /// An item lying on the bar. The cover keeps its buttons from doing what they usually do.
-fn on_bar(c: &Scheme, item: BarItem, id: &str, width: f32, sample: Option<Row>) -> Rectangle {
-    const TALL: f32 = 32.0;
-
+fn on_bar(c: &Scheme, item: BarItem, id: &str, (width, tall): (f32, f32), sample: Option<Row>) -> Rectangle {
     let body: Box<dyn Widget> = match sample {
         Some(row) => Box::new(row),
         None => Box::new(
             Rectangle::new()
                 .width(width)
-                .height(TALL)
-                .radius(TALL / 2.0)
+                .height(tall)
+                .radius(tall / 2.0)
                 .fill(c.surface_container_highest)
                 .align_child(Center, Center)
                 .child(icon(&bar::symbol_of(item), 20.0, c.on_surface_variant)),
@@ -485,13 +491,13 @@ fn on_bar(c: &Scheme, item: BarItem, id: &str, width: f32, sample: Option<Row>) 
 
     let cover = Rectangle::new()
         .width(width)
-        .height(TALL)
-        .radius(TALL / 2.0)
+        .height(tall)
+        .radius(tall / 2.0)
         .fill(alpha(c.on_surface, 0.1 * motion::hover(id)))
         .cursor(amane::Grab)
         .on_hover(hovers(id));
 
-    Rectangle::new().width(width).height(TALL).child(Stack::new(vec![body, Box::new(grip::piece(cover, id))]).width(width).height(TALL))
+    Rectangle::new().width(width).height(tall).child(Stack::new(vec![body, Box::new(grip::piece(cover, id))]).width(width).height(tall))
 }
 
 fn hovers(id: &str) -> impl Fn(bool) + 'static {

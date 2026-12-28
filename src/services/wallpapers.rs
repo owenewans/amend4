@@ -10,28 +10,36 @@ use amane::Service;
 use crate::config::Settings;
 use crate::i18n::t;
 use crate::paths;
+use crate::services::held::shared;
 
-use super::web;
+use super::scenery::{is_movie, take_still};
+use super::{movie, web};
 
 #[derive(Default)]
 pub struct Wallpapers {
     pub list: Vec<PathBuf>,
 }
 
+shared!(Wallpapers, Search);
+
 impl Service for Wallpapers {
     fn new() -> Self {
-        Self { list: scan(&Settings::read().wallpaper_folder()) }
+        // whether there are videos among them is found out in the background
+        Self::default()
     }
 
     fn listen() {
         let mut changed_at = Instant::now();
 
         loop {
-            std::thread::sleep(Duration::from_secs(3));
-
             let found = scan(&Settings::read().wallpaper_folder());
 
             if found != Self::read().list {
+                // so there is something to show in the list
+                for path in &found {
+                    take_still(path);
+                }
+
                 Self::write().list = found;
             }
 
@@ -44,11 +52,13 @@ impl Service for Wallpapers {
 
                 random();
             }
+
+            std::thread::sleep(Duration::from_secs(3));
         }
     }
 }
 
-// what Amane can draw
+/// What Amane can draw.
 fn is_picture(path: &Path) -> bool {
     let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("");
 
@@ -56,6 +66,8 @@ fn is_picture(path: &Path) -> bool {
 }
 
 fn scan(folder: &Path) -> Vec<PathBuf> {
+    let movies = movie::works();
+
     let mut found = Vec::new();
     let mut folders = vec![(folder.to_path_buf(), 0)];
 
@@ -65,7 +77,7 @@ fn scan(folder: &Path) -> Vec<PathBuf> {
 
             if path.is_dir() && depth < 2 {
                 folders.push((path, depth + 1));
-            } else if is_picture(&path) {
+            } else if is_picture(&path) || (movies && is_movie(&path)) {
                 found.push(path);
             }
         }

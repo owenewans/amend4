@@ -13,6 +13,7 @@ use amane::{
 
 use crate::i18n::{plural, russian, t};
 use crate::panels::resources::of;
+use crate::services::held::{held, shared};
 use crate::services::processes::{Process, Processes, end, keep_watching};
 use crate::services::stats::{HISTORY, Stats, size_text};
 use crate::services::{app_icon, window_name};
@@ -55,6 +56,8 @@ pub struct Tasks {
     asked: Option<(String, Instant)>,
 }
 
+shared!(Tasks);
+
 impl Service for Tasks {
     fn new() -> Self {
         Self { all: false, order: Order::Processor, query: String::new(), opened: String::new(), asked: None }
@@ -78,7 +81,7 @@ pub fn open() {
 
     drop(tasks);
 
-    open_window(NAME, view);
+    open_window(NAME, || crate::ui::motion::settled(NAME, view));
 }
 
 pub fn view() -> Window {
@@ -360,7 +363,7 @@ fn grouped(list: &[Process]) -> Vec<Program> {
 fn programs(c: &Scheme, width: f32, height: f32) -> Rectangle {
     let tasks = Tasks::read();
     let processes = Processes::read();
-    let apps = Apps::read();
+    let apps = held::<Apps>();
 
     let cores = Stats::read().cores.len().max(1) as f32;
 

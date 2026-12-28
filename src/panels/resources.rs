@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use amane::{Center, Color, Column, Parent, Rectangle, Row, Service, children};
+use amane::{Center, Color, Column, Parent, Rectangle, Row, children};
 
 use crate::i18n::t;
 use crate::services::stats::{HISTORY, Stats, size_text};
@@ -11,8 +11,6 @@ use crate::ui::shapes::{Form, graph};
 use crate::ui::{self, Look, icons, load_ring};
 use crate::windows;
 
-const WIDTH: f32 = 400.0;
-const PADDING: f32 = 16.0;
 
 /// "4.2 / 15.6 GB", with the unit once when both have the same.
 pub fn of(used: u64, total: u64) -> String {
@@ -121,16 +119,18 @@ fn charts(c: &Scheme, width: f32) -> Column {
 }
 
 pub fn view(c: &Scheme) -> Rectangle {
-    const INSIDE: f32 = WIDTH - PADDING * 2.0;
+    const INSIDE: f32 = 368.0;
+
+    let padding = super::inset();
 
     let tasks = ui::button(c, "resources tasks", None, t("Task manager", "Диспетчер задач"), Look::Tonal, || {
         crate::state::Panels::close();
         windows::tasks::open();
     });
 
-    let height = PADDING * 2.0 + CARD * 3.0 + 8.0 * 2.0 + 12.0 + ui::BUTTON;
+    let height = padding * 2.0 + CARD * 3.0 + 8.0 * 2.0 + 12.0 + ui::BUTTON;
 
-    ui::sheet(c, WIDTH, height, PADDING).child(
+    ui::sheet(c, INSIDE + padding * 2.0, height, padding).child(
         Column::new(children![
             charts(c, INSIDE),
             Row::new(children![tasks]).width(Parent).justify(amane::End),

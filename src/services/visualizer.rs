@@ -5,9 +5,12 @@ use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use amane::{Media, Service};
+use amane::Service;
 
 use crate::config::{BarItem, Settings};
+use crate::services::held::shared;
+
+use super::player::Media;
 
 pub const BANDS: usize = 20;
 
@@ -20,6 +23,8 @@ const SAMPLES: usize = 735;
 pub struct Visualizer {
     pub bands: [f32; BANDS],
 }
+
+shared!(Visualizer);
 
 impl Service for Visualizer {
     fn new() -> Self {

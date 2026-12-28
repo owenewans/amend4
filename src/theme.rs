@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::config::{Mode, Settings, Variant, write_atomically};
 use crate::paths;
 use crate::picture::{COLUMNS, Picture, ROWS};
+use crate::services::held::shared;
 
 macro_rules! scheme {
     ($($role:ident),* $(,)?) => {
@@ -153,6 +154,8 @@ pub fn refresh() {
     WAKE.notify_one();
 }
 
+shared!(Theme);
+
 impl Service for Theme {
     fn new() -> Self {
         let scheme = saved_scheme().unwrap_or_else(|| build(&Seeds::from(Rgb::new(0xb4, 0x8a, 0x78)), Variant::TonalSpot, Mode::Dark));
@@ -222,6 +225,21 @@ impl Service for Theme {
             last = Some(recipe);
         }
     }
+}
+
+/// The dark and the light palette of a picture that is not the wallpaper.
+pub fn of_picture(path: &std::path::Path) -> (Scheme, Scheme) {
+    let picture = Picture::open(&path.to_string_lossy());
+
+    let seeds = Seeds::of(&picture, 0);
+
+    // stays close to the picture, whatever the shell does with the wallpaper
+    (build(&seeds, Variant::TonalSpot, Mode::Dark), build(&seeds, Variant::TonalSpot, Mode::Light))
+}
+
+/// Something between two palettes.
+pub fn blend(from: Scheme, to: Scheme, amount: f32) -> Scheme {
+    if amount >= 1.0 { to } else { Blend::blend(from, to, amount) }
 }
 
 impl Theme {

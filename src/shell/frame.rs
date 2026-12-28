@@ -3,7 +3,7 @@
 //! The bar draws the part on its own side. Nothing overlaps, or a see-through border would be
 //! darker where two pieces meet.
 
-use amane::{Color, Full, Horizontal, Layer, LayerWindow, Monitor, Parent, Rectangle, Service, Stack, Vertical, Zone, children};
+use amane::{Color, Full, Horizontal, Layer, LayerWindow, Monitor, Parent, Rectangle, Stack, Vertical, Zone, children};
 
 use crate::config::{Config, Edge, FrameColor, Settings};
 use crate::theme::{Scheme, Theme, alpha};

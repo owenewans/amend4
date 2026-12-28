@@ -6,25 +6,29 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use amane::{
-    Animation, Battery, Button, Center, Column, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin, Media,
-    Monitor, Padding, Parent, Rectangle, Row, Service, Stack, Start, TextInput, Vertical, Weight, Widget, Workspaces,
+    Animation, Battery, Button, Cap, Center, Column, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin,
+    Monitor, Padding, Parent, Path, Rectangle, Row, Service, Shape as _, Stack, Start, Vertical, Weight, Widget, Workspaces,
     Zone, children, window_size,
 };
 
-use crate::config::{Anchor, Edge, LoadStyle, Placement, Settings, WidgetKind, default_widgets};
+use chrono::Timelike;
+
+use crate::config::{Anchor, ClockLook, Config, Edge, LoadStyle, Placement, Settings, WidgetKind, default_widgets};
 use crate::i18n::t;
-use crate::panels::{calendar, media, resources, weather as weather_panel};
+use crate::panels::{calendar, media, resources, todo, weather as weather_panel};
 use crate::services::clock::Clock;
+use crate::services::held::{held, shared};
+use crate::services::player::Media;
 use crate::services::stats::Stats;
-use crate::services::todo::Todo;
 use crate::services::track::Track;
 use crate::services::weather::{self, Weather};
+use crate::shell::background::Backdrop;
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme, alpha, luminance, mix};
 use crate::ui::motion::STEADY;
 use crate::ui::sky::sky;
 use crate::ui::surface::{self, Spot, mounted};
-use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icon, icons, line_icon, load_ring, strong, tap, text};
+use crate::ui::{self, BODY, Items, Look, digits, SMALL, TITLE, icon, icons, load_ring, strong, tap, text};
 
 /// The space between widgets, and between them and the edges.
 const GAP: f32 = 20.0;
@@ -54,6 +58,8 @@ pub struct Editing {
     shown: Animation,
 }
 
+shared!(Editing, Room, Song);
+
 impl Service for Editing {
     fn new() -> Self {
         Self { active: false, shown: ui::motion::animation(STEADY) }
@@ -69,14 +75,33 @@ pub fn set_editing(active: bool) {
     editing.shown.to(if active { 1.0 } else { 0.0 });
 }
 
+/// The clock in another look, at the size that suits it.
+pub fn set_clock(look: ClockLook) {
+    Settings::change(|config| {
+        config.clock.look = look;
+
+        for placement in config.widgets.iter_mut().filter(|placement| placement.kind == WidgetKind::Clock) {
+            placement.size = None;
+        }
+    });
+}
+
 struct Drag {
     kind: WidgetKind,
     grab: (f32, f32),
     at: (f32, f32),
 }
 
+/// A widget whose corner is being pulled.
+struct Pull {
+    kind: WidgetKind,
+    grab: (f32, f32),
+    size: (f32, f32),
+}
+
 thread_local! {
     static DRAG: RefCell<Option<Drag>> = const { RefCell::new(None) };
+    static PULL: RefCell<Option<Pull>> = const { RefCell::new(None) };
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -112,9 +137,9 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let mut layers: Items = Vec::new();
 
-    layers.push(Box::new(ground(&monitor.name, width, height, (0.0, 0.0))));
+    layers.push(Box::new(ground(&monitor.name)));
 
-    let areas = areas(&settings.config.widgets, (width, height), editing.active);
+    let areas = areas(&settings.config, (width, height), editing.active);
 
     for &Placed { kind, mut area, scale } in &areas {
         // while they are not being moved, these have windows of their own
@@ -124,11 +149,20 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
         let dragged = DRAG.with_borrow(|drag| drag.as_ref().filter(|drag| drag.kind == kind).map(|drag| drag.at));
 
+        let mut held = dragged.is_some();
+
         if let Some((x, y)) = dragged {
             (area.x, area.y) = (x, y);
         }
 
-        let placement = settings.config.widgets.iter().find(|placement| placement.kind == kind).copied();
+        let anchor = settings.config.widgets.iter().find(|placement| placement.kind == kind).map_or(Anchor::TopLeft, |placement| placement.anchor);
+
+        if let Some(size) = PULL.with_borrow(|pull| pull.as_ref().filter(|pull| pull.kind == kind).map(|pull| pull.size)) {
+            area = pulled(area, size, anchor);
+            held = true;
+        }
+
+        let area = travelling(&monitor.name, kind, area, held);
 
         let body = build(&c, kind, scale, area, monitor, (width, height), false);
 
@@ -138,7 +172,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             let others: Vec<Area> = areas.iter().filter(|other| other.kind != kind).map(|other| other.area).collect();
 
             layered.push(Box::new(handle(&c, kind, area, others, (width, height))));
-            layered.push(Box::new(controls(&c, kind, (area.width, area.height), placement.map_or(Anchor::TopLeft, |placement| placement.anchor), settings.config.load_style)));
+            layered.push(Box::new(controls(&c, kind, (area.width, area.height), anchor, &settings.config)));
+
+            if stretches(kind, &settings.config) {
+                layered.push(Box::new(corner(&c, kind, area, anchor, scale, &settings.config)));
+            }
         }
 
         layers.push(Box::new(
@@ -254,10 +292,13 @@ struct Placed {
     scale: f32,
 }
 
-fn areas(widgets: &[Placement], screen: (f32, f32), editing: bool) -> Vec<Placed> {
-    let shown = widgets.iter().filter(|placement| placement.shown);
+fn areas(config: &Config, screen: (f32, f32), editing: bool) -> Vec<Placed> {
+    let shown = config.widgets.iter().filter(|placement| placement.shown);
 
-    let wanted: Vec<_> = shown.filter_map(|placement| Some((*placement, size_of(placement.kind, editing)?))).collect();
+    let mut wanted: Vec<_> = shown.filter_map(|placement| Some((*placement, size_of(placement, config, editing)?))).collect();
+
+    // the ones closest to a corner keep their place, and what is stacked on them makes room
+    wanted.sort_by(|(one, _), (other, _)| (one.x + one.y).total_cmp(&(other.x + other.y)));
 
     pack(&wanted, screen)
 }
@@ -311,14 +352,31 @@ fn alone(monitor: &Monitor, kind: WidgetKind, namespace: &'static str) -> LayerW
     let screen = Room::read().0.get(&monitor.name).copied();
 
     let placed = screen.filter(|_| !Editing::read().active).and_then(|screen| {
-        let areas = areas(&settings.config.widgets, screen, false);
+        let areas = areas(&settings.config, screen, false);
 
         areas.into_iter().find(|placed| placed.kind == kind).map(|placed| (placed, screen))
+    });
+
+    // the last place is kept for as long as it takes to fade away there
+    let name = format!("{} {kind:?}", monitor.name);
+
+    let here = ui::motion::glide_from(format!("alone {name}"), 0.0, if placed.is_some() { 1.0 } else { 0.0 }, ui::motion::QUICK);
+
+    let placed = LAST.with_borrow_mut(|last| match placed {
+        Some(now) => {
+            last.insert(name.clone(), now);
+
+            Some(now)
+        }
+        None if here <= 0.0 || Editing::read().active => last.remove(&name).and(None),
+        None => last.get(&name).copied(),
     });
 
     let Some((Placed { area, scale, .. }, screen)) = placed else {
         return super::away(namespace, Layer::Bottom);
     };
+
+    let area = travelling(&monitor.name, kind, area, false);
 
     let c = Theme::colors();
 
@@ -335,12 +393,41 @@ fn alone(monitor: &Monitor, kind: WidgetKind, namespace: &'static str) -> LayerW
         .layer(Layer::Bottom)
         .space(Zone::Respect)
         .namespace(namespace)
-        .child(build(&c, kind, scale, area, monitor, screen, moving))
+        .child(build(&c, kind, scale, area, monitor, screen, moving).opacity(here))
+}
+
+thread_local! {
+    static LAST: RefCell<HashMap<String, (Placed, (f32, f32))>> = RefCell::default();
+}
+
+/// A widget on its way to another place. What is in hand is there at once, and goes on from there.
+fn travelling(output: &str, kind: WidgetKind, area: Area, held: bool) -> Area {
+    let part = |name: &str, value: f32, moves: bool| {
+        let id = format!("desk {output} {kind:?} {name}");
+
+        if held || !moves {
+            ui::motion::put(&id, value);
+
+            return value;
+        }
+
+        ui::motion::glide(id, value, STEADY)
+    };
+
+    // these can be drawn at any size, the others would run over their edges on the way
+    let (wide, tall) = (kind == WidgetKind::Clock, matches!(kind, WidgetKind::Clock | WidgetKind::Media));
+
+    Area {
+        x: part("x", area.x, true).round(),
+        y: part("y", area.y, true).round(),
+        width: part("width", area.width, wide),
+        height: part("height", area.height, tall),
+    }
 }
 
 /// Whether the desktop can be seen, or windows lie on it. Nothing on it moves behind their backs.
-fn in_sight(output: &str) -> bool {
-    let workspaces = Workspaces::read();
+pub fn in_sight(output: &str) -> bool {
+    let workspaces = held::<Workspaces>();
 
     let mut here = workspaces
         .list()
@@ -351,33 +438,15 @@ fn in_sight(output: &str) -> bool {
     here.peek().is_none() || here.any(|workspace| workspace.windows() == 0)
 }
 
-/// The empty desktop. A click does not say where it happened, and following the pointer would redraw
-/// the whole screen on every move, so the desktop is a grid of cells that each know their place.
-/// `origin` is how far its corner is from the one of the desktop.
-pub fn ground(output: &str, width: f32, height: f32, origin: (f32, f32)) -> Column {
-    const CELL: f32 = 40.0;
+/// The empty desktop.
+pub fn ground(output: &str) -> Rectangle {
+    let output = String::from(output);
 
-    let mut rows: Items = Vec::new();
-
-    for row in 0..(height / CELL).ceil() as u32 {
-        let mut cells: Items = Vec::new();
-
-        for column in 0..(width / CELL).ceil() as u32 {
-            let point = ((column as f32 + 0.5) * CELL - origin.0, (row as f32 + 0.5) * CELL - origin.1);
-
-            let output = String::from(output);
-
-            cells.push(Box::new(Rectangle::new().width(CELL).height(CELL).on_click(move |button| {
-                if button == Button::Right {
-                    Panels::show_at(Panel::DesktopMenu, &output, point);
-                }
-            })));
+    Rectangle::new().width(Parent).height(Parent).on_click(move |button| {
+        if button == Button::Right {
+            Panels::show_here(Panel::DesktopMenu, &output);
         }
-
-        rows.push(Box::new(Row::new(cells)));
-    }
-
-    Column::new(rows)
+    })
 }
 
 /// Where a widget was put, as far as that is still on the screen.
@@ -471,6 +540,83 @@ fn handle(c: &Scheme, kind: WidgetKind, area: Area, others: Vec<Area>, screen: (
                 }
             });
         })
+}
+
+/// Whether a widget can be pulled to another shape.
+fn stretches(kind: WidgetKind, config: &Config) -> bool {
+    kind == WidgetKind::Clock && config.clock.look != ClockLook::Font
+}
+
+/// The same corner stays where it is.
+fn pulled(area: Area, (width, height): (f32, f32), anchor: Anchor) -> Area {
+    let left = matches!(anchor, Anchor::TopLeft | Anchor::BottomLeft);
+    let top = matches!(anchor, Anchor::TopLeft | Anchor::TopRight);
+
+    Area {
+        x: if left { area.x } else { area.x + area.width - width },
+        y: if top { area.y } else { area.y + area.height - height },
+        width,
+        height,
+    }
+}
+
+/// The corner a widget is pulled by, across from the one it is held at.
+fn corner(c: &Scheme, kind: WidgetKind, area: Area, anchor: Anchor, scale: f32, config: &Config) -> Rectangle {
+    const SIZE: f32 = 32.0;
+
+    let left = matches!(anchor, Anchor::TopLeft | Anchor::BottomLeft);
+    let top = matches!(anchor, Anchor::TopLeft | Anchor::TopRight);
+
+    let square = config.clock.look == ClockLook::Hands;
+    let below = if config.clock.date { DATE * scale } else { 0.0 };
+
+    let x = if left { area.width - SIZE / 2.0 } else { -SIZE / 2.0 };
+    let y = if top { area.height - SIZE / 2.0 } else { -SIZE / 2.0 };
+
+    // arrows along the way it goes
+    let turn = if left == top { 90.0 } else { 0.0 };
+
+    Rectangle::new()
+        .width(SIZE)
+        .height(SIZE)
+        .radius(Full)
+        .fill(c.primary)
+        .align_child(Center, Center)
+        .translate(x, y)
+        .cursor(Grab)
+        .on_drag(move |point| {
+            PULL.with_borrow_mut(|pull| {
+                let grab = match pull {
+                    Some(pull) if pull.kind == kind => pull.grab,
+                    _ => (point.x, point.y),
+                };
+
+                let more = |by: f32, forward: bool| if forward { by } else { -by };
+
+                let mut width = (area.width + more(point.x - grab.0, left)).clamp(120.0 * scale, 1600.0);
+                let mut height = (area.height - below + more(point.y - grab.1, top)).clamp(70.0 * scale, 1200.0);
+
+                if square {
+                    (width, height) = (width.max(height), width.max(height));
+                }
+
+                *pull = Some(Pull { kind, grab, size: (width, height + below) });
+            });
+        })
+        .on_click(move |_| {
+            let Some(pull) = PULL.take() else {
+                return;
+            };
+
+            let size = ((pull.size.0 / scale).round(), ((pull.size.1 - below) / scale).round());
+
+            Settings::change(|config| {
+                for placement in config.widgets.iter_mut().filter(|placement| placement.kind == kind) {
+                    placement.size = Some(size);
+                }
+            });
+        })
+        .child(ui::boxed(18.0, 18.0, icon(icons::OPEN_IN_FULL, 18.0, c.on_primary)).rotate(turn))
 }
 
 /// Lines a dragged widget up with the edges of the screen and of the other widgets.
@@ -591,7 +737,7 @@ fn toolbar(c: &Scheme, widgets: &[Placement], width: f32, amount: f32) -> Rectan
 
 /// Makes a widget smaller or larger, hides it, or changes how it draws. Lies over the widget while
 /// the desktop is being arranged.
-fn controls(c: &Scheme, kind: WidgetKind, (width, height): (f32, f32), anchor: Anchor, style: LoadStyle) -> Rectangle {
+fn controls(c: &Scheme, kind: WidgetKind, (width, height): (f32, f32), anchor: Anchor, config: &Config) -> Rectangle {
     const SIZE: f32 = 36.0;
 
     let resize = move |step: f32| {
@@ -616,12 +762,23 @@ fn controls(c: &Scheme, kind: WidgetKind, (width, height): (f32, f32), anchor: A
     add(button("larger", icons::ADD), Box::new(move || resize(0.1)));
 
     if kind == WidgetKind::Resources {
-        let (symbol, next) = match style {
+        let (symbol, next) = match config.load_style {
             LoadStyle::Rings => (icons::WATER_DROP, LoadStyle::Liquid),
             LoadStyle::Liquid => (icons::DATA_USAGE, LoadStyle::Rings),
         };
 
         add(button("style", symbol), Box::new(move || Settings::change(|config| config.load_style = next)));
+    }
+
+    if kind == WidgetKind::Clock {
+        let next = match config.clock.look {
+            ClockLook::Font => ClockLook::Stretch,
+            ClockLook::Stretch => ClockLook::Stacked,
+            ClockLook::Stacked => ClockLook::Hands,
+            ClockLook::Hands => ClockLook::Font,
+        };
+
+        add(button("look", icons::STYLE), Box::new(move || set_clock(next)));
     }
 
     add(button("hide", icons::CLOSE), Box::new(move || toggle_widget(kind)));
@@ -648,9 +805,13 @@ fn controls(c: &Scheme, kind: WidgetKind, (width, height): (f32, f32), anchor: A
 }
 
 /// The size a widget has at its usual scale, or None when it has nothing to show.
-fn size_of(kind: WidgetKind, editing: bool) -> Option<(f32, f32)> {
-    match kind {
-        WidgetKind::Clock => Some((430.0, 158.0)),
+fn size_of(placement: &Placement, config: &Config, editing: bool) -> Option<(f32, f32)> {
+    match placement.kind {
+        WidgetKind::Clock => {
+            let (width, height) = clock_size(placement, config);
+
+            Some((width, height + if config.clock.date { DATE } else { 0.0 }))
+        }
         WidgetKind::Weather if Weather::read().forecast.is_none() => Some((PILL, 64.0)),
         WidgetKind::Weather => Some((COLUMN, WEATHER)),
         WidgetKind::Calendar => Some((COLUMN, calendar::HEIGHT + CARD * 2.0)),
@@ -701,7 +862,7 @@ fn build(
         WidgetKind::Resources => return fitted(system(c, size, spot, moving), scale),
         WidgetKind::Weather => weather(c, size, moving),
         WidgetKind::Calendar => card(c, size.0, size.1).padding(CARD).child(calendar::month(c, "desk", size.0 - CARD * 2.0, show_day)),
-        WidgetKind::Media => media::card(c, size, media::Lines::Some, moving),
+        WidgetKind::Media => media::card(c, "desk", size, media::Lines::Some, moving, CARD),
         WidgetKind::Todo | WidgetKind::Clock => todo(c, size.0, size.1),
     };
 
@@ -745,17 +906,51 @@ fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
     let light_theme = luminance(c.surface) > 0.5;
 
     // the clock lies on the wallpaper itself, so that decides between light and dark digits
-    let ink = if under.is_none_or(|under| (under > 0.3) == light_theme) {
-        mix(c.on_surface, c.primary, 0.35)
+    // a scene has the tones of the theme
+    let (ink, accent) = if !Backdrop::read().is_picture() || under.is_none_or(|under| (under > 0.3) == light_theme) {
+        (mix(c.on_surface, c.primary, 0.35), c.primary)
     } else {
-        mix(c.surface, c.primary, 0.12)
+        (mix(c.surface, c.primary, 0.12), c.primary_container)
     };
 
-    let digits = text(clock.time(), 134.0, alpha(ink, 0.9)).font("Amend4 Clock");
+    let face = Settings::read().config.clock.clone();
+
+    let tall = height - if face.date { DATE } else { 0.0 };
+
+    let time = clock.time();
+
+    let digits: Rectangle = match face.look {
+        ClockLook::Font => {
+            let digits = text(time, 134.0, alpha(ink, 0.9)).font("Amend4 Clock");
+
+            // the digits have a little air of their own
+            Rectangle::new().width(ui::width_of(&digits)).height(134.0).translate(-5.0, -22.0).child(digits)
+        }
+        ClockLook::Stretch => digits::row("clock", &time, (width, tall), face.weight, ink),
+        ClockLook::Stacked => {
+            let (hours, minutes) = time.split_once(':').unwrap_or((&time, ""));
+
+            const APART: f32 = 16.0;
+
+            let row = (tall - APART) / 2.0;
+
+            let second = mix(ink, accent, 0.75);
+
+            Rectangle::new().width(width).height(tall).child(Stack::new(children![
+                digits::row("clock hours", &format!("{hours:0>2}"), (width, row), face.weight, ink),
+                digits::row("clock minutes", minutes, (width, row), face.weight, second).translate(0.0, row + APART),
+            ]))
+        }
+        ClockLook::Hands => hands(c, &clock, width.min(tall)),
+    };
+
+    if !face.date {
+        return Rectangle::new().width(width).height(height).child(Stack::new(children![digits]));
+    }
 
     let date = text(clock.long_date(), 20.0, c.on_surface).weight(Weight::Bold);
 
-    let (time_width, date_width) = (ui::width_of(&digits), ui::width_of(&date));
+    let date_width = ui::width_of(&date);
 
     // thin letters get lost on a busy picture, whatever their colour
     let date = Rectangle::new()
@@ -767,10 +962,55 @@ fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
         .child(date);
 
     Rectangle::new().width(width).height(height).child(Stack::new(children![
-        Rectangle::new().width(time_width).height(134.0).translate(5.0, -22.0).child(digits),
-        // the digits have a little air of their own on the left
-        date.translate(10.0, height - 40.0),
+        digits,
+        // under the middle of what stands in the middle
+        date.translate(if face.look == ClockLook::Font { 0.0 } else { (width - date_width - 32.0) / 2.0 }, height - 40.0),
     ]))
+}
+
+/// The room for the date under the digits.
+const DATE: f32 = 52.0;
+
+/// The size of the clock without the date.
+fn clock_size(placement: &Placement, config: &Config) -> (f32, f32) {
+    match (config.clock.look, placement.size) {
+        (ClockLook::Font, _) => (420.0, 106.0),
+        (_, Some((width, height))) => (width.clamp(120.0, 1600.0), height.clamp(70.0, 1200.0)),
+        (ClockLook::Stretch, None) => (400.0, 180.0),
+        (ClockLook::Stacked, None) => (230.0, 300.0),
+        (ClockLook::Hands, None) => (240.0, 240.0),
+    }
+}
+
+/// Two hands on a cookie.
+fn hands(c: &Scheme, clock: &Clock, size: f32) -> Rectangle {
+    face(c, (clock.now.hour() as f32, clock.now.minute() as f32), size)
+}
+
+/// A dial with two hands.
+pub fn face(c: &Scheme, (hour, minute): (f32, f32), size: f32) -> Rectangle {
+    let middle = size / 2.0;
+
+    let hand = |turns: f32, from: f32, to: f32, stroke: f32, color: amane::Color| {
+        let (sin, cos) = (turns * std::f32::consts::TAU).sin_cos();
+
+        let point = |far: f32| (middle + sin * far * middle, middle - cos * far * middle);
+
+        let (start, end) = (point(from), point(to));
+
+        Path::new().move_to(start.0, start.1).line_to(end.0, end.1).cap(Cap::Round).stroke(stroke * size, color)
+    };
+
+    let turned = hour + minute / 60.0;
+
+    let drawing = amane::Canvas::new().width(size).height(size).shapes(amane::shapes![
+        ui::shapes::form_at(ui::shapes::Form::Cookie(12), (middle, middle), size, 0.0).fill(c.primary_container),
+        hand(turned / 12.0, 0.0, 0.42, 0.085, c.on_primary_container),
+        hand(turned, 0.0, 0.66, 0.05, c.primary),
+        ui::shapes::form_at(ui::shapes::Form::Circle, (middle, middle), size * 0.05, 0.0).fill(c.primary_container),
+    ]);
+
+    Rectangle::new().width(size).height(size).child(Stack::new(children![drawing]))
 }
 
 fn weather(c: &Scheme, (width, height): (f32, f32), moving: bool) -> Rectangle {
@@ -839,7 +1079,7 @@ impl Tile {
 
 fn tiles(c: &Scheme) -> [Tile; 4] {
     let stats = Stats::read();
-    let battery = Battery::read();
+    let battery = held::<Battery>();
 
     let charging = |charging: bool| String::from(if charging { t("Charging", "Заряжается") } else { "" });
 
@@ -997,89 +1237,9 @@ fn liquid_card(c: &Scheme, tile: &Tile, (width, height): (f32, f32), moving: boo
 }
 
 fn todo(c: &Scheme, width: f32, height: f32) -> Rectangle {
-    card(c, width, height).padding(18.0).child(todo_list(c, "desk", "desk todo", "desk todo input"))
-}
+    let inside = (width - CARD * 2.0, height - CARD * 2.0);
 
-/// The to-do list with its field, shared with the Tools window.
-pub fn todo_list(c: &Scheme, place: &str, scroll: &'static str, input: &'static str) -> Column {
-    let todo = Todo::read();
-
-    let mut rows: Items = Vec::new();
-
-    for (index, task) in todo.tasks.iter().enumerate() {
-        let id = format!("{place} task {index}");
-
-        let (symbol, ink) = if task.done {
-            (icons::CHECK_CIRCLE, c.on_surface_variant)
-        } else {
-            (icons::RADIO_BUTTON_UNCHECKED, c.on_surface)
-        };
-
-        rows.push(Box::new(ui::list_row(
-            c,
-            &id,
-            false,
-            38.0,
-            Row::new(children![
-                if task.done { icon(symbol, 22.0, c.primary) } else { line_icon(symbol, 22.0, c.outline) },
-                text(task.text.as_str(), BODY, ink).elide(),
-            ])
-            .gap(10.0)
-            .align(Center)
-            .width(Parent),
-            move |_| Todo::toggle(index),
-        )));
-    }
-
-    let list: Box<dyn Widget> = if rows.is_empty() {
-        Box::new(ui::empty(c, icons::CHECKLIST, t("Nothing to do", "Дел нет"), ""))
-    } else {
-        Box::new(amane::ScrollArea::new(scroll, Column::new(rows).width(Parent)))
-    };
-
-    let done = todo.tasks.iter().filter(|task| task.done).count();
-
-    let clear: Box<dyn Widget> = if done > 0 {
-        Box::new(ui::button(
-            c,
-            &format!("{place} clear done"),
-            None,
-            t("Clear done", "Убрать готовое"),
-            Look::Plain,
-            Todo::clear_done,
-        ))
-    } else {
-        Box::new(ui::space(1.0, 38.0))
-    };
-
-    let add = TextInput::new(input).placeholder(t("New task", "Новое дело")).on_submit(move |text| {
-        Todo::add(&text);
-
-        TextInput::set_text(input, "");
-    });
-
-    // the tab of the window has the name already, and its neighbours start with a field
-    let parts: Items = if place == "tools" {
-        let mut parts: Items = vec![Box::new(ui::field(c, Some(icons::ADD), Parent, 52.0, add))];
-
-        if done > 0 {
-            parts.push(Box::new(Row::new(vec![clear]).width(Parent).justify(amane::End)));
-        }
-
-        parts.push(list);
-
-        parts
-    } else {
-        let title = ui::fill_width(38.0).align_child(Start, Center).child(strong(t("To-do", "Дела"), TITLE, c.on_surface));
-
-        vec![
-            Box::new(ui::fill_width(38.0).child(Row::new(vec![Box::new(title), clear]).width(Parent))),
-            list,
-            Box::new(ui::field(c, None, Parent, 42.0, add)),
-        ]
-    };
-
-    Column::new(parts).gap(8.0).width(Parent)
+    card(c, width, height).padding(CARD).child(todo::card(c, "desk", inside))
 }
 
 #[cfg(test)]
@@ -1089,7 +1249,7 @@ mod tests {
     const SCREEN: (f32, f32) = (1920.0, 1032.0);
 
     fn place(kind: WidgetKind, anchor: Anchor, x: f32, y: f32) -> Placement {
-        Placement { kind, shown: true, anchor, x, y, scale: 1.0 }
+        Placement { kind, shown: true, anchor, x, y, scale: 1.0, size: None }
     }
 
     #[test]

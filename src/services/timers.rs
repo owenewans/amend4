@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use amane::Service;
 
 use crate::i18n::t;
+use crate::services::held::shared;
 
 use super::capture::tell;
 
@@ -39,6 +40,8 @@ pub struct Timers {
     next: u32,
     shown: Vec<u64>,
 }
+
+shared!(Timers);
 
 impl Service for Timers {
     fn new() -> Self {

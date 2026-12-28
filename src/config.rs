@@ -3,13 +3,15 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use amane::Service;
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
 use crate::plugins::PluginSettings;
+use crate::services::held::shared;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -119,13 +121,15 @@ pub enum BarItem {
     Notifications,
     Settings,
     Power,
+    Todo,
+    Clipboard,
     /// One that a plugin brings, as `plugin/item`.
     Plugin(&'static str),
 }
 
 impl BarItem {
     /// All the built-in ones, as they are called in the settings file.
-    pub const ALL: [(BarItem, &'static str); 21] = [
+    pub const ALL: [(BarItem, &'static str); 23] = [
         (BarItem::Launcher, "launcher"),
         (BarItem::Workspaces, "workspaces"),
         (BarItem::ActiveWindow, "active-window"),
@@ -147,6 +151,8 @@ impl BarItem {
         (BarItem::Notifications, "notifications"),
         (BarItem::Settings, "settings"),
         (BarItem::Power, "power"),
+        (BarItem::Todo, "todo"),
+        (BarItem::Clipboard, "clipboard"),
     ];
 
     pub fn plugin(name: &str) -> Self {
@@ -272,6 +278,100 @@ pub enum Gradients {
     Cards,
 }
 
+/// How the launcher looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LauncherLook {
+    /// A small card with the programs used most in one row.
+    #[default]
+    Card,
+    /// One wide field, with a list below it as soon as something is typed.
+    Line,
+    /// Grows out of the lower edge, with the field at the bottom and the best result next to it.
+    Sheet,
+    /// All programs by name, over most of the screen.
+    Drawer,
+}
+
+/// How the clock on the desktop is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockLook {
+    /// The digits of the font, which keep their proportions.
+    #[default]
+    Font,
+    /// Drawn digits that can be stretched both ways without getting thicker.
+    Stretch,
+    /// The same with the hours over the minutes.
+    Stacked,
+    /// Hands on a Material shape.
+    Hands,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClockFace {
+    pub look: ClockLook,
+    /// How thick the drawn digits are, from 1 to 9.
+    pub weight: u8,
+    pub date: bool,
+}
+
+/// How the level of the volume and the brightness shows up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LevelLook {
+    /// A thick slider with a handle.
+    #[default]
+    Slider,
+    /// A line that ripples as far as the level goes.
+    Wave,
+}
+
+/// Where an endless wallpaper goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Way {
+    /// The same way as the workspaces.
+    #[default]
+    Auto,
+    Across,
+    Down,
+}
+
+/// The side of the screen something is at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Wall {
+    Left,
+    #[default]
+    Right,
+    Top,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Level {
+    pub look: LevelLook,
+    pub wall: Wall,
+}
+
+/// What moves behind the windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Scene {
+    /// The picture as it is.
+    #[default]
+    Picture,
+    /// Ridges in the colours of the theme that drift past each other.
+    Waves,
+    /// Large Material shapes that turn slowly.
+    Shapes,
+    /// A landscape from above, with one tone for every height.
+    Contours,
+}
+
 /// How fast things move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -292,6 +392,16 @@ pub enum Side {
     Right,
 }
 
+/// What the clipboard keeps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clipboard {
+    /// The list is still there after a restart.
+    pub remember: bool,
+    /// The most it holds, apart from what is pinned.
+    pub most: u32,
+}
+
 /// Where a desktop widget sits, as a distance from the nearest screen corner, so a layout made
 /// on one monitor still makes sense on another.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -303,6 +413,9 @@ pub struct Placement {
     pub y: f32,
     #[serde(default = "whole")]
     pub scale: f32,
+    /// The size it was pulled to, for the ones that can be stretched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<(f32, f32)>,
 }
 
 fn whole() -> f32 {
@@ -323,6 +436,16 @@ pub struct Bar {
     pub date: bool,
     /// The names that come up when the pointer rests on a button.
     pub labels: bool,
+    /// How tall the buttons are.
+    pub size: f32,
+    /// The space over the buttons, and under them.
+    pub above: f32,
+    pub below: f32,
+    /// The space at both ends, and between groups of buttons.
+    pub sides: f32,
+    pub apart: f32,
+    /// The tray is one button until it is pressed.
+    pub fold_tray: bool,
     #[serde(serialize_with = "items_to_text", deserialize_with = "items_from_text")]
     pub left: Vec<BarItem>,
     #[serde(serialize_with = "items_to_text", deserialize_with = "items_from_text")]
@@ -350,6 +473,16 @@ pub struct Surface {
     pub blur: bool,
     pub gradients: Gradients,
     pub shadows: bool,
+}
+
+/// Where panels stand.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelRoom {
+    /// The space to the bar and to the sides of the screen.
+    pub distance: f32,
+    /// The space inside a panel, around everything in it.
+    pub padding: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -380,6 +513,19 @@ pub struct Wallpaper {
     /// Off when another program draws the wallpaper.
     pub draw: bool,
     pub favourites: Vec<String>,
+    /// What is drawn instead of the picture. The palette still comes from the picture.
+    pub scene: Scene,
+    /// The picture goes along with the workspaces and never ends.
+    pub endless: bool,
+    /// How far it goes for one workspace, in percent of the screen.
+    pub step: u8,
+    pub way: Way,
+    /// Scenes and videos move, unless windows cover them.
+    pub play: bool,
+    /// A blurred copy lies behind the workspaces of niri.
+    pub backdrop: bool,
+    /// How much of the light the copy loses, in percent.
+    pub dim: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -407,6 +553,10 @@ pub struct Capture {
     pub keep: bool,
     /// Takes the picture as soon as an area is chosen.
     pub instant: bool,
+    /// How round the corners of the chosen area are.
+    pub radius: f32,
+    /// The picture gets these corners too.
+    pub round: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -428,6 +578,8 @@ pub struct Dock {
     pub launcher: bool,
     /// How large the icons are.
     pub size: f32,
+    /// The space to the edge of the screen.
+    pub distance: f32,
     pub pinned: Vec<String>,
 }
 
@@ -443,13 +595,20 @@ pub struct Config {
     /// They go on when windows cover the desktop.
     pub waves_covered: bool,
     pub load_style: LoadStyle,
+    pub clock: ClockFace,
+    pub level: Level,
+    pub launcher: LauncherLook,
     /// Program icons in the colours of the theme.
     pub tint_icons: bool,
     pub surface: Surface,
+    pub panels: PanelRoom,
     pub clock_24h: bool,
     pub monday_first: bool,
     pub search_url: String,
     pub lyrics: bool,
+    /// The player takes its colours from the cover, and shows it blurred behind everything.
+    pub cover_colors: bool,
+    pub cover_back: bool,
     pub bar: Bar,
     pub frame: Frame,
     pub theme: ThemeConfig,
@@ -457,6 +616,7 @@ pub struct Config {
     pub weather: Weather,
     pub notifications: Notify,
     pub capture: Capture,
+    pub clipboard: Clipboard,
     pub corners: Corners,
     pub dock: Dock,
     pub plugins: PluginSettings,
@@ -475,6 +635,12 @@ impl Default for Bar {
             workspaces: 5,
             date: true,
             labels: true,
+            size: 32.0,
+            above: 4.0,
+            below: 4.0,
+            sides: 6.0,
+            apart: 6.0,
+            fold_tray: false,
             left: vec![Launcher, Workspaces, ActiveWindow],
             center: vec![Media],
             right: vec![
@@ -490,6 +656,7 @@ impl Default for Bar {
                 Volume,
                 Battery,
                 Clock,
+                Todo,
                 Notifications,
                 Settings,
                 Power,
@@ -524,6 +691,18 @@ impl Bar {
     }
 }
 
+impl Default for PanelRoom {
+    fn default() -> Self {
+        Self { distance: 8.0, padding: 12.0 }
+    }
+}
+
+impl Default for ClockFace {
+    fn default() -> Self {
+        Self { look: ClockLook::Font, weight: 5, date: true }
+    }
+}
+
 impl Default for Surface {
     fn default() -> Self {
         Self { opacity: 100, blur: true, gradients: Gradients::Weather, shadows: true }
@@ -545,6 +724,13 @@ impl Default for Wallpaper {
             rotate: 0,
             draw: true,
             favourites: Vec::new(),
+            scene: Scene::Picture,
+            endless: false,
+            step: 40,
+            way: Way::Auto,
+            play: true,
+            backdrop: true,
+            dim: 25,
         }
     }
 }
@@ -562,7 +748,15 @@ impl Default for Capture {
             videos: String::from("~/Videos/Recordings"),
             keep: true,
             instant: false,
+            radius: 24.0,
+            round: false,
         }
+    }
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self { remember: true, most: 200 }
     }
 }
 
@@ -570,7 +764,7 @@ impl Default for Dock {
     fn default() -> Self {
         let pinned = ["kitty", "firefox", "org.gnome.Nautilus"];
 
-        Self { shown: false, hide: false, launcher: true, size: 40.0, pinned: pinned.map(String::from).to_vec() }
+        Self { shown: false, hide: false, launcher: true, size: 40.0, distance: 8.0, pinned: pinned.map(String::from).to_vec() }
     }
 }
 
@@ -584,12 +778,18 @@ impl Default for Config {
             waves: true,
             waves_covered: false,
             load_style: LoadStyle::Rings,
+            clock: ClockFace::default(),
+            level: Level::default(),
+            launcher: LauncherLook::Card,
             tint_icons: false,
             surface: Surface::default(),
+            panels: PanelRoom::default(),
             clock_24h: true,
             monday_first: true,
             search_url: String::from("https://duckduckgo.com/?q="),
             lyrics: true,
+            cover_colors: true,
+            cover_back: true,
             bar: Bar::default(),
             frame: Frame::default(),
             theme: ThemeConfig::default(),
@@ -597,6 +797,7 @@ impl Default for Config {
             weather: Weather::default(),
             notifications: Notify::default(),
             capture: Capture::default(),
+            clipboard: Clipboard::default(),
             corners: Corners::default(),
             dock: Dock::default(),
             plugins: PluginSettings::default(),
@@ -606,7 +807,7 @@ impl Default for Config {
 }
 
 pub fn default_widgets() -> Vec<Placement> {
-    let place = |kind, shown, anchor, x, y| Placement { kind, shown, anchor, x, y, scale: 1.0 };
+    let place = |kind, shown, anchor, x, y| Placement { kind, shown, anchor, x, y, scale: 1.0, size: None };
 
     vec![
         place(WidgetKind::Weather, true, Anchor::TopRight, 24.0, 24.0),
@@ -621,10 +822,12 @@ pub fn default_widgets() -> Vec<Placement> {
 /// The settings in use. Read it in a view, change it with [`Settings::change`].
 pub struct Settings {
     pub config: Config,
-
-    // what the file last held, so our own save does not come back as an edit
-    saved: String,
 }
+
+/// What the file last held, so our own save does not come back as an edit.
+static SAVED: Mutex<String> = Mutex::new(String::new());
+
+shared!(Settings);
 
 impl Service for Settings {
     fn new() -> Self {
@@ -643,7 +846,9 @@ impl Service for Settings {
             Config::default()
         });
 
-        Self { config, saved }
+        *SAVED.lock().unwrap_or_else(PoisonError::into_inner) = saved;
+
+        Self { config }
     }
 
     fn listen() {
@@ -661,7 +866,7 @@ impl Service for Settings {
                 text = fs::read_to_string(&path).unwrap_or_default();
             }
 
-            if text == Self::read().saved {
+            if text == *SAVED.lock().unwrap_or_else(PoisonError::into_inner) {
                 continue;
             }
 
@@ -669,10 +874,11 @@ impl Service for Settings {
                 continue;
             };
 
+            *SAVED.lock().unwrap_or_else(PoisonError::into_inner) = text;
+
             let mut settings = Self::write();
 
             settings.config = config;
-            settings.saved = text;
 
             settings.apply();
 
@@ -683,35 +889,124 @@ impl Service for Settings {
     }
 }
 
+/// Whether a change waits to be saved, and what wakes the thread that does it.
+static UNSAVED: Mutex<bool> = Mutex::new(false);
+static CHANGED: Condvar = Condvar::new();
+
+type Edit = Box<dyn FnOnce(&mut Config) + Send>;
+
+/// The last thing a slider asked for, while the one before it is still being shown.
+static NEXT: Mutex<Option<Edit>> = Mutex::new(None);
+static ASKED: Condvar = Condvar::new();
+
 impl Settings {
-    /// Changes the settings, saves them and redraws whatever shows them. Never call it in a view.
+    /// Changes the settings, redraws whatever shows them and saves them soon. Never call it in a view.
     pub fn change(edit: impl FnOnce(&mut Config)) {
-        let path = paths::config_file();
+        // one at a time, since the settings are let go between looking at them and changing them
+        static ONE: Mutex<()> = Mutex::new(());
+
+        let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let waits = *UNSAVED.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let before = Self::read().config.clone();
+
+        let mut config = before.clone();
+
+        // somebody may have saved the file a moment ago, and that must not be written over
+        if !waits
+            && let Ok(edited) = fs::read_to_string(paths::config_file())
+            && edited != *SAVED.lock().unwrap_or_else(PoisonError::into_inner)
+            && !edited.trim().is_empty()
+            && let Ok(edited) = serde_json::from_str(&edited)
+        {
+            config = edited;
+        }
+
+        edit(&mut config);
+
+        // every window would be drawn again for nothing
+        if config == before {
+            return;
+        }
 
         let mut settings = Self::write();
 
-        // somebody may have saved the file a moment ago, and that must not be written over
-        if let Some(edited) = fs::read_to_string(&path).ok().filter(|text| *text != settings.saved && !text.trim().is_empty())
-            && let Ok(config) = serde_json::from_str(&edited)
-        {
-            settings.config = config;
-        }
-
-        edit(&mut settings.config);
-
-        let text = serde_json::to_string_pretty(&settings.config).expect("config is plain data");
-
-        if let Err(error) = write_atomically(&path, &text) {
-            eprintln!("amend4: could not save settings: {error}");
-        }
-
-        settings.saved = text;
+        settings.config = config;
 
         settings.apply();
 
         drop(settings);
+        drop(one);
 
         crate::theme::refresh();
+
+        *UNSAVED.lock().unwrap_or_else(PoisonError::into_inner) = true;
+
+        CHANGED.notify_one();
+    }
+
+    /// For sliders, which ask many times a second. Each change redraws the whole screen, so only as
+    /// many are made as there is time for, and always the last one.
+    pub fn slide(edit: impl FnOnce(&mut Config) + Send + 'static) {
+        *NEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(edit));
+
+        ASKED.notify_one();
+    }
+
+    /// The threads that save changes and follow sliders.
+    pub fn serve() {
+        const REST: Duration = Duration::from_millis(400);
+        const EACH: Duration = Duration::from_millis(45);
+
+        std::thread::spawn(|| {
+            loop {
+                let unsaved = UNSAVED.lock().unwrap_or_else(PoisonError::into_inner);
+
+                drop(CHANGED.wait_while(unsaved, |unsaved| !*unsaved));
+
+                // several changes in a row are saved once
+                std::thread::sleep(REST);
+
+                Self::save();
+            }
+        });
+
+        std::thread::spawn(|| {
+            loop {
+                let next = NEXT.lock().unwrap_or_else(PoisonError::into_inner);
+
+                let mut next = ASKED.wait_while(next, |next| next.is_none()).unwrap_or_else(PoisonError::into_inner);
+
+                let edit = next.take();
+
+                drop(next);
+
+                if let Some(edit) = edit {
+                    Self::change(edit);
+                }
+
+                std::thread::sleep(EACH);
+            }
+        });
+    }
+
+    /// Saves what has changed. The shell does this by itself, except when it is about to end.
+    pub fn save() {
+        let mut unsaved = UNSAVED.lock().unwrap_or_else(PoisonError::into_inner);
+
+        if !std::mem::take(&mut *unsaved) {
+            return;
+        }
+
+        let text = serde_json::to_string_pretty(&Self::read().config).expect("config is plain data");
+
+        // known before it is there, or our own save would look like somebody else's
+        *SAVED.lock().unwrap_or_else(PoisonError::into_inner) = text.clone();
+
+        if let Err(error) = write_atomically(&paths::config_file(), &text) {
+            eprintln!("amend4: could not save settings: {error}");
+        }
     }
 
     /// Hands on the settings that are kept outside of here, because every view needs them.
@@ -721,6 +1016,7 @@ impl Settings {
         crate::ui::motion::set_pace(self.config.pace);
         crate::ui::tint::set_on(self.config.tint_icons);
         crate::ui::surface::set(&self.config.surface);
+        crate::services::clipboard::set(&self.config.clipboard);
     }
 
     pub fn wallpaper_folder(&self) -> PathBuf {

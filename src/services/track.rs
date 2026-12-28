@@ -1,14 +1,17 @@
 //! What is playing, with its cover on disk, synced lyrics and a smooth position.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use amane::{Bus, Media, Service, arguments};
+use amane::Service;
 use serde_json::Value;
 
 use crate::config::Settings;
 use crate::paths;
+use crate::services::held::shared;
+use crate::theme::Scheme;
 
+use super::player::Media;
 use super::web;
 
 #[derive(Clone, PartialEq, Default)]
@@ -20,6 +23,8 @@ pub struct Line {
 #[derive(Default)]
 pub struct Track {
     pub cover: Option<PathBuf>,
+    /// The dark and the light palette that is in the cover.
+    pub colors: Option<(Scheme, Scheme)>,
     pub lyrics: Vec<Line>,
 }
 
@@ -31,6 +36,8 @@ struct Song {
     seconds: u64,
     art: String,
 }
+
+shared!(Track, Playhead);
 
 impl Service for Track {
     fn new() -> Self {
@@ -67,7 +74,11 @@ impl Service for Track {
             if song.art != last.art {
                 let cover = fetch_cover(&song.art);
 
-                Self::write().cover = cover;
+                let colors = cover.as_deref().map(crate::theme::of_picture);
+
+                let mut track = Self::write();
+
+                (track.cover, track.colors) = (cover, colors);
             }
 
             // players often fill in the length or the cover a moment after the title
@@ -182,92 +193,36 @@ fn parse_stamp(stamp: &str) -> Option<Duration> {
     Duration::try_from_secs_f32(seconds).ok()
 }
 
-/// Where the song is, moved along between the player's once-a-second reports.
+/// Where the song is, as far as it can be told on a clock, and the lyric being sung.
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct Playhead {
     pub position: Duration,
     pub length: Duration,
-    /// The lyric being sung.
     pub line: Option<usize>,
-
-    reported: Duration,
-    at: Instant,
-    playing: bool,
-    title: String,
 }
 
 impl Service for Playhead {
     fn new() -> Self {
-        Self {
-            position: Duration::ZERO,
-            length: Duration::ZERO,
-            line: None,
-            reported: Duration::ZERO,
-            at: Instant::now(),
-            playing: false,
-            title: String::new(),
-        }
+        Self::default()
     }
 
     fn interval() -> Duration {
-        Duration::from_millis(100)
+        Duration::from_millis(80)
     }
 
     fn update(&mut self) -> bool {
-        let before = (self.position.as_secs(), self.length, self.line);
-
         let media = Media::read();
 
-        let report = media.position();
+        let position = media.position();
 
-        if report != self.reported || media.playing() != self.playing || media.title() != self.title {
-            self.reported = report;
-            self.at = Instant::now();
-            self.playing = media.playing();
-            self.title = String::from(media.title());
-        }
-
-        self.length = media.length();
-
-        drop(media);
-
-        let moved = if self.playing { self.at.elapsed().min(Duration::from_secs(3)) } else { Duration::ZERO };
-
-        self.position = self.reported + moved;
-
-        if !self.length.is_zero() {
-            self.position = self.position.min(self.length);
-        }
-
-        let track = Track::read();
-
-        self.line = track.lyrics.partition_point(|line| line.at <= self.position).checked_sub(1);
-
-        (self.position.as_secs(), self.length, self.line) != before
-    }
-}
-
-/// Jumps to a part of the song, from 0 to 1.
-pub fn seek(part: f32) {
-    std::thread::spawn(move || {
-        const PATH: &str = "/org/mpris/MediaPlayer2";
-        const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
-
-        let media = Media::read();
-
-        let Some(name) = media.active().map(|player| String::from(player.name())) else {
-            return;
+        let now = Self {
+            position: Duration::from_secs(position.as_secs()),
+            length: media.length(),
+            line: Track::read().lyrics.partition_point(|line| line.at <= position).checked_sub(1),
         };
 
-        let target = media.length().as_micros() as f64 * f64::from(part);
-
-        drop(media);
-
-        let bus = Bus::session();
-
-        let current = bus.property(&name, PATH, PLAYER, "Position").number();
-
-        bus.call(&name, PATH, PLAYER, "Seek", &arguments![(target - current) as i64]);
-    });
+        std::mem::replace(self, now) != now
+    }
 }
 
 pub fn time_text(time: Duration) -> String {

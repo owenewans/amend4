@@ -1,7 +1,7 @@
 //! Where the shell keeps its files, following the XDG variables.
 
-use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
 
 const NAME: &str = "amend4";
 
@@ -38,6 +38,40 @@ pub fn runtime(name: &str) -> PathBuf {
 
 pub fn fonts() -> PathBuf {
     base("XDG_DATA_HOME", ".local/share").join("fonts").join(NAME)
+}
+
+/// Moves a file or a folder to the trash, where file managers can bring it back from.
+pub fn trash(path: &Path) -> io::Result<()> {
+    let trash = base("XDG_DATA_HOME", ".local/share").join("Trash");
+
+    let (files, info) = (trash.join("files"), trash.join("info"));
+
+    fs::create_dir_all(&files)?;
+    fs::create_dir_all(&info)?;
+
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+
+    let free = (1..).map(|count| if count == 1 { name.to_string() } else { format!("{count} {name}") });
+
+    let name = free.into_iter().find(|name| files.join(name).symlink_metadata().is_err()).unwrap_or_default();
+
+    let about = info.join(format!("{name}.trashinfo"));
+
+    // whatever is no plain letter is written as a number, as the trash wants it
+    let from: String = path
+        .to_string_lossy()
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+
+    let time = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S");
+
+    fs::write(&about, format!("[Trash Info]\nPath={from}\nDeletionDate={time}\n"))?;
+
+    fs::rename(path, files.join(&name)).inspect_err(|_| drop(fs::remove_file(&about)))
 }
 
 /// Turns a leading `~` into the home folder.

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use amane::{Horizontal, Layer, LayerWindow, Monitor, Parent, Rectangle, Service, Vertical, Zone};
+use amane::{Horizontal, Layer, LayerWindow, Monitor, Parent, Rectangle, Vertical, Zone};
 
 use crate::config::{Corner, Settings};
 use crate::state::{Panel, Panels};

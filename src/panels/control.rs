@@ -8,16 +8,15 @@ use amane::{
 use crate::config::{Mode, Settings};
 use crate::i18n::t;
 use crate::services::devices::{self, Devices};
+use crate::services::held::{held, shared};
 use crate::services::toggles::{self, Toggles};
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::{Scheme, mix};
-use crate::ui::motion::{QUICK, STEADY, glide, spring};
+use crate::ui::motion::{QUICK, glide, spring};
 use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icon, icons, joined, line_icon, lit, squeezed, strong, text};
 use crate::windows;
 
-const WIDTH: f32 = 420.0;
-const PADDING: f32 = 16.0;
-const INSIDE: f32 = WIDTH - PADDING * 2.0;
+const INSIDE: f32 = 388.0;
 
 const PASSWORD: &str = "wifi password";
 
@@ -37,6 +36,8 @@ pub struct Control {
     joining: String,
 }
 
+shared!(Control);
+
 impl Service for Control {
     fn new() -> Self {
         Self::default()
@@ -52,7 +53,7 @@ pub fn reset() {
 pub fn go(page: Page) {
     match page {
         Page::Wifi => Network::scan(),
-        Page::Bluetooth if Bluetooth::read().powered() => Bluetooth::start_scan(),
+        Page::Bluetooth if held::<Bluetooth>().powered() => Bluetooth::start_scan(),
         _ => {}
     }
 
@@ -89,9 +90,9 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
         Page::Sound => sound_page(c),
     };
 
-    let height = glide("control height", height.min(room), STEADY);
+    let height = height.min(room);
 
-    ui::sheet(c, WIDTH, height, PADDING).clip().child(body)
+    ui::sheet(c, INSIDE + super::inset() * 2.0, height, super::inset()).clip().child(body)
 }
 
 struct Tile {
@@ -175,8 +176,8 @@ fn on_off(on: bool) -> String {
 fn main_page(c: &Scheme) -> (Column, f32) {
     let settings = Settings::read();
     let toggles = Toggles::read();
-    let audio = Audio::read();
-    let brightness = Brightness::read();
+    let audio = held::<Audio>();
+    let brightness = held::<Brightness>();
 
     let mut tiles: Vec<Rectangle> = vec![network_tile(c), bluetooth_tile(c)];
 
@@ -305,7 +306,7 @@ fn main_page(c: &Scheme) -> (Column, f32) {
 
     let levels = count * LEVEL + (count - 1.0) * 8.0;
 
-    let height = PADDING * 2.0 + 40.0 + 12.0 + rows as f32 * (TILE + 8.0) - 8.0 + 12.0 + levels;
+    let height = super::inset() * 2.0 + 40.0 + 12.0 + rows as f32 * (TILE + 8.0) - 8.0 + 12.0 + levels;
 
     let body = Column::new(children![
         header(c),
@@ -319,7 +320,7 @@ fn main_page(c: &Scheme) -> (Column, f32) {
 }
 
 fn header(c: &Scheme) -> Row {
-    let battery = Battery::read();
+    let battery = held::<Battery>();
 
     let actions: [(&str, &str, fn()); 3] = [
         ("control lock", icons::LOCK, || {
@@ -411,7 +412,7 @@ fn level(
 }
 
 fn network_tile(c: &Scheme) -> Rectangle {
-    let network = Network::read();
+    let network = held::<Network>();
 
     let (symbol, detail) = match network.link() {
         Link::Wifi => (ui::wifi_icon(network.strength()), String::from(network.ssid())),
@@ -427,7 +428,7 @@ fn network_tile(c: &Scheme) -> Rectangle {
         c,
         Tile { id: "network", symbol, title, detail, on: network.connected(), page: Some(Page::Wifi) },
         || {
-            let enabled = Network::read().wifi_enabled();
+            let enabled = held::<Network>().wifi_enabled();
 
             Network::set_wifi(!enabled);
         },
@@ -435,7 +436,7 @@ fn network_tile(c: &Scheme) -> Rectangle {
 }
 
 fn bluetooth_tile(c: &Scheme) -> Rectangle {
-    let bluetooth = Bluetooth::read();
+    let bluetooth = held::<Bluetooth>();
 
     let connected = bluetooth.devices().iter().find(|device| device.connected());
 
@@ -459,7 +460,7 @@ fn bluetooth_tile(c: &Scheme) -> Rectangle {
             page: bluetooth.available().then_some(Page::Bluetooth),
         },
         || {
-            let powered = Bluetooth::read().powered();
+            let powered = held::<Bluetooth>().powered();
 
             Bluetooth::set_powered(!powered);
         },
@@ -489,14 +490,14 @@ fn page(c: &Scheme, title: &str, control: Option<Rectangle>, body: impl Widget +
     .width(Parent)
     .height(Parent);
 
-    (column, PADDING * 2.0 + 40.0 + 12.0 + height)
+    (column, super::inset() * 2.0 + 40.0 + 12.0 + height)
 }
 
 /// The height of a page that only has a mark and a line of text on it.
 const NOTE: f32 = 148.0;
 
 fn wifi_page(c: &Scheme) -> (Column, f32) {
-    let network = Network::read();
+    let network = held::<Network>();
     let joining = Control::read().joining.clone();
 
     let switch = ui::switch(c, "wifi", network.wifi_enabled(), Network::set_wifi);
@@ -580,7 +581,7 @@ fn wifi_page(c: &Scheme) -> (Column, f32) {
 }
 
 fn bluetooth_page(c: &Scheme) -> (Column, f32) {
-    let bluetooth = Bluetooth::read();
+    let bluetooth = held::<Bluetooth>();
 
     let switch = ui::switch(c, "bluetooth", bluetooth.powered(), |on| {
         Bluetooth::set_powered(on);
@@ -664,7 +665,7 @@ const STREAMS: [&str; 8] =
 fn sound_page(c: &Scheme) -> (Column, f32) {
     let devices = Devices::read();
 
-    let audio = Audio::read();
+    let audio = held::<Audio>();
 
     let volume = level(
         c,

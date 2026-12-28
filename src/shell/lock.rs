@@ -1,29 +1,31 @@
 //! The lock screen.
 
 use amane::{
-    Center, Color, Column, Full, Image, LayerWindow, Lock, Media, Monitor, Parent, Rectangle, Row, Service,
-    Stack, Start, TextInput, Weight, Widget, children,
+    Center, Color, Column, Full, Image, LayerWindow, Lock, Monitor, Parent, Rectangle, Row,     Stack, Start, TextInput, Weight, Widget, children,
 };
 
 use crate::config::Settings;
 use crate::i18n::t;
 use crate::paths;
 use crate::services::clock::Clock;
+use crate::services::held::held;
+use crate::services::player::Media;
 use crate::services::track::Track;
 use crate::theme::{Theme, alpha};
+use crate::services::scenery::still;
 use crate::ui::{self, BODY, Items, icon, icons, text};
 
 const INPUT: &str = "lock password";
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
     let c = Theme::colors();
-    let lock = Lock::read();
+    let lock = held::<Lock>();
     let clock = Clock::read();
     let settings = Settings::read();
 
     let (width, height) = (monitor.width as f32, monitor.height as f32);
 
-    let picture = Image::cover(paths::expand(&settings.config.wallpaper.path)).thumbnail(240, 135).blurred(3);
+    let picture = Image::cover(still(&paths::expand(&settings.config.wallpaper.path))).thumbnail(240, 135).blurred(3);
 
     let white = Color::WHITE;
 

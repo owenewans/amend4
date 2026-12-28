@@ -8,6 +8,7 @@ pub mod corners;
 pub mod desktop;
 pub mod dock;
 pub mod frame;
+pub mod level;
 pub mod lock;
 pub mod overlay;
 pub mod toasts;
@@ -52,7 +53,7 @@ thread_local! {
 pub fn keep(name: &'static str, view: fn(&Monitor) -> LayerWindow, monitor: &Monitor) -> LayerWindow {
     AWAY.set(false);
 
-    let window = view(monitor);
+    let window = crate::ui::motion::settled(&format!("{name} {}", monitor.name), || view(monitor));
 
     OPENED.with_borrow_mut(|opened| {
         let id = (name, monitor.name.clone());

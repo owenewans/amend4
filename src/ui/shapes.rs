@@ -189,8 +189,20 @@ pub fn wavy_ring(size: f32, value: f32, wave: Wave, front: Color, back: Color) -
 
 /// A line that ripples from `0` to `width`, vertically centred in `height`.
 pub fn wavy_line(width: f32, height: f32, wave: Wave, color: Color) -> Canvas {
-    let middle = height / 2.0;
-    let (from, to) = (wave.stroke / 2.0, (width - wave.stroke / 2.0).max(wave.stroke / 2.0 + 0.1));
+    let path = ripples(width, wave, |along, aside| (along, height / 2.0 + aside));
+
+    Canvas::new().width(width).height(height).shapes(shapes![path.cap(Cap::Round).stroke(wave.stroke, color)])
+}
+
+/// The same line standing up, from the bottom to the top.
+pub fn wavy_column(width: f32, height: f32, wave: Wave, color: Color) -> Canvas {
+    let path = ripples(height, wave, |along, aside| (width / 2.0 + aside, height - along));
+
+    Canvas::new().width(width).height(height).shapes(shapes![path.cap(Cap::Round).stroke(wave.stroke, color)])
+}
+
+fn ripples(length: f32, wave: Wave, place: impl Fn(f32, f32) -> (f32, f32)) -> Path {
+    let (from, to) = (wave.stroke / 2.0, (length - wave.stroke / 2.0).max(wave.stroke / 2.0 + 0.1));
 
     let steps = ((to - from) / 2.0).ceil().max(1.0) as u32;
 
@@ -202,12 +214,12 @@ pub fn wavy_line(width: f32, height: f32, wave: Wave, color: Color) -> Canvas {
         // settles before the handle, so the two meet in the middle
         let ends = ((to - x) / 12.0).clamp(0.0, 1.0);
 
-        let y = middle + wave.swing * ends * ((x / wave.length - wave.phase) * TAU).sin();
+        let (x, y) = place(x, wave.swing * ends * ((x / wave.length - wave.phase) * TAU).sin());
 
         path = if step == 0 { path.move_to(x, y) } else { path.line_to(x, y) };
     }
 
-    Canvas::new().width(width).height(height).shapes(shapes![path.cap(Cap::Round).stroke(wave.stroke, color)])
+    path
 }
 
 /// A card filled to `value` with a surface that ripples. A second, fainter wave runs behind it.

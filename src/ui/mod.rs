@@ -1,5 +1,6 @@
 //! The pieces every surface is built from.
 
+pub mod digits;
 pub mod grip;
 pub mod icons;
 pub mod menu;

@@ -115,5 +115,5 @@ fn listen() {
 
 /// Opens a file or folder in the program for it.
 pub fn open(path: &Path) {
-    amane::spawn(&format!("xdg-open {}", super::quote(&path.to_string_lossy())));
+    super::start(&format!("xdg-open {}", super::quote(&path.to_string_lossy())));
 }

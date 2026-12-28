@@ -8,12 +8,15 @@ use std::time::Duration;
 use amane::Service;
 
 use crate::paths;
+use crate::services::held::shared;
 
 #[derive(Default)]
 pub struct Files {
     pub query: String,
     pub found: Vec<PathBuf>,
 }
+
+shared!(Files);
 
 impl Service for Files {
     fn new() -> Self {

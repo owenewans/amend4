@@ -12,6 +12,7 @@ use crate::config::Settings;
 use crate::i18n::t;
 use crate::services::capture::{Act, Capture, Shot, Still, finish, take_color};
 use crate::services::frames::Area;
+use crate::services::held::held;
 use crate::services::marks::{Mark, Tool, smooth, tiles};
 use crate::services::window_name;
 use crate::theme::{Scheme, Theme, alpha};
@@ -23,6 +24,7 @@ const NEW: &str = "cut new";
 const MOVE: &str = "cut move";
 const DRAW: &str = "cut draw";
 const HANDLE: &str = "cut handle ";
+const OFFER: &str = "cut offer";
 
 /// Areas smaller than this come from a hand that slipped.
 const LEAST: f32 = 6.0;
@@ -126,20 +128,36 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         }
     }
 
-    shade(&mut layers, area.or(offered.map(|place| place.area)), still, 0.5 * come);
+    // from one window to the next it glides over
+    let shown = match offered {
+        Some(place) => {
+            let part = |name: &str, value: f32| glide(format!("{OFFER} {name}"), value, QUICK);
 
-    match (area, offered) {
-        (Some(area), _) => frame(&mut layers, &c, area, still, !drawing),
-        (None, Some(place)) => {
             let Area { x, y, width, height } = place.area;
+
+            Some(Area { x: part("x", x), y: part("y", y), width: part("width", width), height: part("height", height) })
+        }
+        None => {
+            motion::forget_all(OFFER);
+
+            None
+        }
+    };
+
+    shade(&mut layers, area.or(shown), still, 0.5 * come);
+
+    match (area, offered.zip(shown)) {
+        (Some(area), _) => frame(&mut layers, &c, area, still, !drawing),
+        (None, Some((place, area))) => {
+            let Area { x, y, width, height } = area;
 
             layers.push(Box::new(
                 Rectangle::new()
                     .width(width)
                     .height(height)
-                    .radius(10.0)
-                    .fill(alpha(c.primary, 0.12))
-                    .border(3.0, c.primary)
+                    .radius(still.corners(&area))
+                    .fill(alpha(bright(&c).0, 0.12))
+                    .border(3.0, bright(&c).0)
                     .translate(x, y)
                     .opacity(come),
             ));
@@ -365,31 +383,39 @@ fn shade(layers: &mut Items, area: Option<Area>, still: &Still, depth: f32) {
 
     let dark = Color::rgba(0, 0, 0, (255.0 * depth) as u8);
 
-    let mut part = |x: f32, y: f32, width: f32, height: f32| {
-        if width > 0.0 && height > 0.0 {
-            layers.push(Box::new(Rectangle::new().width(width).height(height).fill(dark).translate(x, y)));
-        }
-    };
-
     let Some(area) = area else {
-        part(0.0, 0.0, width, height);
+        layers.push(Box::new(Rectangle::new().width(width).height(height).fill(dark)));
 
         return;
     };
 
-    let (right, bottom) = (area.x + area.width, area.y + area.height);
+    // one border wide enough to reach every edge leaves no seams around the round corners
+    let wide = width.max(height);
 
-    part(0.0, 0.0, width, area.y);
-    part(0.0, bottom, width, height - bottom);
-    part(0.0, area.y, area.x, area.height);
-    part(right, area.y, width - right, area.height);
+    layers.push(Box::new(
+        Rectangle::new()
+            .width(area.width + wide * 2.0)
+            .height(area.height + wide * 2.0)
+            .radius(still.corners(&area) + wide)
+            .border(wide, dark)
+            .translate(area.x - wide, area.y - wide),
+    ));
+}
+
+/// The accent where it lies on the darkened screen, which is dark in the light theme as well.
+fn bright(c: &Scheme) -> (Color, Color) {
+    if crate::theme::luminance(c.primary) > 0.3 { (c.primary, c.on_primary) } else { (c.primary_container, c.on_primary_container) }
 }
 
 /// The outline of the chosen area, its size, and what it can be pulled by.
 fn frame(layers: &mut Items, c: &Scheme, area: Area, still: &Still, movable: bool) {
     let Area { x, y, width, height } = area;
 
-    let outline = Rectangle::new().width(width).height(height).border(2.0, c.primary);
+    let (line, inside) = bright(c);
+
+    let radius = still.corners(&area);
+
+    let outline = Rectangle::new().width(width).height(height).radius(radius).border(2.0, line);
 
     layers.push(Box::new(if movable {
         grip::piece(outline, MOVE).cursor(amane::Move).translate(x, y)
@@ -399,13 +425,13 @@ fn frame(layers: &mut Items, c: &Scheme, area: Area, still: &Still, movable: boo
 
     let (_, _, across, down) = area.times(still.scale());
 
-    let size = strong(format!("{across} × {down}"), SMALL, c.on_primary);
+    let size = strong(format!("{across} × {down}"), SMALL, inside);
 
     let chip = Rectangle::new()
         .width(width_of(&size) + 20.0)
         .height(28.0)
         .radius(10.0)
-        .fill(c.primary)
+        .fill(line)
         .align_child(Center, Center)
         .child(size);
 
@@ -434,13 +460,23 @@ fn frame(layers: &mut Items, c: &Scheme, area: Area, still: &Still, movable: boo
         let taken = grip::held().is_some_and(|(held, ..)| held == id);
         let grow = spring(format!("size {id}"), if taken || motion::is_hovered(&id) { 1.0 } else { 0.0 });
 
-        let (wide, tall) = match (corner, part_x == 0.5) {
-            (true, _) => (14.0 + 4.0 * grow, 14.0 + 4.0 * grow),
-            (false, true) => (30.0 + 8.0 * grow, 8.0),
-            (false, false) => (8.0, 30.0 + 8.0 * grow),
+        let long = 32.0 + 10.0 * grow;
+
+        // a bar on a side, and on a corner a line that follows it
+        let knob = match (corner, part_x == 0.5) {
+            (true, _) => ui::space(1.0, 1.0),
+            (false, across) => {
+                let (wide, tall) = if across { (long, GRIP) } else { (GRIP, long) };
+
+                Rectangle::new().width(wide).height(tall).radius(Full).fill(line)
+            }
         };
 
-        let knob = Rectangle::new().width(wide).height(tall).radius(Full).fill(c.primary).border(2.0, c.on_primary);
+        if corner {
+            let reach = (radius + 10.0 + 6.0 * grow).min(width.min(height) / 2.0);
+
+            layers.push(Box::new(bend(area, (part_x, part_y), radius, reach, line)));
+        }
 
         let cursor = match (part_x, part_y) {
             (0.0, 0.0) => amane::ResizeTopLeft,
@@ -461,13 +497,52 @@ fn frame(layers: &mut Items, c: &Scheme, area: Area, still: &Still, movable: boo
             .on_hover(move |inside| motion::set_hovered(&name, inside))
             .child(knob);
 
-        layers.push(Box::new(at(x + width * part_x - HOLD / 2.0, y + height * part_y - HOLD / 2.0, grip::piece(hold, &id))));
+        // on the curve, not where the corner would be
+        let inward = if corner { radius * (1.0 - std::f32::consts::FRAC_1_SQRT_2) } else { 0.0 };
+
+        let place = |start: f32, size: f32, part: f32| start + size * part + inward * (1.0 - 2.0 * part) - HOLD / 2.0;
+
+        layers.push(Box::new(at(place(x, width, part_x), place(y, height, part_y), grip::piece(hold, &id))));
     }
+}
+
+/// How thick the parts are that an area is pulled by.
+const GRIP: f32 = 6.0;
+
+/// A thick line along a round corner of an area, going on for a bit on both sides.
+fn bend(area: Area, (right, down): (f32, f32), radius: f32, reach: f32, color: Color) -> Rectangle {
+    let size = reach + GRIP;
+
+    // drawn for the top left, then mirrored
+    let point = |x: f32, y: f32| {
+        let turned = |along: f32, part: f32| if part == 0.0 { GRIP + along } else { size - GRIP - along };
+
+        (turned(x, right), turned(y, down))
+    };
+
+    // how far a cubic's handles reach to follow a quarter circle
+    let near = radius * (1.0 - 0.552_284_8);
+
+    let (start, before, first, second, after, end) =
+        (point(0.0, reach), point(0.0, radius), point(0.0, near), point(near, 0.0), point(radius, 0.0), point(reach, 0.0));
+
+    let path = Path::new()
+        .move_to(start.0, start.1)
+        .line_to(before.0, before.1)
+        .cubic_to(first.0, first.1, second.0, second.1, after.0, after.1)
+        .line_to(end.0, end.1);
+
+    let x = area.x + area.width * right + if right == 0.0 { -GRIP } else { GRIP - size };
+    let y = area.y + area.height * down + if down == 0.0 { -GRIP } else { GRIP - size };
+
+    let line = Canvas::new().width(size).height(size).shapes(vec![Box::new(path.cap(Cap::Round).stroke(GRIP, color)) as Box<dyn Shape>]);
+
+    at(x, y, Rectangle::new().width(size).height(size).child(line))
 }
 
 /// Which window a click would take.
 fn named(c: &Scheme, place: &crate::services::places::Place) -> Rectangle {
-    let apps = amane::Apps::read();
+    let apps = held::<amane::Apps>();
 
     let name = window_name(&apps, &place.app, &place.title);
 
@@ -497,7 +572,7 @@ fn cross(layers: &mut Items, c: &Scheme, still: &Still) {
     };
 
     let (width, height) = still.size;
-    let color = alpha(c.primary, 0.5);
+    let color = alpha(bright(c).0, 0.5);
 
     layers.push(Box::new(Rectangle::new().width(width).height(1.0).fill(color).translate(0.0, point.y.round())));
     layers.push(Box::new(Rectangle::new().width(1.0).height(height).fill(color).translate(point.x.round(), 0.0)));

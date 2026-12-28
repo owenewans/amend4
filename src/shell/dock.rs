@@ -8,8 +8,9 @@ use amane::{
 
 use super::{bar, frame};
 use crate::config::{Settings, keep};
+use crate::services::held::{held, shared};
 use crate::services::windows::{Window, Windows, close, focus};
-use crate::services::{app_icon, own_symbol, window_name};
+use crate::services::{app_icon, own_symbol, start, window_name};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme};
 use crate::ui::grip::{self, Release};
@@ -19,7 +20,9 @@ use crate::ui::shapes::{Form, shape};
 use crate::ui::{self, Items, at, icon, icons, lit, surface, width_of};
 
 /// Between the dock and the edge of the screen, or the border.
-const MARGIN: f32 = 8.0;
+fn margin() -> f32 {
+    Settings::read().config.dock.distance.clamp(0.0, 48.0).round()
+}
 
 /// Around the icon in its cell, and around the cells.
 const AROUND: f32 = 7.0;
@@ -51,14 +54,14 @@ fn height() -> f32 {
 pub fn reserved() -> f32 {
     let dock = Settings::read().config.dock.clone();
 
-    if dock.shown && !dock.hide { height() + MARGIN } else { 0.0 }
+    if dock.shown && !dock.hide { height() + margin() } else { 0.0 }
 }
 
 /// How far the top of the dock is from the bottom of the screen.
 pub fn top() -> f32 {
     let below = if bar::at_bottom() { bar::thickness() } else { frame::width() };
 
-    below + MARGIN + height()
+    below + margin() + height()
 }
 
 #[derive(Clone)]
@@ -77,7 +80,7 @@ fn same(first: &str, second: &str) -> bool {
 
 fn slot(app: &str, pinned: bool) -> Slot {
     let windows = Windows::read();
-    let apps = Apps::read();
+    let apps = held::<Apps>();
 
     let mine: Vec<Window> = windows.list.iter().filter(|window| same(&window.app, app)).cloned().collect();
 
@@ -109,7 +112,7 @@ fn slots() -> Vec<Slot> {
         .iter()
         .map(|app| slot(app, true))
         // one that is not installed stays in the settings, and out of sight
-        .filter(|slot| !slot.windows.is_empty() || own_symbol(&slot.app).is_some() || app_icon(&Apps::read(), &slot.app).is_some())
+        .filter(|slot| !slot.windows.is_empty() || own_symbol(&slot.app).is_some() || app_icon(&held::<Apps>(), &slot.app).is_some())
         .chain(others.iter().map(|app| slot(app, false)))
         .collect()
 }
@@ -122,17 +125,19 @@ pub fn launch(app: &str) {
         _ => {}
     }
 
-    let apps = Apps::read();
+    let apps = held::<Apps>();
 
     let icon = app_icon(&apps, app);
 
     if let Some(found) = apps.list().iter().find(|known| icon.is_some() && known.icon_path() == icon.as_deref()) {
-        found.launch();
+        start(found.exec());
     }
 }
 
 /// Whether the pointer is at the dock, which matters when it hides.
 struct Near(bool);
+
+shared!(Near);
 
 impl Service for Near {
     fn new() -> Self {
@@ -304,11 +309,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     // when it hides it lies over everything, so it has to keep off the border by itself
     let below = if !dock.hide {
-        MARGIN
+        margin()
     } else if bar::at_bottom() {
-        bar::thickness() + MARGIN
+        bar::thickness() + margin()
     } else {
-        frame::width() + MARGIN
+        frame::width() + margin()
     };
 
     let down = LABELS + (tall + below) * away;
@@ -400,7 +405,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     // what is carried may leave the dock, the pointer stays with it anyway
     let input = if dock.hide && !near {
-        area(window_height - below + MARGIN - STRIP, below - MARGIN + STRIP)
+        area(window_height - below + margin() - STRIP, below - margin() + STRIP)
     } else {
         area(LABELS, tall + below)
     };
@@ -413,7 +418,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .namespace("amend4-dock")
         .input_region(vec![input]);
 
-    let window = if dock.hide { window.space(Zone::Ignore) } else { window.space(Zone::Reserve).reserve(tall + MARGIN) };
+    let window = if dock.hide { window.space(Zone::Ignore) } else { window.space(Zone::Reserve).reserve(tall + margin()) };
 
     let field = grip::ground(Rectangle::new().width(window_width).height(window_height), released);
 

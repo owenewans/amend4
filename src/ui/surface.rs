@@ -3,9 +3,9 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use amane::{Color, Gradient, Image, Rectangle, Service, Shadow, Stack, children};
+use amane::{Color, Gradient, Image, Rectangle, Shadow, Stack, children};
 
-use crate::config::{Gradients, Settings, Surface};
+use crate::config::{Gradients, Surface};
 use crate::shell::background::Backdrop;
 use crate::theme::{Scheme, alpha, luminance, mix};
 
@@ -104,11 +104,13 @@ pub fn mounted(c: &Scheme, card: Rectangle, spot: Spot, radius: f32, shadow: boo
 }
 
 fn blurred() -> Option<Image> {
-    if !Settings::read().config.wallpaper.draw {
+    let backdrop = Backdrop::read();
+
+    if !backdrop.is_picture() {
         return None;
     }
 
-    let path = Backdrop::read().path().clone();
+    let path = backdrop.path().clone();
 
     // tiny, since it is stretched back and nothing sharp is left of it anyway
     path.is_file().then(|| Image::cover(path).thumbnail(320, 180).blurred(5))

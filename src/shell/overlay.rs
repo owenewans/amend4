@@ -1,12 +1,12 @@
 //! The surface panels open on. A click beside the panel, or Escape, closes it.
 
-use amane::{Color, Full, Keyboard, Layer, LayerWindow, Monitor, Parent, Rectangle, Service, Stack, Zone, children};
+use amane::{Color, Full, Keyboard, Layer, LayerWindow, Monitor, Parent, Rectangle, Stack, Zone, children};
 
 use crate::config::{Edge, Settings};
 use crate::panels::{self, Spot};
 use crate::state::{Panel, Panels};
 use crate::theme::Theme;
-use crate::ui::{at, height_of, motion, surface};
+use crate::ui::{at, height_of, motion, sized, surface, unsized_again, width_of};
 
 fn bottom() -> bool {
     Settings::read().config.bar.edge == Edge::Bottom
@@ -23,8 +23,14 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let shown = here && (panels.open() || progress > 0.0);
 
     if !shown {
+        if !panels.open() {
+            unsized_again();
+        }
+
         return super::away("amend4-panel", Layer::Overlay);
     }
+
+    let tall = monitor.height as f32;
 
     let window = LayerWindow::new()
         .width(Full)
@@ -33,17 +39,20 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .space(Zone::Ignore)
         .namespace("amend4-panel")
         .keyboard(if panels.open() { Keyboard::Exclusive } else { Keyboard::None })
-        .on_key(move |key| panels::key(current, key));
+        .on_key(move |key| panels::key(current, key, tall));
 
     if panels.waiting() {
-        return window.child(Rectangle::new().width(1.0).height(1.0));
+        // the compositor says where the pointer is as soon as this can be reached by it
+        let ground = Rectangle::new().width(Parent).height(Parent);
+
+        return window.child(if current.at_pointer() { ground.on_move(|point| Panels::found((point.x, point.y))) } else { ground });
     }
 
     drop(panels);
 
     let c = Theme::colors();
 
-    let (panel, spot) = panels::build(&c, monitor, current);
+    let (panel, spot) = sized(current, || panels::build(&c, monitor, current));
 
     let (x, y) = panels::place(monitor, &panel, &spot);
 
@@ -55,36 +64,50 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     };
 
     let clear = motion::effects(progress);
+    let grown = motion::spatial(progress);
 
-    // grows out of the edge it hangs from, or out of its middle
-    let scale = 0.9 + 0.1 * motion::spatial(progress);
+    let (width, height) = (width_of(&panel), height_of(&panel));
 
-    let height = height_of(&panel);
-
-    let lift = match spot {
-        Spot::Above(_) => height * (1.0 - scale) / 2.0,
-        Spot::Bar(_) | Spot::Under(_) if bottom() => height * (1.0 - scale) / 2.0,
-        Spot::Bar(_) | Spot::Under(_) => -height * (1.0 - scale) / 2.0,
-        _ => 0.0,
+    // which point of the panel stays where it is while the rest unfolds from it, from 0 to 1
+    let (across, along) = match spot {
+        Spot::Above(_) => (0.5, 1.0),
+        Spot::Bar(_) | Spot::Under(_) => (0.5, if bottom() { 1.0 } else { 0.0 }),
+        Spot::High => (0.5, 0.0),
+        Spot::Low => (0.5, 1.0),
+        Spot::Side => (0.0, 0.0),
+        Spot::Middle => (0.5, 0.5),
+        Spot::Point(from_x, from_y) => (if x + 4.0 >= from_x { 0.0 } else { 1.0 }, if y + 4.0 >= from_y { 0.0 } else { 1.0 }),
     };
 
-    // a menu unfolds from the corner that is at the pointer
-    let (scale, aside, lift) = match spot {
-        Spot::Point(from_x, from_y) => {
-            let scale = 0.7 + 0.3 * motion::spatial(progress);
-
-            let width = crate::ui::width_of(&panel);
-
-            let towards = |at: f32, from: f32, size: f32| if at + 4.0 >= from { -1.0 } else { 1.0 } * size * (1.0 - scale) / 2.0;
-
-            (scale, towards(x, from_x, width), towards(y, from_y, height))
-        }
-        _ => (scale, 0.0, lift),
+    let (narrow, low) = match spot {
+        Spot::Middle => (0.94, 0.9),
+        Spot::Point(..) => (0.8, 0.35),
+        Spot::Side => (0.3, 1.0),
+        _ => (0.86, 0.55),
     };
+
+    // never scaled: amane keeps a picture of every letter at every size it was drawn in, and runs
+    // out of room for them in the middle of an animation
+    let part = |least: f32| (least + (1.0 - least) * grown).min(1.0);
+
+    let size = ((width * part(narrow)).round(), (height * part(low)).round());
+
+    let (left, up) = (((width - size.0) * across).round(), ((height - size.1) * along).round());
+
+    let panel = if size == (width, height) {
+        panel
+    } else {
+        Rectangle::new().width(size.0).height(size.1).radius(panels::radius(current)).clip().child(at(-left, -up, panel))
+    };
+
+    // the end of the way is overshot a little, which the size cannot do
+    let lift = (1.0 - grown) * 14.0 * (along * 2.0 - 1.0);
+
+    let (x, y) = (x + left, y + up + lift);
 
     let place = surface::Spot { x, y, screen: (monitor.width as f32, monitor.height as f32) };
 
-    let panel = surface::mounted(&c, panel, place, panels::radius(current), true).scale(scale).opacity(clear).translate(aside, lift);
+    let panel = surface::mounted(&c, panel, place, panels::radius(current), true).opacity(clear);
 
     window.child(Stack::new(children![
         Rectangle::new()
