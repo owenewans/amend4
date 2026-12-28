@@ -9,7 +9,7 @@ use amane::{Apps, Center, Column, Image, Key, Rectangle, Row, Service, Stack, Wi
 use crate::i18n::t;
 use crate::services::held::{held, shared};
 use crate::services::snapshots::Snapshots;
-use crate::services::windows::{Compositor, Window, Windows, close, compositor, focus};
+use crate::services::windows::{self, Window, Windows, close, focus};
 use crate::services::window_name;
 use crate::state::Panels;
 use crate::theme::Scheme;
@@ -272,11 +272,10 @@ pub fn view(c: &Scheme, screen: (f32, f32)) -> Rectangle {
     begin(times);
 
     if windows.is_empty() {
-        let detail = match compositor() {
-            Compositor::Mango | Compositor::Unknown => {
-                t("This compositor does not list its windows", "Этот композитор не сообщает список окон")
-            }
-            _ => "",
+        let detail = if windows::are_listed() {
+            ""
+        } else {
+            t("This compositor does not list its windows", "Этот композитор не сообщает список окон")
         };
 
         return ui::sheet(c, 420.0, 200.0, 12.0).child(ui::empty(c, icons::WINDOW, t("No open windows", "Нет открытых окон"), detail));

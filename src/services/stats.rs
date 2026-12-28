@@ -2,10 +2,12 @@
 
 use std::collections::VecDeque;
 use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use amane::{Bus, Service};
-use crate::services::held::shared;
+use amane::{Bluetooth, Service};
+
+use crate::services::held::{held, shared};
 
 pub const HISTORY: usize = 60;
 
@@ -14,8 +16,6 @@ pub struct Peripheral {
     pub name: String,
     pub percent: u8,
     pub charging: bool,
-    /// UPower's device type.
-    pub kind: u32,
 }
 
 #[derive(Default)]
@@ -256,33 +256,59 @@ fn disk() -> Option<(u64, u64)> {
     Some((numbers.get(1)? * 1024, numbers.first()? * 1024))
 }
 
+/// Mice, keyboards and gamepads tell the kernel, headphones tell BlueZ.
 fn peripherals() -> Vec<Peripheral> {
-    const UPOWER: &str = "org.freedesktop.UPower";
-    const DEVICE: &str = "org.freedesktop.UPower.Device";
+    let mut found = by_kernel(Path::new("/sys/class/power_supply"));
 
-    let bus = Bus::system();
-
-    let devices = bus.call(UPOWER, "/org/freedesktop/UPower", UPOWER, "EnumerateDevices", &[]);
-
-    let mut found = Vec::new();
-
-    for path in devices.list() {
-        let property = |name: &str| bus.property(UPOWER, path.text(), DEVICE, name);
-
-        // a laptop's own battery and its charger are not peripherals
-        if property("PowerSupply").bool() {
-            continue;
+    for device in held::<Bluetooth>().devices().iter().filter(|device| device.connected()) {
+        // some are known to both
+        if let Some(percent) = device.battery()
+            && !found.iter().any(|known| known.name == device.name())
+        {
+            found.push(Peripheral { name: String::from(device.name()), percent, charging: false });
         }
-
-        found.push(Peripheral {
-            name: String::from(property("Model").text()),
-            percent: property("Percentage").number() as u8,
-            charging: property("State").number() as u32 == 1,
-            kind: property("Type").number() as u32,
-        });
     }
 
     found
+}
+
+fn by_kernel(folder: &Path) -> Vec<Peripheral> {
+    let mut found = Vec::new();
+
+    for supply in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let read = |name: &str| {
+            let text = fs::read_to_string(supply.path().join(name)).unwrap_or_default();
+
+            String::from(text.trim())
+        };
+
+        // the battery of a laptop and its charger power the machine, not a device
+        if read("scope") != "Device" || read("type") != "Battery" || read("present") == "0" {
+            continue;
+        }
+
+        let Some(percent) = read("capacity").parse().ok().or_else(|| level(&read("capacity_level"))) else {
+            continue;
+        };
+
+        found.push(Peripheral { name: read("model_name"), percent, charging: read("status") == "Charging" });
+    }
+
+    found.sort_by(|first, second| first.name.cmp(&second.name));
+
+    found
+}
+
+/// Some devices only tell about how much is left.
+fn level(name: &str) -> Option<u8> {
+    match name {
+        "Critical" => Some(5),
+        "Low" => Some(20),
+        "Normal" => Some(55),
+        "High" => Some(80),
+        "Full" => Some(100),
+        _ => None,
+    }
 }
 
 /// "5.7 GB", with one decimal while it still says something.
@@ -325,5 +351,33 @@ mod tests {
         let text = "a\nb\n lo: 5 0 0 0 0 0 0 0 5 0\n eth0: 7 0 0 0 0 0 0 0 9 0\n wg0: 7 0 0 0 0 0 0 0 9 0";
 
         assert_eq!(parse_traffic(text), (7, 9));
+    }
+    #[test]
+    fn only_devices_count_as_peripherals() {
+        let folder = std::env::temp_dir().join(format!("amend4-supplies-{}", std::process::id()));
+
+        let supplies: [(&str, &[(&str, &str)]); 4] = [
+            ("BAT0", &[("type", "Battery"), ("capacity", "50"), ("model_name", "Laptop")]),
+            ("AC", &[("type", "Mains")]),
+            ("hidpp_battery_0", &[("type", "Battery"), ("scope", "Device"), ("capacity_level", "Normal"), ("status", "Discharging"), ("model_name", "Mouse")]),
+            ("pad", &[("type", "Battery"), ("scope", "Device"), ("capacity", "90"), ("status", "Charging"), ("model_name", "Gamepad")]),
+        ];
+
+        for (name, files) in supplies {
+            fs::create_dir_all(folder.join(name)).unwrap();
+
+            for (file, text) in files {
+                fs::write(folder.join(name).join(file), format!("{text}\n")).unwrap();
+            }
+        }
+
+        let found = by_kernel(&folder);
+
+        fs::remove_dir_all(&folder).unwrap();
+
+        let mouse = Peripheral { name: String::from("Mouse"), percent: 55, charging: false };
+        let pad = Peripheral { name: String::from("Gamepad"), percent: 90, charging: true };
+
+        assert!(found == [pad, mouse]);
     }
 }

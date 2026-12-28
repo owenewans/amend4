@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use amane::Service;
 use serde_json::Value;
 
-use super::{own_id, quote};
+use super::toplevels::{self, Toplevels};
+use super::{own_id, quote, session};
 use crate::services::held::shared;
 
 #[derive(Clone, PartialEq, Default, Debug)]
@@ -32,6 +33,8 @@ pub enum Compositor {
     Hyprland,
     Sway,
     Mango,
+    Jay,
+    /// Only the protocols that every compositor may speak are left for it.
     Unknown,
 }
 
@@ -43,9 +46,22 @@ pub fn compositor() -> Compositor {
         () if set("HYPRLAND_INSTANCE_SIGNATURE") => Compositor::Hyprland,
         () if set("SWAYSOCK") => Compositor::Sway,
         () if set("MANGO_INSTANCE_SIGNATURE") => Compositor::Mango,
+        () if is_jay() => Compositor::Jay,
         () => Compositor::Unknown,
     }
 }
+
+/// Jay has no variable for its own socket, only the names everybody uses.
+fn is_jay() -> bool {
+    let says = |name: &str| env::var(name).is_ok_and(|value| value.split(':').any(|part| part.eq_ignore_ascii_case("jay")));
+
+    let trusted = env::var("WAYLAND_DISPLAY").is_ok_and(|display| display.ends_with(TRUSTED));
+
+    trusted || says("XDG_CURRENT_DESKTOP") || says("XDG_SESSION_DESKTOP")
+}
+
+/// What the socket ends with that Jay only gives to programs it trusts.
+pub const TRUSTED: &str = ".jay";
 
 shared!(Windows);
 
@@ -79,8 +95,12 @@ impl Service for Windows {
                     }
                 }
             }
-            // Mango's IPC has no list of windows
-            Compositor::Mango | Compositor::Unknown => return,
+            // whoever follows the protocols refreshes these too
+            Compositor::Mango | Compositor::Jay | Compositor::Unknown => {
+                drop(Toplevels::read());
+
+                return;
+            }
         }
 
         panic!("the compositor's event stream ended");
@@ -92,7 +112,7 @@ impl Windows {
         self.list.iter().find(|window| window.focused)
     }
 
-    fn refresh() {
+    pub fn refresh() {
         let mut fresh = read_windows();
 
         for window in &mut fresh {
@@ -111,6 +131,14 @@ impl Windows {
         if fresh != known {
             Self::write().list = fresh;
         }
+    }
+}
+
+/// Whether the compositor says which windows there are.
+pub fn are_listed() -> bool {
+    match compositor() {
+        Compositor::Niri | Compositor::Hyprland | Compositor::Sway => true,
+        Compositor::Mango | Compositor::Jay | Compositor::Unknown => Toplevels::read().lists,
     }
 }
 
@@ -140,7 +168,9 @@ pub fn origin(output: &str) -> (f64, f64) {
         Compositor::Niri => place(&ask("niri msg -j outputs")[output]["logical"]),
         Compositor::Sway => place(&listed(&ask("swaymsg -r -t get_outputs"))["rect"]),
         Compositor::Hyprland => place(&listed(&ask("hyprctl monitors -j"))),
-        Compositor::Mango | Compositor::Unknown => (0.0, 0.0),
+        Compositor::Mango | Compositor::Jay | Compositor::Unknown => {
+            Toplevels::read().monitors.iter().find(|(name, _)| name == output).map(|(_, at)| *at).unwrap_or_default()
+        }
     }
 }
 
@@ -155,7 +185,19 @@ fn read_windows() -> Vec<Window> {
 
             windows
         }
-        Compositor::Mango | Compositor::Unknown => Vec::new(),
+        Compositor::Mango | Compositor::Jay | Compositor::Unknown => {
+            let toplevels = Toplevels::read();
+
+            let windows = toplevels.matched().into_iter().map(|(window, known)| Window {
+                id: window.id.clone(),
+                app: window.app.clone(),
+                title: window.title.clone(),
+                workspace: known.map(|known| known.workspace.clone()).unwrap_or_default(),
+                focused: window.focused,
+            });
+
+            windows.collect()
+        }
     }
 }
 
@@ -228,7 +270,7 @@ pub fn focus(id: &str) {
         Compositor::Niri => amane::spawn(&format!("niri msg action focus-window --id {}", quote(id))),
         Compositor::Hyprland => hyprland(&format!("focuswindow address:{id}"), &format!("hl.dsp.focus({{ window = \"address:{id}\" }})")),
         Compositor::Sway => amane::spawn(&format!("swaymsg {}", quote(&format!("[con_id={id}] focus")))),
-        Compositor::Mango | Compositor::Unknown => {}
+        Compositor::Mango | Compositor::Jay | Compositor::Unknown => toplevels::focus_window(id),
     }
 }
 
@@ -237,7 +279,7 @@ pub fn close(id: &str) {
         Compositor::Niri => amane::spawn(&format!("niri msg action close-window --id {}", quote(id))),
         Compositor::Hyprland => hyprland(&format!("closewindow address:{id}"), &format!("hl.dsp.window.close({{ window = \"address:{id}\" }})")),
         Compositor::Sway => amane::spawn(&format!("swaymsg {}", quote(&format!("[con_id={id}] kill")))),
-        Compositor::Mango | Compositor::Unknown => {}
+        Compositor::Mango | Compositor::Jay | Compositor::Unknown => toplevels::close_window(id),
     }
 }
 
@@ -257,7 +299,13 @@ pub fn log_out() {
         Compositor::Niri => amane::spawn("niri msg action quit --skip-confirmation"),
         Compositor::Hyprland => hyprland("exit", "hl.dsp.exit()"),
         Compositor::Sway => amane::spawn("swaymsg exit"),
-        Compositor::Mango | Compositor::Unknown => amane::spawn("loginctl terminate-session \"$XDG_SESSION_ID\""),
+        Compositor::Mango => {
+            if !session::end_mango() {
+                session::end_compositor();
+            }
+        }
+        Compositor::Jay => amane::spawn("jay quit"),
+        Compositor::Unknown => session::end_compositor(),
     }
 }
 

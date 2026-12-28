@@ -13,8 +13,11 @@ Without arguments
 starts the shell: the wallpaper, the bar, the desktop widgets, notifications and everything that opens from them.
 With a command it sends that command to the shell that is already running, prints the answer and exits.
 .PP
-It runs on niri, Hyprland, Sway and Mango.
-Mango does not list its windows, so the window switcher and the program icon on the bar stay empty there.
+It runs on niri, Hyprland, Sway, Mango and Jay.
+On other compositors it shows the windows and workspaces that they tell through
+.B wlr\-foreign\-toplevel\-management
+and
+.BR ext\-workspace .
 .SH COMMANDS
 .TP
 .BI toggle " panel"
@@ -66,18 +69,16 @@ Control the player.
 .B play
 also pauses.
 .TP
-.BR screenshot " [" region | screen | edit | text | code ]
+.BR screenshot " [" region | screen | edit | code ]
 Freeze the screen and choose what to take: pull an area, or click a window.
-The area can be moved and drawn on, then copied, saved, read as text or as a QR code, or recorded.
+The area can be moved and drawn on, then copied, saved, read as a QR code, or recorded.
 Return copies it, the arrow keys move it and Escape goes back.
 .B screen
 takes the whole screen right away.
 .B edit
 starts with the pen,
-.B text
-and
 .B code
-read what is chosen.
+reads the QR code in what is chosen.
 Pictures are saved to
 .IR ~/Pictures/Screenshots ,
 which the settings can change.
@@ -124,8 +125,10 @@ List the plugins, load them again, or run a command of one of them.
 Open the settings, the tools or the task manager.
 .TP
 .B lock
-Lock the screen. The password is checked by the PAM service
-.BR login .
+Lock the screen.
+.BR su (1)
+of the system checks the password.
+Where it cannot, the screen is not locked and a notification says why, since nothing could unlock it again.
 .TP
 .B restart
 Start the shell again in its place, also to begin using a newly installed version.
@@ -173,6 +176,53 @@ background\-color "transparent"
 .RE
 .PP
 Typing in the overview opens the launcher with what was typed, which the settings can turn off.
+.SH JAY
+Jay keeps windows, workspaces, screenshots, the clipboard history and the screen lock from programs that it was not told to trust.
+Its
+.I config.toml
+has to say so, and can hide the bar that Jay draws by itself:
+.PP
+.RS
+.nf
+show\-bar = false
+on\-graphics\-initialized = [
+    { type = "exec", exec = { prog = "amend4", privileged = true } },
+]
+.fi
+.RE
+.PP
+Programs that are started from the shell do not get this trust.
+Jay does not tell which keyboard layout is in use, so the item
+.B layout
+stays empty on it.
+.SH POWER
+Sleep, restart and shutdown go through logind or elogind when one of them runs.
+Without them the shell runs
+.BR zzz ,
+.B reboot
+and
+.B poweroff
+through
+.BR doas (1)
+or
+.BR sudo (8),
+which have to allow that without a password.
+The same goes for
+.BR tlp (8),
+which sets the power mode, unless its daemon
+.B tlp\-pd
+runs. For doas:
+.PP
+.RS
+.nf
+permit nopass :wheel cmd zzz
+permit nopass :wheel cmd reboot
+permit nopass :wheel cmd poweroff
+permit nopass :wheel cmd tlp
+.fi
+.RE
+.PP
+power\-profiles\-daemon works in place of TLP.
 .SH FILES
 .TP
 .I ~/.config/amend4/config.json
@@ -221,6 +271,11 @@ One of a plugin has the kind
 .BI plugin: file / widget\fR.
 Arranging the widgets writes the same values.
 .SH NETWORK
+Wi\-Fi is managed through NetworkManager or iwd, whichever runs.
+iwd has to let the user do that, which systems commonly allow the group
+.BR wheel .
+Without either the shell only shows whether there is a connection.
+.PP
 The shell connects to
 .B open-meteo.com
 when there is a city for the weather, to

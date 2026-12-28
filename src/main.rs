@@ -28,6 +28,7 @@ use plugins::scene;
 use services::clipboard::Clips;
 use services::snapshots::Snapshots;
 use services::todo::Todo;
+use services::windows::Windows;
 use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, toasts, typing};
 
 fn main() -> ExitCode {
@@ -113,6 +114,7 @@ fn start() {
 
     // looks at windows from the start on, so the switcher has pictures the first time it opens
     drop(Snapshots::read());
+    drop(Windows::read());
 
     // both have work to do with every window closed
     drop(Clips::read());

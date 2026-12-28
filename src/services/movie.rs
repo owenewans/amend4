@@ -312,7 +312,7 @@ impl Screen {
         let stride = self.size.0 as usize * PIXEL;
         let bytes = stride * self.size.1 as usize;
 
-        let memory = shared(bytes * BUFFERS).map_err(|error| error.to_string())?;
+        let memory = shared_memory(bytes * BUFFERS).map_err(|error| error.to_string())?;
 
         let pool = shm.create_pool(memory.as_fd(), (bytes * BUFFERS) as i32, queue, ());
 
@@ -341,7 +341,7 @@ impl Screen {
 }
 
 /// Memory the compositor can look into.
-fn shared(bytes: usize) -> std::io::Result<File> {
+pub fn shared_memory(bytes: usize) -> std::io::Result<File> {
     unsafe extern "C" {
         fn memfd_create(name: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
     }

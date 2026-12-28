@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use amane::{Audio, Battery, Link, Network, Service, Workspaces};
+use amane::{Audio, Battery, Service};
 use mlua::{Error, Function, HookTriggers, Lua, LuaSerdeExt, MultiValue, Table, Value, VmState};
 use serde_json::{Value as Json, json};
 
@@ -18,12 +18,13 @@ use super::{Choice, ChoiceKind, Event, Found, Item, Launcher, Plugin, Plugins, S
 use crate::commands;
 use crate::config::{Anchor, BarItem, Mode, Placement, Settings, WidgetKind, keep, write_atomically};
 use crate::services::held::held;
+use crate::services::network::{Link, Network};
 use crate::services::player::Media;
 use crate::paths;
 use crate::services::notify::Note;
 use crate::services::weather::{Weather, describe};
 use crate::services::windows::Windows;
-use crate::services::{self, quote, window_name};
+use crate::services::{self, quote, window_name, workspaces};
 use crate::state::{Panel, Panels};
 use crate::theme::Theme;
 use crate::ui::icons;
@@ -940,10 +941,8 @@ fn state(name: &str) -> Option<Json> {
             None => json!({}),
         },
         "workspace" => {
-            let workspaces = held::<Workspaces>();
-
-            match workspaces.list().iter().find(|workspace| workspace.focused()) {
-                Some(workspace) => json!({ "index": workspace.index(), "name": workspace.name(), "output": workspace.output() }),
+            match workspaces::list().into_iter().find(|workspace| workspace.focused) {
+                Some(workspace) => json!({ "index": workspace.index, "name": workspace.name, "output": workspace.output }),
                 None => json!({}),
             }
         }
@@ -963,16 +962,16 @@ fn state(name: &str) -> Option<Json> {
             json!({ "present": battery.present(), "percent": battery.percent(), "charging": battery.charging() })
         }
         "network" => {
-            let network = held::<Network>();
+            let network = Network::now();
 
-            let link = match network.link() {
+            let link = match network.link {
                 Link::Wifi => "wifi",
                 Link::Wired => "wired",
                 Link::Other => "other",
                 Link::Offline => "offline",
             };
 
-            json!({ "link": link, "connected": network.connected(), "name": network.ssid() })
+            json!({ "link": link, "connected": network.connected(), "name": network.ssid })
         }
         "weather" => match &Weather::read().forecast {
             Some(now) => json!({

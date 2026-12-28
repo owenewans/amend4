@@ -6,6 +6,7 @@ use crate::shell::{bar, dock};
 
 use super::frames::{Area, Frame};
 use super::own_id;
+use super::toplevels::Toplevels;
 use super::windows::{Compositor, ask, compositor, text};
 
 /// A window that can be seen, in the order they lie on top of each other, the lowest first.
@@ -40,6 +41,7 @@ pub fn places(output: &str, frame: &Frame, size: (f32, f32)) -> Vec<Place> {
 
             niri(&windows, &workspaces, output, frame, (size.0 * ours, size.1 * ours), (top * ours, bottom * ours))
         }
+        Compositor::Jay => jay(&Toplevels::read(), output),
         Compositor::Mango | Compositor::Unknown => Vec::new(),
     };
 
@@ -100,6 +102,31 @@ fn sway(node: &Value, output: &str, origin: (f32, f32), found: &mut Vec<Place>) 
             sway(child, output, origin, found);
         }
     }
+}
+
+fn jay(toplevels: &Toplevels, output: &str) -> Vec<Place> {
+    let Some((_, (x, y))) = toplevels.monitors.iter().find(|(name, _)| name == output) else {
+        return Vec::new();
+    };
+
+    let mut seen: Vec<_> = toplevels
+        .matched()
+        .into_iter()
+        .filter_map(|(window, known)| Some((window, known?)))
+        .filter(|(_, known)| known.visible && known.output == output)
+        .collect();
+
+    seen.sort_by_key(|(_, known)| known.floating);
+
+    seen.into_iter()
+        .map(|(window, known)| Place {
+            id: window.id.clone(),
+            app: own_id(window.app.clone(), &window.title),
+            title: window.title.clone(),
+            area: Area::new(known.at.0 - *x as f32, known.at.1 - *y as f32, known.size.0, known.size.1),
+            cut: false,
+        })
+        .collect()
 }
 
 fn hyprland(clients: &Value, monitors: &Value, output: &str) -> Vec<Place> {

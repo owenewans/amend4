@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use amane::{Animation, Service, Workspaces};
+use amane::{Animation, Service};
 
 use crate::config::{LauncherLook, Settings};
-use crate::services::held::{held, shared};
-use crate::services::{pointer, snapshots};
+use crate::services::held::shared;
+use crate::services::{pointer, snapshots, workspaces};
 use crate::ui::motion;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,11 +264,5 @@ impl Panels {
 
 /// The monitor with keyboard focus, empty when the compositor does not say.
 pub fn focused_output() -> String {
-    held::<Workspaces>()
-        .list()
-        .iter()
-        .find(|workspace| workspace.focused())
-        .and_then(|workspace| workspace.output())
-        .map(String::from)
-        .unwrap_or_default()
+    workspaces::list().into_iter().find(|workspace| workspace.focused).and_then(|workspace| workspace.output).unwrap_or_default()
 }

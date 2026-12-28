@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Battery, Button, Cap, Center, Color, Column, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin,
-    Monitor, Padding, Parent, Path, Point, Rectangle, Row, Service, Shape as _, Stack, Start, Vertical, Weight, Widget, Workspaces,
+    Monitor, Padding, Parent, Path, Point, Rectangle, Row, Service, Shape as _, Stack, Start, Vertical, Weight, Widget,
     Zone, children, window_size,
 };
 
@@ -24,6 +24,7 @@ use crate::services::player::Media;
 use crate::services::stats::Stats;
 use crate::services::track::Track;
 use crate::services::weather::{self, Weather};
+use crate::services::workspaces;
 use crate::shell::background::Backdrop;
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme, alpha, luminance, mix, parse_hex};
@@ -646,15 +647,9 @@ fn travelling(output: &str, kind: WidgetKind, area: Area, time: u64) -> Area {
 
 /// Whether the desktop can be seen, or windows lie on it. Nothing on it moves behind their backs.
 pub fn in_sight(output: &str) -> bool {
-    let workspaces = held::<Workspaces>();
+    let mut here = workspaces::list().into_iter().filter(|workspace| workspace.active && workspace.is_on(output)).peekable();
 
-    let mut here = workspaces
-        .list()
-        .iter()
-        .filter(|workspace| workspace.active() && workspace.output().is_none_or(|name| name == output))
-        .peekable();
-
-    here.peek().is_none() || here.any(|workspace| workspace.windows() == 0)
+    here.peek().is_none() || here.any(|workspace| workspace.windows == 0)
 }
 
 /// The empty desktop.

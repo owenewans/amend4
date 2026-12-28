@@ -17,6 +17,7 @@
   <a href="https://github.com/hyprwm/Hyprland"><img src="docs/images/hyprland.svg" alt="Hyprland"></a>
   <a href="https://swaywm.org"><img src="docs/images/sway.svg" alt="Sway"></a>
   <a href="https://github.com/mangowm/mango"><img src="docs/images/mango.svg" alt="Mango"></a>
+  <a href="https://github.com/mahkoh/jay"><img src="docs/images/jay.svg" alt="Jay"></a>
 </p>
 
 <h3><a name="colors"></a><img src="docs/images/head-colors.svg" alt="Colors from your wallpaper" width="100%"></h3>
@@ -87,7 +88,7 @@ Wi-Fi, Bluetooth and the volume of every program are in the control center
 <h3><a name="screenshots"></a><img src="docs/images/head-screenshots.svg" alt="Screenshots you can draw on" width="100%"></h3>
 
 Pull an area or click a window, then draw on it or hide a part<br>
-The same frame reads text and QR codes and records video
+The same frame reads QR codes and records video
 
 <p><img src="docs/images/capture.webp" alt="Choosing a part of the screen" width="100%"></p>
 
@@ -111,13 +112,13 @@ Building takes Rust 1.97 or newer, running takes a GPU driver with Vulkan, OpenG
 On Arch
 
 ```sh
-sudo pacman -S --needed rust pkgconf wayland libxkbcommon fontconfig libpulse pam vulkan-icd-loader
+sudo pacman -S --needed rust pkgconf wayland libxkbcommon fontconfig libpulse vulkan-icd-loader
 ```
 
 On Void
 
 ```sh
-sudo xbps-install -S rust cargo pkg-config wayland-devel libxkbcommon-devel fontconfig-devel pulseaudio-devel pam-devel vulkan-loader
+sudo xbps-install -S rust cargo pkg-config wayland-devel libxkbcommon-devel fontconfig-devel pulseaudio-devel vulkan-loader
 ```
 
 Then
@@ -135,7 +136,9 @@ After every `git pull` the last two lines are needed again
 
 - `grim` and `wl-clipboard` for screenshots, window previews, the color picker and the clipboard
 - `ffmpeg` for video wallpapers
-- `tesseract`, `zbar` and `wf-recorder` for text from the screen, QR codes and recording
+- `wf-recorder` for recording the screen
+- `iwd` or NetworkManager for Wi-Fi
+- `tlp` for the power mode
 - `pactl` and `parec` for choosing the sound device and for the visualizer
 - `fd` for file search
 - `nvidia-smi` for the load of an NVIDIA card
@@ -145,8 +148,9 @@ After every `git pull` the last two lines are needed again
 
 <h3><a name="keys"></a><img src="docs/images/head-keys.svg" alt="Put it on your keys" width="100%"></h3>
 
-The shell supports niri, Hyprland, Sway and Mango and binds no keys of its own<br>
-Let the compositor start `amend4` and put its commands on the keys you like, for example these
+The shell supports niri, Hyprland, Sway, Mango and Jay and binds no keys of its own<br>
+Let the compositor start `amend4` and put its commands on the keys you like, for example these<br>
+Jay has to start it with `privileged = true`, which [amend4(1)](docs/amend4.1) shows
 
 <p><picture>
   <source media="(max-width: 600px)" srcset="docs/images/keys-narrow.svg">

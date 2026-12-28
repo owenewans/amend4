@@ -1,7 +1,7 @@
 //! The control center: switches and sliders, with pages for Wi-Fi, Bluetooth and sound.
 
 use amane::{
-    Audio, Battery, Bluetooth, Brightness, Center, Column, Link, Network, Parent, Rectangle, Row,
+    Audio, Battery, Bluetooth, Brightness, Center, Column, Parent, Rectangle, Row,
     Service, Start, TextInput, Widget, children,
 };
 
@@ -9,7 +9,9 @@ use crate::config::{Mode, Settings};
 use crate::i18n::t;
 use crate::services::devices::{self, Devices};
 use crate::services::held::{held, shared};
+use crate::services::network::{Link, Network};
 use crate::services::toggles::{self, Toggles};
+use crate::services::{brightness, password};
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::{Scheme, mix};
 use crate::ui::motion::{QUICK, glide, spring};
@@ -177,7 +179,7 @@ fn main_page(c: &Scheme) -> (Column, f32) {
     let settings = Settings::read();
     let toggles = Toggles::read();
     let audio = held::<Audio>();
-    let brightness = held::<Brightness>();
+    let light = held::<Brightness>();
 
     let mut tiles: Vec<Rectangle> = vec![network_tile(c), bluetooth_tile(c)];
 
@@ -219,21 +221,6 @@ fn main_page(c: &Scheme) -> (Column, f32) {
         },
         toggles::toggle_awake,
     ));
-
-    if toggles::warm_program().is_some() {
-        tiles.push(tile(
-            c,
-            Tile {
-                id: "warm",
-                symbol: icons::NIGHTLIGHT,
-                title: t("Night light", "Ночной свет"),
-                detail: on_off(toggles.warm()),
-                on: toggles.warm(),
-                page: None,
-            },
-            toggles::toggle_warm,
-        ));
-    }
 
     if !toggles.profile.is_empty() {
         let (symbol, detail) = match toggles.profile.as_str() {
@@ -293,14 +280,14 @@ fn main_page(c: &Scheme) -> (Column, f32) {
 
     sliders.push(Box::new(microphone(c, Some(Page::Sound))));
 
-    if brightness.present() {
+    if light.present() {
         sliders.push(Box::new(level(
             c,
             "brightness",
             icons::BRIGHTNESS_6,
-            f32::from(brightness.percent()) / 100.0,
+            f32::from(light.percent()) / 100.0,
             None,
-            |value| Brightness::set((value * 100.0).round().max(1.0) as u8),
+            |value| brightness::set((value * 100.0).round() as u8),
         )));
     }
 
@@ -327,7 +314,7 @@ fn header(c: &Scheme) -> Row {
     let actions: [(&str, &str, fn()); 3] = [
         ("control lock", icons::LOCK, || {
             Panels::close();
-            amane::Lock::start();
+            password::lock();
         }),
         ("control settings", icons::SETTINGS, || {
             Panels::close();
@@ -425,26 +412,26 @@ fn level(
 }
 
 fn network_tile(c: &Scheme) -> Rectangle {
-    let network = held::<Network>();
+    let network = Network::now();
 
-    let (symbol, detail) = match network.link() {
-        Link::Wifi => (ui::wifi_icon(network.strength()), String::from(network.ssid())),
-        Link::Wired => (icons::LAN, String::from(t("Wired", "По кабелю"))),
-        Link::Other => (icons::VPN_KEY, String::from(t("Connected", "Подключено"))),
-        Link::Offline if network.connecting() => (icons::WIFI, String::from(t("Connecting", "Подключаюсь"))),
-        Link::Offline => (icons::WIFI_OFF, String::from(t("Offline", "Нет сети"))),
+    let (symbol, detail) = match network.link {
+        Link::Offline if network.connecting => (icons::WIFI, t("Connecting", "Подключаюсь")),
+        _ => network.looks(),
     };
 
-    let title = if network.link() == Link::Wired { t("Network", "Сеть") } else { "Wi-Fi" };
+    let title = if network.link == Link::Wifi || network.managed && !network.connected() { "Wi-Fi" } else { t("Network", "Сеть") };
 
     tile(
         c,
-        Tile { id: "network", symbol, title, detail, on: network.connected(), page: Some(Page::Wifi) },
-        || {
-            let enabled = held::<Network>().wifi_enabled();
-
-            Network::set_wifi(!enabled);
+        Tile {
+            id: "network",
+            symbol,
+            title,
+            detail: String::from(detail),
+            on: network.connected(),
+            page: network.managed.then_some(Page::Wifi),
         },
+        || Network::set_wifi(!Network::now().wifi_enabled),
     )
 }
 
@@ -521,41 +508,47 @@ fn page(c: &Scheme, title: &str, control: Option<Rectangle>, body: impl Widget +
 const NOTE: f32 = 148.0;
 
 fn wifi_page(c: &Scheme, room: f32) -> (Column, f32) {
-    let network = held::<Network>();
+    let network = Network::now();
     let joining = Control::read().joining.clone();
 
-    let switch = ui::switch(c, "wifi", network.wifi_enabled(), Network::set_wifi);
+    if !network.managed {
+        let title = t("NetworkManager or iwd has to run for this", "Для этого должен работать NetworkManager или iwd");
 
-    if !network.wifi_enabled() {
+        return page(c, "Wi-Fi", None, ui::empty(c, icons::WIFI_OFF, title, ""), NOTE);
+    }
+
+    let switch = ui::switch(c, "wifi", network.wifi_enabled, Network::set_wifi);
+
+    if !network.wifi_enabled {
         return page(c, "Wi-Fi", Some(switch), ui::empty(c, icons::WIFI_OFF, t("Wi-Fi is off", "Wi-Fi выключен"), ""), NOTE);
     }
 
-    if network.access_points().is_empty() {
+    if network.points.is_empty() {
         return page(c, "Wi-Fi", Some(switch), ui::waiting(c, t("Looking for networks", "Ищу сети")), NOTE);
     }
 
     let mut rows: Vec<Rectangle> = Vec::new();
 
-    for point in network.access_points() {
-        let ssid = String::from(point.ssid());
+    for point in network.points {
+        let ssid = point.ssid;
 
         let detail = match () {
-            () if point.active() => t("Connected", "Подключено"),
-            () if point.saved() => t("Saved", "Сохранена"),
-            () if !point.secured() => t("Open", "Открытая"),
+            () if point.active => t("Connected", "Подключено"),
+            () if point.saved => t("Saved", "Сохранена"),
+            () if !point.secured => t("Open", "Открытая"),
             () => "",
         };
 
         let mut row: Items = vec![
-            Box::new(icon(ui::wifi_icon(point.strength()), 22.0, if point.active() { c.primary } else { c.on_surface_variant })),
+            Box::new(icon(ui::wifi_icon(point.strength), 22.0, if point.active { c.primary } else { c.on_surface_variant })),
             Box::new(ui::two_lines(c, &ssid, detail)),
         ];
 
-        if point.secured() {
+        if point.secured {
             row.push(Box::new(icon(icons::LOCK, 18.0, c.on_surface_variant)));
         }
 
-        let (active, ready, name) = (point.active(), point.saved() || !point.secured(), ssid.clone());
+        let (active, ready, name) = (point.active, point.saved || !point.secured, ssid.clone());
 
         rows.push(ui::card_row(
             c,

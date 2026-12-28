@@ -481,7 +481,7 @@ fn choose(output: &str, area: Area, shot: Shot) {
     drop(capture);
 
     // reading and recording need nothing but the area
-    if matches!(shot, Shot::Text | Shot::Code) || (instant && shot == Shot::Region) {
+    if shot == Shot::Code || (instant && shot == Shot::Region) {
         finish(usual(shot));
     }
 }
@@ -489,7 +489,6 @@ fn choose(output: &str, area: Area, shot: Shot) {
 /// What Enter does.
 fn usual(shot: Shot) -> Act {
     match shot {
-        Shot::Text => Act::Text,
         Shot::Code => Act::Code,
         Shot::Record => Act::Record,
         _ => Act::Copy,
@@ -883,7 +882,6 @@ fn toolbar(layers: &mut Items, c: &Scheme, capture: &Capture, still: &Still, bus
     draw.push(undo.opacity(if capture.marks.is_empty() { 0.38 } else { 1.0 }));
 
     let read = vec![
-        cell("text", icons::DOCUMENT_SCANNER, t("Copy text", "Скопировать текст"), capture.shot == Shot::Text, Box::new(|| finish(Act::Text))),
         cell("code", icons::QR_CODE_SCANNER, t("Read code", "Прочитать код"), capture.shot == Shot::Code, Box::new(|| finish(Act::Code))),
         cell("record", icons::VIDEOCAM, t("Record", "Записать"), capture.shot == Shot::Record, Box::new(|| finish(Act::Record))),
     ];

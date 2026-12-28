@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use amane::{Argument, Bus};
 
@@ -70,6 +71,8 @@ impl Note {
     /// Sends it from a thread of its own, since the answer comes from this very program.
     pub fn send(self) {
         std::thread::spawn(move || {
+            wait_for_server();
+
             let names = self.actions.iter().flat_map(|(name, label, _)| [String::from(*name), String::from(*label)]).collect();
 
             let hints = self.picture.map(|path| (String::from("image-path"), Argument::Variant(Box::new(Argument::Text(path)))));
@@ -101,6 +104,20 @@ impl Note {
 
             buttons.drain(..extra);
         });
+    }
+}
+
+/// While the shell starts, nobody shows notifications yet.
+fn wait_for_server() {
+    const TIMES: u32 = 40;
+    const REST: Duration = Duration::from_millis(250);
+
+    for _ in 0..TIMES {
+        if Bus::session().call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", &[Argument::from(NAME)]).bool() {
+            return;
+        }
+
+        std::thread::sleep(REST);
     }
 }
 

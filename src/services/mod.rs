@@ -1,9 +1,12 @@
 //! Data the views read. Slow work, like the network, always happens outside the locks.
 
+pub mod awake;
+pub mod brightness;
 pub mod calc;
 pub mod capture;
 pub mod clipboard;
 pub mod clock;
+pub mod codes;
 pub mod devices;
 pub mod emoji;
 pub mod files;
@@ -12,17 +15,22 @@ pub mod frames;
 pub mod layout;
 pub mod marks;
 pub mod movie;
+pub mod network;
 pub mod notify;
+pub mod password;
 pub mod places;
 pub mod player;
 pub mod pointer;
 pub mod processes;
+pub mod root;
 pub mod scenery;
+pub mod session;
 pub mod snapshots;
 pub mod stats;
 pub mod timers;
 pub mod todo;
 pub mod toggles;
+pub mod toplevels;
 pub mod track;
 pub mod tray;
 pub mod visualizer;
@@ -30,8 +38,10 @@ pub mod wallpapers;
 pub mod weather;
 pub mod web;
 pub mod windows;
+pub mod workspaces;
 
 use std::collections::HashMap;
+use std::env;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -42,27 +52,13 @@ use amane::{Apps, Bus, DesktopApp, arguments};
 
 use crate::paths;
 
-/// Distributions without systemd run elogind, which has the same tools under other names.
-fn has_systemd() -> bool {
-    std::path::Path::new("/run/systemd/system").is_dir()
+/// Where a program is installed.
+pub fn find(program: &str) -> Option<PathBuf> {
+    env::split_paths(&env::var_os("PATH")?).map(|folder| folder.join(program)).find(|path| path.is_file())
 }
 
-/// The command that suspends, reboots or powers off the machine.
-pub fn power_command(verb: &str) -> String {
-    let program = if has_systemd() { "systemctl" } else { "loginctl" };
-
-    format!("{program} {verb}")
-}
-
-/// The program that keeps the machine from going idle for as long as it runs.
-pub fn inhibitor() -> &'static str {
-    if has_systemd() { "systemd-inhibit" } else { "elogind-inhibit" }
-}
-
-/// Whether a program is installed.
 pub fn has(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|folder| folder.join(program).is_file()))
+    find(program).is_some()
 }
 
 /// Quotes text so the shell passes it on as one argument, whatever is in it.
@@ -197,6 +193,11 @@ pub fn start(command: &str) {
     let mut shell = Command::new("sh");
 
     shell.arg("-c").arg(command).process_group(0);
+
+    // the trust Jay has in the shell is not meant for what it starts
+    if let Some(open) = env::var("WAYLAND_DISPLAY").ok().as_deref().and_then(|display| display.strip_suffix(windows::TRUSTED)) {
+        shell.env("WAYLAND_DISPLAY", open);
+    }
 
     match shell.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         // one that has finished stays behind until somebody asks how it ended

@@ -1,6 +1,6 @@
 //! What the running shell can be asked to do, from a key bind or a terminal.
 
-use amane::{App, Audio, Brightness, Lock, Notifications};
+use amane::{App, Audio, Brightness, Notifications};
 
 use crate::config::{Mode, Settings};
 use crate::panels::{control, launcher, switcher};
@@ -11,7 +11,7 @@ use crate::services::held::held;
 use crate::services::player::Media;
 use crate::services::timers::{Timers, parse};
 use crate::services::todo::{Task, Todo};
-use crate::services::wallpapers;
+use crate::services::{brightness, password, wallpapers};
 use crate::shell::{arrange, desktop};
 use crate::state::{Panel, Panels, focused_output};
 use crate::windows;
@@ -153,7 +153,7 @@ pub const COMMANDS: &[Command] = &[
 
             match (first(words), level(first(words), now)) {
                 ("", _) => return now.to_string(),
-                (_, Some(level)) => Brightness::set(level.max(1)),
+                (_, Some(level)) => brightness::set(level),
                 (_, None) => return String::from("usage: brightness [40|+5|-5]"),
             }
 
@@ -177,16 +177,15 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "screenshot",
-        usage: "screenshot [region|screen|edit|text|code]",
-        does: "take a screenshot, copy text from the screen or read a QR code",
+        usage: "screenshot [region|screen|edit|code]",
+        does: "take a screenshot or read a QR code",
         run: |words| {
             let shot = match first(words) {
                 "" | "region" => Shot::Region,
                 "screen" => Shot::Screen,
                 "edit" => Shot::Edit,
-                "text" => Shot::Text,
                 "code" => Shot::Code,
-                _ => return String::from("usage: screenshot [region|screen|edit|text|code]"),
+                _ => return String::from("usage: screenshot [region|screen|edit|code]"),
             };
 
             capture::screenshot(shot);
@@ -384,7 +383,7 @@ pub const COMMANDS: &[Command] = &[
         usage: "lock",
         does: "lock the screen",
         run: |_| {
-            Lock::start();
+            password::lock();
 
             ok()
         },
@@ -404,8 +403,6 @@ pub const COMMANDS: &[Command] = &[
         usage: "quit",
         does: "stop the shell",
         run: |_| {
-            crate::services::toggles::stop();
-
             Settings::save();
 
             // the reply has to leave before the process does

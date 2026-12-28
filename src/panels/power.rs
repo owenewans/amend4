@@ -1,11 +1,14 @@
 //! Ending the session, or only the shell. The arrow keys and Enter work as well.
 
-use amane::{Center, Column, Key, Lock, Rectangle, Row, Service, children};
+use std::time::Duration;
+
+use amane::{Center, Column, Key, Rectangle, Row, Service, children};
 
 use crate::i18n::t;
 use crate::restart;
 use crate::services::held::shared;
-use crate::services::power_command;
+use crate::services::password;
+use crate::services::session::{Power, power};
 use crate::services::windows::log_out;
 use crate::state::Panels;
 use crate::theme::{Scheme, mix};
@@ -34,22 +37,28 @@ struct Choice {
 }
 
 const CHOICES: [Choice; 6] = [
-    Choice { symbol: icons::LOCK, name: ("Lock", "Блокировка"), act: Lock::start },
+    Choice { symbol: icons::LOCK, name: ("Lock", "Блокировка"), act: password::lock },
     Choice {
         symbol: icons::BEDTIME,
         name: ("Sleep", "Сон"),
         act: || {
-            Lock::start();
-            amane::spawn(&format!("sleep 1; {}", power_command("suspend")));
+            std::thread::spawn(|| {
+                if password::lock_now() {
+                    // the lock screen has to be there before the picture freezes
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+
+                power(Power::Sleep);
+            });
         },
     },
     Choice { symbol: icons::REFRESH, name: ("Restart shell", "Оболочка"), act: restart::again },
     Choice { symbol: icons::LOGOUT, name: ("Log out", "Выход"), act: log_out },
-    Choice { symbol: icons::RESTART_ALT, name: ("Restart", "Перезапуск"), act: || amane::spawn(&power_command("reboot")) },
+    Choice { symbol: icons::RESTART_ALT, name: ("Restart", "Перезапуск"), act: || power(Power::Restart) },
     Choice {
         symbol: icons::POWER_SETTINGS_NEW,
         name: ("Shut down", "Выключение"),
-        act: || amane::spawn(&power_command("poweroff")),
+        act: || power(Power::Off),
     },
 ];
 

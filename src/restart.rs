@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::Settings;
-use crate::services::toggles;
 
 /// Tells the next one when the last ones broke down.
 const BROKE: &str = "AMEND4_BROKE";
@@ -59,8 +58,6 @@ fn replace(broke: &[u64]) -> std::io::Error {
 /// On purpose. What was asked for has to be answered first, so this takes a moment.
 pub fn again() {
     std::thread::spawn(|| {
-        toggles::stop();
-
         Settings::save();
 
         std::thread::sleep(Duration::from_millis(150));

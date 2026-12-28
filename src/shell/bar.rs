@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use amane::{
-    Align, Audio, Battery, Bluetooth, Button, Center, Color, Column, Full, Horizontal, Image, Layer, LayerWindow, Link,
-    Monitor, Network, Notifications, Padding, Parent, Rectangle, Row, Scroll, Stack, Vertical, Widget,
-    Workspaces, Zone, children,
+    Align, Audio, Battery, Bluetooth, Button, Center, Color, Column, Full, Horizontal, Image, Layer, LayerWindow,
+    Monitor, Notifications, Padding, Parent, Rectangle, Row, Scroll, Stack, Vertical, Widget,
+    Zone, children,
 };
 
 use super::{arrange, frame};
@@ -21,6 +21,7 @@ use crate::services::capture::{self, Recording, Shot};
 use crate::services::clock::Clock;
 use crate::services::held::held;
 use crate::services::layout::{self, Layout};
+use crate::services::network::Network;
 use crate::services::player::Media;
 use crate::services::stats::Stats;
 use crate::services::todo::Todo;
@@ -29,7 +30,7 @@ use crate::services::tray::{self, Tray};
 use crate::services::visualizer::Visualizer;
 use crate::services::weather::{self, Weather};
 use crate::services::windows::{Compositor, Windows, compositor};
-use crate::services::{app_icon, own_symbol, window_name};
+use crate::services::{app_icon, own_symbol, window_name, workspaces};
 use crate::panels::control;
 use crate::plugins::scene::{self, Ledge};
 use crate::plugins::{self, Plugins};
@@ -1192,7 +1193,7 @@ fn build(c: &Scheme, output: &str, item: BarItem, room: &Room) -> Vec<Segment> {
                 .label(t("Search", "Поиск"))
                 .opens(c, output, Panel::Launcher),
         ],
-        BarItem::Workspaces => one(workspaces(c, output)),
+        BarItem::Workspaces => one(spaces(c, output)),
         BarItem::ActiveWindow => one(active_window(c, output, room)),
         BarItem::Weather => one(weather_item(c, output)),
         BarItem::Resources => vec![resources(c, output)],
@@ -1266,15 +1267,9 @@ struct Slot {
 
 /// The workspaces of this monitor, plus the empty ones that are always shown.
 fn slots(output: &str, numerals: Numerals, always: u32) -> Vec<Slot> {
-    let workspaces = held::<Workspaces>();
+    let (here, others): (Vec<_>, Vec<_>) = workspaces::list().into_iter().partition(|workspace| workspace.is_on(output));
 
-    let here: Vec<_> = workspaces
-        .list()
-        .iter()
-        .filter(|workspace| workspace.output().is_none_or(|name| name == output))
-        .collect();
-
-    let several = workspaces.list().iter().any(|workspace| workspace.output().is_some_and(|name| name != output));
+    let several = !others.is_empty();
 
     // niri makes workspaces as they are needed, and with several monitors the numbers are shared
     let last = if compositor() == Compositor::Niri || several { 0 } else { always };
@@ -1282,15 +1277,15 @@ fn slots(output: &str, numerals: Numerals, always: u32) -> Vec<Slot> {
     let mut slots: Vec<Slot> = here
         .iter()
         .map(|workspace| Slot {
-            index: workspace.index(),
-            id: Some(workspace.id()),
-            label: workspace.name().filter(|name| name.parse::<u32>().is_err()).map_or_else(
-                || numeral(workspace.index(), numerals),
+            index: workspace.index,
+            id: Some(workspace.id),
+            label: workspace.name.as_ref().filter(|name| name.parse::<u32>().is_err()).map_or_else(
+                || numeral(workspace.index, numerals),
                 |name| name.chars().next().map(String::from).unwrap_or_default(),
             ),
-            active: workspace.active(),
-            used: workspace.windows() > 0,
-            urgent: workspace.urgent(),
+            active: workspace.active,
+            used: workspace.windows > 0,
+            urgent: workspace.urgent,
         })
         .collect();
 
@@ -1315,17 +1310,9 @@ fn numeral(index: u32, numerals: Numerals) -> String {
     }
 }
 
-fn go(id: Option<i64>, index: u32) {
-    match (id, compositor()) {
-        (Some(id), _) => Workspaces::focus(id),
-        (None, Compositor::Sway) => amane::spawn(&format!("swaymsg workspace number {index}")),
-        (None, _) => Workspaces::focus(i64::from(index)),
-    }
-}
-
 /// The workspaces, as marks in one segment. The one in use is a wide pill, the ones with windows
 /// are numbered, and the empty ones are dots.
-fn workspaces(c: &Scheme, output: &str) -> Option<Segment> {
+fn spaces(c: &Scheme, output: &str) -> Option<Segment> {
     let cell = size() - 6.0;
     let wide = cell + 14.0;
 
@@ -1371,7 +1358,7 @@ fn workspaces(c: &Scheme, output: &str) -> Option<Segment> {
             Box::new(strong(slot.label.as_str(), letters(), ink))
         };
 
-        let (target, index) = (slot.id, slot.index);
+        let (target, index, monitor) = (slot.id, slot.index, String::from(output));
 
         let (across, down) = if upright() { (cell, width) } else { (width, cell) };
 
@@ -1390,11 +1377,13 @@ fn workspaces(c: &Scheme, output: &str) -> Option<Segment> {
                         .child(Row::new(vec![mark])),
                 ),
             &id,
-            move || go(target, index),
+            move || workspaces::go(target, index, &monitor),
         )));
     }
 
     let order: Vec<(Option<i64>, u32)> = slots.iter().map(|slot| (slot.id, slot.index)).collect();
+
+    let monitor = String::from(output);
 
     let mut segment = Segment::new(c, format!("{output} workspaces"), strung(cells, 0.0)).scroll(move |scroll| {
         let Some(active) = active else {
@@ -1404,7 +1393,7 @@ fn workspaces(c: &Scheme, output: &str) -> Option<Segment> {
         let next = if scroll.y > 0.0 { active + 1 } else { active.wrapping_sub(1) };
 
         if let Some((id, index)) = order.get(next) {
-            go(*id, *index);
+            workspaces::go(*id, *index, &monitor);
         }
     });
 
@@ -1760,7 +1749,7 @@ fn tray_items(c: &Scheme, output: &str) -> Vec<Segment> {
 /// Network, Bluetooth, sound and battery: one button that opens the switches for all of them.
 fn status(c: &Scheme, output: &str, items: &[BarItem]) -> Option<Segment> {
     let audio = held::<Audio>();
-    let network = held::<Network>();
+    let network = Network::now();
     let bluetooth = held::<Bluetooth>();
     let battery = held::<Battery>();
 
@@ -1770,12 +1759,7 @@ fn status(c: &Scheme, output: &str, items: &[BarItem]) -> Option<Segment> {
     for item in items {
         match item {
             BarItem::Network => {
-                let (symbol, name) = match network.link() {
-                    Link::Wifi => (ui::wifi_icon(network.strength()), network.ssid()),
-                    Link::Wired => (icons::LAN, t("Wired", "Кабель")),
-                    Link::Other => (icons::VPN_KEY, t("Connected", "Есть сеть")),
-                    Link::Offline => (icons::WIFI_OFF, t("Offline", "Нет сети")),
-                };
+                let (symbol, name) = network.looks();
 
                 row.push(Box::new(icon(symbol, sign(), if network.connected() { c.on_surface } else { c.on_surface_variant })));
                 says.push(String::from(name));

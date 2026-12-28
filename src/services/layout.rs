@@ -41,7 +41,8 @@ impl Service for Layout {
                     }
                 }
             }
-            Compositor::Mango | Compositor::Unknown => return,
+            // Jay only tells it along with every key that is pressed
+            Compositor::Mango | Compositor::Jay | Compositor::Unknown => return,
         }
 
         panic!("the compositor's event stream ended");
@@ -67,7 +68,7 @@ impl Layout {
             Compositor::Niri => amane::spawn("niri msg action switch-layout next"),
             Compositor::Sway => amane::spawn("swaymsg input type:keyboard xkb_switch_layout next"),
             Compositor::Hyprland => amane::spawn("hyprctl switchxkblayout current next"),
-            Compositor::Mango | Compositor::Unknown => {}
+            Compositor::Mango | Compositor::Jay | Compositor::Unknown => {}
         }
     }
 }
@@ -118,7 +119,7 @@ fn read() -> Layout {
 
             Layout { names, current }
         }
-        Compositor::Mango | Compositor::Unknown => Layout::default(),
+        Compositor::Mango | Compositor::Jay | Compositor::Unknown => Layout::default(),
     }
 }
 

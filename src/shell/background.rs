@@ -7,14 +7,15 @@ use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Color, Easing, Full, Image, Layer, LayerWindow, Monitor, Parent, Rectangle, Service, Stack, Widget,
-    Workspaces, Zone,
+    Zone,
 };
 
 use crate::config::{Scene, Settings, Transition, Wallpaper, Way};
 use crate::paths;
-use crate::services::held::{held, shared};
+use crate::services::held::shared;
 use crate::services::scenery::{self, Mirror, Rules};
 use crate::services::windows::{Compositor, compositor};
+use crate::services::workspaces;
 use crate::theme::{Scheme, Theme, alpha, luminance, mix};
 use crate::ui::motion;
 
@@ -193,14 +194,10 @@ impl Backdrop {
 
 /// How far the wallpaper has gone along with the workspaces of a monitor, in screens.
 fn travelled(output: &str, step: u8) -> f32 {
-    let workspaces = held::<Workspaces>();
-
-    let index = workspaces
-        .list()
-        .iter()
-        .filter(|workspace| workspace.output().is_none_or(|name| name == output))
-        .find(|workspace| workspace.active())
-        .map_or(1, |workspace| workspace.index());
+    let index = workspaces::list()
+        .into_iter()
+        .find(|workspace| workspace.active && workspace.is_on(output))
+        .map_or(1, |workspace| workspace.index);
 
     let target = index.saturating_sub(1) as f32 * f32::from(step.clamp(5, 100)) / 100.0;
 

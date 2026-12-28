@@ -1,4 +1,4 @@
-//! Screenshots, recordings, text, codes and colours from the screen. The screen is frozen first, so
+//! Screenshots, recordings, codes and colours from the screen. The screen is frozen first, so
 //! what is chosen on it is what was there, and choosing happens in [`crate::shell::capture`].
 
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ use super::marks::{Mark, Tool, render};
 use super::notify::{self, Note};
 use super::places::{Place, places};
 use super::clipboard::Clips;
-use super::{has, pointer, quote, snapshots, windows};
+use super::{codes, has, pointer, snapshots, windows};
 
 /// What the screen was frozen for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -32,7 +32,6 @@ pub enum Shot {
     Region,
     Screen,
     Edit,
-    Text,
     Code,
     Color,
     Record,
@@ -43,7 +42,6 @@ pub enum Shot {
 pub enum Act {
     Copy,
     Save,
-    Text,
     Code,
     Record,
 }
@@ -347,9 +345,7 @@ pub fn screenshot(shot: Shot) {
 /// Does something with the chosen area and lets go of the screen.
 pub fn finish(act: Act) {
     let needed: &[&str] = match act {
-        Act::Copy | Act::Save => &[],
-        Act::Text => &["tesseract"],
-        Act::Code => &["zbarimg"],
+        Act::Copy | Act::Save | Act::Code => &[],
         Act::Record => &["wf-recorder"],
     };
 
@@ -371,7 +367,7 @@ pub fn finish(act: Act) {
             match act {
                 Act::Copy => deliver(&render(&still.frame, area, still.scale(), &capture.marks), still.corners(&area) * still.scale(), true),
                 Act::Save => deliver(&render(&still.frame, area, still.scale(), &capture.marks), still.corners(&area) * still.scale(), false),
-                Act::Text | Act::Code => read(&render(&still.frame, area, still.scale(), &[]), act),
+                Act::Code => read(&render(&still.frame, area, still.scale(), &[])),
                 Act::Record => record(&capture.output, capture.area),
             }
         }
@@ -432,39 +428,19 @@ fn about(title: &str, file: &Path) -> Note {
         .action("folder", t("Show in folder", "Показать в папке"), move || notify::open(&folder))
 }
 
-/// Finds text or a code in a picture and copies it.
-fn read(picture: &Frame, act: Act) {
-    let path = folder().join("read.png");
-
-    if picture.save(&path, true).is_err() {
-        return;
-    }
-
-    let file = quote(&path.to_string_lossy());
-
-    // every language that is installed, apart from the one that only finds the direction of text
-    let command = if act == Act::Text {
-        format!("tesseract {file} - -l \"$(tesseract --list-langs | tail -n +2 | grep -vx osd | paste -sd+)\" 2>/dev/null")
-    } else {
-        format!("zbarimg -q --raw {file}")
-    };
-
-    let found = amane::output(&command);
-    let found = found.trim();
-
-    let _ = std::fs::remove_file(&path);
+/// Finds a QR code in a picture and copies what it says.
+fn read(picture: &Frame) {
+    let found = codes::read(picture);
 
     if found.is_empty() {
-        let nothing = if act == Act::Text { t("No text found", "Текст не найден") } else { t("No code found", "Код не найден") };
-
-        tell(nothing, "");
+        tell(t("No code found", "Код не найден"), "");
 
         return;
     }
 
-    Clips::copy_text(found);
+    Clips::copy_text(&found);
 
-    tell(if act == Act::Text { t("Text copied", "Текст скопирован") } else { t("Code copied", "Код скопирован") }, found);
+    tell(t("Code copied", "Код скопирован"), &found);
 }
 
 /// Copies the colour of a point.

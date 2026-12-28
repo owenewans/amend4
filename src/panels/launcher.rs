@@ -200,13 +200,10 @@ fn commands() -> Vec<Entry> {
         entry(icons::PHOTO_CAMERA, "Screenshot of an area", "Снимок области", || capture::screenshot(Shot::Region)),
         entry(icons::FULLSCREEN, "Screenshot of the screen", "Снимок экрана", || capture::screenshot(Shot::Screen)),
         entry(icons::EDIT, "Screenshot with notes", "Снимок с пометками", || capture::screenshot(Shot::Edit)),
-        entry(icons::DOCUMENT_SCANNER, "Copy text from the screen", "Скопировать текст с экрана", || {
-            capture::screenshot(Shot::Text);
-        }),
         entry(icons::QR_CODE_SCANNER, "Read a QR code", "Прочитать QR-код", || capture::screenshot(Shot::Code)),
         entry(icons::VIDEOCAM, "Record the screen", "Записать экран", || capture::toggle_recording(false)),
         entry(icons::COLORIZE, "Pick a color", "Взять цвет с экрана", capture::pick_color),
-        entry(icons::LOCK, "Lock", "Заблокировать", amane::Lock::start),
+        entry(icons::LOCK, "Lock", "Заблокировать", crate::services::password::lock),
         entry(icons::REFRESH, "Restart shell", "Перезапустить оболочку", crate::restart::again),
         entry(icons::POWER_SETTINGS_NEW, "Power menu", "Меню питания", || panel(Panel::Power)),
     ]
