@@ -206,9 +206,13 @@ fn on_terminal(command: &mut Command) -> io::Result<(OwnedFd, Child)> {
 
     command.stdin(Stdio::from(far.try_clone()?)).stdout(Stdio::from(far.try_clone()?)).stderr(Stdio::from(far));
 
-    // SAFETY: both calls are allowed between fork and exec, and neither needs memory
+    // SAFETY: these calls are allowed between fork and exec, and none of them needs memory
     unsafe {
         command.pre_exec(|| {
+            // the su of shadow lets go of the terminal once the password fits, when it is built
+            // without pam. The terminal is all its own, so the system hangs up on it for that
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+
             // some open /dev/tty instead of reading what they were given
             if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                 return Err(io::Error::last_os_error());
@@ -439,6 +443,17 @@ mod tests {
         assert_eq!(ask(&mut asking(), Some("open")), Answer::Wrong);
         assert_eq!(ask(&mut asking(), Some("")), Answer::Wrong);
         assert_eq!(ask(&mut asking(), Some("no\nopen sesame")), Answer::Wrong);
+    }
+
+    #[test]
+    fn letting_go_of_the_terminal_is_no_wrong_password() {
+        let mut command = Command::new("sh");
+
+        // what the system does to the one the terminal belongs to
+        command.args(["-c", "stty -echo; read -r word; kill -HUP $$; [ \"$word\" = 'open sesame' ]"]);
+
+        assert_eq!(ask(&mut command, Some("open sesame")), Answer::Right);
+        assert_eq!(ask(&mut command, Some("open")), Answer::Wrong);
     }
 
     #[test]
