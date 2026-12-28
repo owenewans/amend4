@@ -1,6 +1,9 @@
 //! Choosing something on the frozen screen: an area, a window or a colour, and drawing on it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use amane::{
@@ -10,14 +13,14 @@ use amane::{
 
 use crate::config::Settings;
 use crate::i18n::t;
-use crate::services::capture::{Act, Capture, Shot, Still, finish, take_color};
+use crate::services::capture::{Act, Capture, FOUND, Shot, Still, finish, take_color};
 use crate::services::frames::Area;
 use crate::services::held::held;
 use crate::services::marks::{Mark, Tool, smooth, tiles};
 use crate::services::window_name;
 use crate::theme::{Scheme, Theme, alpha};
 use crate::ui::grip::{self, Release};
-use crate::ui::motion::{self, QUICK, STEADY, glide, spring};
+use crate::ui::motion::{self, QUICK, STEADY, glide, glide_from, spring};
 use crate::ui::{self, BODY, Items, SMALL, at, icon, icons, joined, lit, squeezed, strong, tap, width_of};
 
 const NEW: &str = "cut new";
@@ -39,13 +42,157 @@ fn ink(index: usize) -> Color {
 thread_local! {
     /// When the area was last clicked, to know a second click.
     static CLICKED: Cell<Option<Instant>> = const { Cell::new(None) };
+
+    /// The hole in the shade of each monitor.
+    static HOLES: RefCell<HashMap<String, Cover>> = RefCell::default();
+}
+
+/// Milliseconds for the shade to close in from the edges of the screen.
+const COVERS: u64 = 420;
+
+/// What the shade leaves free.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Hole {
+    area: Area,
+    radius: f32,
+}
+
+impl Hole {
+    fn whole((width, height): (f32, f32)) -> Self {
+        Self { area: Area::new(0.0, 0.0, width, height), radius: 0.0 }
+    }
+
+    /// One that has closed.
+    fn point(point: Point) -> Self {
+        Self { area: Area::new(point.x, point.y, 0.0, 0.0), radius: 0.0 }
+    }
+
+    /// This one on its way to another. It gets round where it closes or opens.
+    fn towards(self, to: Self, part: f32) -> Self {
+        let mix = |from: f32, to: f32| from + (to - from) * part;
+
+        let (one, other) = (self.area, to.area);
+
+        let area = Area::new(
+            mix(one.x, other.x),
+            mix(one.y, other.y),
+            mix(one.width, other.width),
+            mix(one.height, other.height),
+        );
+
+        let half = area.width.min(area.height) / 2.0;
+
+        let closed = |hole: &Self| hole.area.width <= 0.0 || hole.area.height <= 0.0;
+
+        let radius = |hole: &Self| if closed(hole) { half } else { hole.radius };
+
+        Self { area, radius: mix(radius(&self), radius(&to)).clamp(0.0, half) }
+    }
+}
+
+/// What the hole is there for.
+#[derive(Clone, Copy, PartialEq)]
+enum Free {
+    Nothing,
+    Offered,
+    Chosen,
+}
+
+struct Cover {
+    /// The picture it lies on, which is another one every time.
+    still: PathBuf,
+    free: Free,
+    from: Hole,
+    now: Hole,
+    /// How often it was for something else, to begin a new way each time.
+    turn: u32,
+    /// Whether the picture was drawn once.
+    begun: bool,
+}
+
+/// The hole on its way from what was free before to what is now, and how far it has come. It begins
+/// as large as the screen, so the shade comes in from the edges.
+fn cover(output: &str, still: &Still, area: Option<Area>, free: Free) -> (Hole, f32) {
+    let goal = match area {
+        Some(area) => Hole { area, radius: still.corners(&area) },
+        None => Hole::point(grip::pointer().unwrap_or(middle(still.size))),
+    };
+
+    HOLES.with_borrow_mut(|holes| {
+        let whole = Hole::whole(still.size);
+
+        let cover = holes.entry(String::from(output)).or_insert_with(|| Cover { still: PathBuf::new(), free, from: whole, now: whole, turn: 0, begun: false });
+
+        let is_new = cover.still != still.path;
+
+        if is_new || cover.free != free {
+            motion::forget_all(&format!("cut cover {output} "));
+
+            *cover = Cover {
+                still: still.path.clone(),
+                free,
+                from: if is_new { whole } else { cover.now },
+                now: cover.now,
+                turn: if is_new { 0 } else { cover.turn + 1 },
+                begun: !is_new,
+            };
+        }
+
+        // the first frame takes long, with a picture as large as the screen to hand over
+        if !cover.begun {
+            cover.begun = true;
+            cover.now = whole;
+
+            motion::moves();
+            amane::request_frame();
+
+            return (whole, 0.0);
+        }
+
+        let part = glide_from(format!("cut cover {output} {}", cover.turn), 0.0, 1.0, if cover.turn == 0 { COVERS } else { STEADY });
+
+        cover.now = cover.from.towards(goal, part);
+
+        (cover.now, part)
+    })
+}
+
+fn middle((width, height): (f32, f32)) -> Point {
+    Point { x: width / 2.0, y: height / 2.0 }
+}
+
+/// The shade going back to the edges, after the screen was let go of.
+fn uncover(monitor: &Monitor, part: Option<f32>) -> LayerWindow {
+    let Some(part) = part else {
+        HOLES.with_borrow_mut(|holes| holes.remove(&monitor.name));
+
+        return super::away("amend4-capture", Layer::Overlay);
+    };
+
+    let size = (monitor.width as f32, monitor.height as f32);
+
+    let from = HOLES.with_borrow(|holes| holes.get(&monitor.name).map(|cover| cover.now)).unwrap_or(Hole::point(middle(size)));
+
+    let mut layers: Items = Vec::new();
+
+    shade(&mut layers, from.towards(Hole::whole(size), motion::effects(part)), size);
+
+    LayerWindow::new()
+        .width(Full)
+        .height(Full)
+        .layer(Layer::Overlay)
+        .space(Zone::Ignore)
+        .namespace("amend4-capture")
+        .keyboard(Keyboard::None)
+        .click_through()
+        .child(Stack::new(layers).width(size.0).height(size.1))
 }
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
     let capture = Capture::read();
 
     let Some(still) = capture.stills.get(&monitor.name) else {
-        return super::away("amend4-capture", Layer::Overlay);
+        return uncover(monitor, capture.leaving(&monitor.name));
     };
 
     let chosen_here = capture.output == monitor.name;
@@ -60,15 +207,21 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .on_key(key);
 
     // nothing may change on the screen before the picture of it is there to cover it
+    let (width, height) = still.size;
+
+    if grip::pointer().is_some() {
+        FOUND.store(true, Ordering::Relaxed);
+    }
+
     if !Image::loaded(&still.path) {
-        return window.child(ui::space(1.0, 1.0));
+        // but the pointer is told of already, for the shade to know where to go
+        return window.child(grip::ground(Rectangle::new().width(width).height(height), |_| {}));
     }
 
     let c = Theme::colors();
 
-    let come = motion::effects(capture.shown.value());
-
-    let (width, height) = still.size;
+    // from when it can be seen: the picture takes a while to be there
+    let coming = || glide_from(format!("cut come {}", still.path.display()), 0.0, 1.0, STEADY);
 
     let mut layers: Items = Vec::new();
 
@@ -80,7 +233,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         layers.push(Box::new(picture));
 
         if let Some(point) = grip::pointer() {
-            layers.push(Box::new(loupe(&c, still, point).opacity(come)));
+            layers.push(Box::new(loupe(&c, still, point).opacity(coming())));
         }
 
         let ground = Rectangle::new().width(width).height(height);
@@ -144,7 +297,17 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         }
     };
 
-    shade(&mut layers, area.or(shown), still, 0.5 * come);
+    let free = match (area, shown) {
+        (Some(_), _) => Free::Chosen,
+        (None, Some(_)) => Free::Offered,
+        (None, None) => Free::Nothing,
+    };
+
+    let (hole, there) = cover(&monitor.name, still, area.or(shown), free);
+
+    shade(&mut layers, hole, still.size);
+
+    let come = if hole == Hole::whole(still.size) && there <= 0.0 { 0.0 } else { coming() };
 
     match (area, offered.zip(shown)) {
         (Some(area), _) => frame(&mut layers, &c, area, still, !drawing),
@@ -159,10 +322,10 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
                     .fill(alpha(bright(&c).0, 0.12))
                     .border(3.0, bright(&c).0)
                     .translate(x, y)
-                    .opacity(come),
+                    .opacity(there),
             ));
 
-            layers.push(Box::new(named(&c, place)));
+            layers.push(Box::new(named(&c, place).opacity(there)));
         }
         (None, None) if !drawing => cross(&mut layers, &c, still),
         _ => {}
@@ -377,17 +540,15 @@ fn key(key: Key) {
     }
 }
 
-/// Darkens everything around an area, or all of it.
-fn shade(layers: &mut Items, area: Option<Area>, still: &Still, depth: f32) {
-    let (width, height) = still.size;
+/// Darkens everything but the hole.
+fn shade(layers: &mut Items, Hole { area, radius }: Hole, (width, height): (f32, f32)) {
+    let dark = Color::rgba(0, 0, 0, 128);
 
-    let dark = Color::rgba(0, 0, 0, (255.0 * depth) as u8);
-
-    let Some(area) = area else {
+    if area.width < 1.0 || area.height < 1.0 {
         layers.push(Box::new(Rectangle::new().width(width).height(height).fill(dark)));
 
         return;
-    };
+    }
 
     // one border wide enough to reach every edge leaves no seams around the round corners
     let wide = width.max(height);
@@ -396,7 +557,7 @@ fn shade(layers: &mut Items, area: Option<Area>, still: &Still, depth: f32) {
         Rectangle::new()
             .width(area.width + wide * 2.0)
             .height(area.height + wide * 2.0)
-            .radius(still.corners(&area) + wide)
+            .radius(radius + wide)
             .border(wide, dark)
             .translate(area.x - wide, area.y - wide),
     ));

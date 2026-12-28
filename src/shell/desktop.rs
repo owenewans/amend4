@@ -3,11 +3,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Battery, Button, Cap, Center, Color, Column, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin,
-    Monitor, Padding, Parent, Path, Rectangle, Row, Service, Shape as _, Stack, Start, Vertical, Weight, Widget, Workspaces,
+    Monitor, Padding, Parent, Path, Point, Rectangle, Row, Service, Shape as _, Stack, Start, Vertical, Weight, Widget, Workspaces,
     Zone, children, window_size,
 };
 
@@ -27,7 +27,7 @@ use crate::services::weather::{self, Weather};
 use crate::shell::background::Backdrop;
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme, alpha, luminance, mix, parse_hex};
-use crate::ui::motion::STEADY;
+use crate::ui::motion::{QUICK, STEADY};
 use crate::ui::sky::sky;
 use crate::ui::surface::{self, Spot, mounted};
 use crate::ui::{self, BODY, Items, Look, digits, SMALL, TITLE, icon, icons, load_ring, strong, tap, text};
@@ -37,6 +37,9 @@ const GAP: f32 = 20.0;
 
 /// Between the cards of one widget.
 const TIGHT: f32 = 12.0;
+
+/// From the edges of the screen to where widgets usually stand, and to the first line of the grid.
+const EDGE: f32 = 24.0;
 
 /// How close an edge has to come before it snaps.
 const REACH: f32 = 10.0;
@@ -58,6 +61,7 @@ const TILES: f32 = 340.0;
 pub struct Editing {
     pub active: bool,
     shown: Animation,
+    since: Option<Instant>,
     after: Option<fn()>,
 }
 
@@ -65,7 +69,7 @@ shared!(Editing, Room, Song);
 
 impl Service for Editing {
     fn new() -> Self {
-        Self { active: false, shown: ui::motion::animation(STEADY), after: None }
+        Self { active: false, shown: ui::motion::animation(STEADY), since: None, after: None }
     }
 
     fn listen() {}
@@ -73,6 +77,10 @@ impl Service for Editing {
 
 pub fn set_editing(active: bool) {
     let mut editing = Editing::write();
+
+    if editing.active != active {
+        editing.since = Some(Instant::now());
+    }
 
     editing.active = active;
     editing.shown.to(if active { 1.0 } else { 0.0 });
@@ -84,6 +92,43 @@ pub fn set_editing(active: bool) {
     if let Some(after) = after.filter(|_| !active) {
         after();
     }
+}
+
+/*
+ * widgets that move are drawn by the desktop while they are arranged and by their own windows
+ * otherwise. who had them goes on until the other has really drawn them, or they would be gone
+ * for a moment in between
+ */
+impl Editing {
+    fn hands_over(&self) -> bool {
+        const LONGEST: Duration = Duration::from_secs(1);
+
+        self.since.is_some_and(|since| since.elapsed() < LONGEST)
+    }
+}
+
+/// How many frames it takes until something is on the screen for sure.
+const ENOUGH: u32 = 3;
+
+thread_local! {
+    /// How many frames somebody has drawn since it was their turn.
+    static DRAWN: RefCell<HashMap<String, u32>> = RefCell::default();
+}
+
+fn drawn(who: &str) -> bool {
+    DRAWN.with_borrow(|drawn| drawn.get(who).is_some_and(|frames| *frames >= ENOUGH))
+}
+
+fn note_drawn(who: &str, its_turn: bool) {
+    DRAWN.with_borrow_mut(|drawn| {
+        if its_turn {
+            let frames = drawn.entry(String::from(who)).or_default();
+
+            *frames = (*frames + 1).min(ENOUGH);
+        } else {
+            drawn.remove(who);
+        }
+    });
 }
 
 /// Goes back to where the widgets were set to be arranged from.
@@ -137,6 +182,48 @@ impl Area {
     }
 }
 
+/// The lines of the grid along one side of the screen, evenly from edge to edge. The one in the
+/// middle is there too when they are an even number apart.
+fn lines(length: f32, step: f32) -> Vec<f32> {
+    let room = (length - EDGE * 2.0).max(1.0);
+
+    let count = (room / step.max(8.0)).round().max(1.0);
+
+    (0..=count as usize).map(|index| (EDGE + room * index as f32 / count).round()).collect()
+}
+
+/// The grid on the desktop, and in the accent the lines that the widget in hand stands on.
+fn grid(c: &Scheme, step: f32, screen: (f32, f32), held: Option<Area>, amount: f32) -> Stack {
+    let (width, height) = screen;
+
+    let mut parts: Items = vec![Box::new(Rectangle::new().width(width).height(height).fill(alpha(Color::rgb(0, 0, 0), 0.32 * amount)))];
+
+    let on = |line: f32, start: f32, size: f32| (line - start).abs() < 0.6 || (line - start - size).abs() < 0.6;
+
+    let mut line = |x: f32, y: f32, wide: f32, tall: f32, lit: bool| {
+        let (color, thick) = if lit { (alpha(c.primary, 0.9 * amount), 2.0) } else { (alpha(Color::rgb(255, 255, 255), 0.2 * amount), 1.0) };
+
+        let (wide, tall) = (if wide < 1.5 { thick } else { wide }, if tall < 1.5 { thick } else { tall });
+
+        parts.push(Box::new(Rectangle::new().width(wide).height(tall).fill(color).translate(x, y)));
+    };
+
+    let (columns, rows) = (lines(width, step), lines(height, step));
+
+    // the lit ones last, so nothing crosses them
+    for lit in [false, true] {
+        for &x in columns.iter().filter(|&&x| held.is_some_and(|area| on(x, area.x, area.width)) == lit) {
+            line(x, 0.0, 1.0, height, lit);
+        }
+
+        for &y in rows.iter().filter(|&&y| held.is_some_and(|area| on(y, area.y, area.height)) == lit) {
+            line(0.0, y, width, 1.0, lit);
+        }
+    }
+
+    Stack::new(parts)
+}
+
 pub fn view(monitor: &Monitor) -> LayerWindow {
     let c = Theme::colors();
     let editing = Editing::read();
@@ -159,15 +246,44 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     note_ledges(&monitor.name, if editing.active { &[] } else { &areas });
 
+    let amount = editing.shown.value();
+
+    note_drawn(&monitor.name, editing.active);
+
+    if editing.hands_over() {
+        ui::motion::once_more();
+    }
+
+    let step = settings.config.widget_grid.on.then_some(settings.config.widget_grid.step);
+
+    if let Some(step) = step.filter(|_| amount > 0.0) {
+        let held = DRAG.with_borrow(|drag| {
+            let drag = drag.as_ref()?;
+
+            areas.iter().find(|placed| placed.kind == drag.kind).map(|placed| Area { x: drag.at.0, y: drag.at.1, ..placed.area })
+        });
+
+        layers.push(Box::new(grid(&c, step, (width, height), held, amount)));
+    }
+
+    let busy = DRAG.with_borrow(Option::is_some) || PULL.with_borrow(Option::is_some);
+
+    let mut arranged: Vec<(Placed, Anchor)> = Vec::new();
+
     for &Placed { kind, mut area, scale } in &areas {
         // while they are not being moved, these have windows of their own
-        if moves(kind) && !editing.active {
+        if moves(kind) && !editing.active && (!editing.hands_over() || drawn(&format!("{} {kind:?}", monitor.name))) {
             continue;
         }
 
         let dragged = DRAG.with_borrow(|drag| drag.as_ref().filter(|drag| drag.kind == kind).map(|drag| drag.at));
 
-        let mut held = dragged.is_some();
+        // from line to line it glides, and without them it is where the pointer is
+        let mut time = match (dragged, step) {
+            (None, _) => STEADY,
+            (Some(_), Some(_)) => QUICK,
+            (Some(_), None) => 0,
+        };
 
         if let Some((x, y)) = dragged {
             (area.x, area.y) = (x, y);
@@ -175,26 +291,25 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
         let anchor = settings.config.widgets.iter().find(|placement| placement.kind == kind).map_or(Anchor::TopLeft, |placement| placement.anchor);
 
-        if let Some(size) = PULL.with_borrow(|pull| pull.as_ref().filter(|pull| pull.kind == kind).map(|pull| pull.size)) {
+        let pulled_to = PULL.with_borrow(|pull| pull.as_ref().filter(|pull| pull.kind == kind).map(|pull| pull.size));
+
+        if let Some(size) = pulled_to {
             area = pulled(area, size, anchor);
-            held = true;
+            time = if step.is_some() { QUICK } else { 0 };
         }
 
-        let area = travelling(&monitor.name, kind, area, held);
+        let area = travelling(&monitor.name, kind, area, time);
 
         let body = build(&c, kind, scale, area, monitor, (width, height), false);
 
         let mut layered: Items = vec![Box::new(body)];
 
         if editing.active {
-            let others: Vec<Area> = areas.iter().filter(|other| other.kind != kind).map(|other| other.area).collect();
+            let color = if !busy || dragged.is_some() || pulled_to.is_some() { c.primary } else { alpha(c.primary, 0.4) };
 
-            layered.push(Box::new(handle(&c, kind, area, others, (width, height))));
-            layered.push(Box::new(controls(&c, kind, (area.width, area.height), anchor, &settings.config)));
+            layered.push(Box::new(Rectangle::new().width(area.width).height(area.height).radius(28.0).border(2.0, color)));
 
-            if stretches(kind, &settings.config) {
-                layered.push(Box::new(corner(&c, kind, area, anchor, scale, &settings.config)));
-            }
+            arranged.push((Placed { kind, area, scale }, anchor));
         }
 
         layers.push(Box::new(
@@ -206,10 +321,47 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         ));
     }
 
-    let amount = editing.shown.value();
+    /*
+     * amane counts letting go only over the thing that was pressed, by its place among the others.
+     * so what is held covers the whole screen, and nothing is left that would lie on top of it
+     */
+    for &(Placed { kind, area, scale }, anchor) in &arranged {
+        let is_held = DRAG.with_borrow(|drag| drag.as_ref().is_some_and(|drag| drag.kind == kind));
+        let is_pulled = PULL.with_borrow(|pull| pull.as_ref().is_some_and(|pull| pull.kind == kind));
 
-    if amount > 0.0 {
-        layers.push(Box::new(toolbar(&c, &settings.config.widgets, width, amount)));
+        let others: Vec<Area> = areas.iter().filter(|other| other.kind != kind).map(|other| other.area).collect();
+
+        let mut layered: Items = vec![Box::new(handle(kind, area, others, (width, height), step, is_held))];
+
+        if !is_held {
+            let opacity = if busy { 0.0 } else { 1.0 };
+
+            layered.push(Box::new(controls(&c, kind, (area.width, area.height), anchor, &settings.config).opacity(opacity)));
+
+            if stretches(kind, &settings.config) {
+                let corner = corner(&c, kind, area, anchor, scale, (width, height), &settings.config, is_pulled);
+
+                layered.push(Box::new(corner.opacity(if is_pulled { 1.0 } else { opacity })));
+            }
+        }
+
+        layers.push(Box::new(
+            Rectangle::new().width(area.width).height(area.height).translate(area.x, area.y).child(Stack::new(layered)),
+        ));
+
+        if is_held || is_pulled {
+            break;
+        }
+    }
+
+    if busy {
+        ui::motion::put("widgets toolbar", 0.0);
+    }
+
+    if amount > 0.0 && !busy {
+        let back = ui::motion::glide("widgets toolbar", 1.0, QUICK);
+
+        layers.push(Box::new(toolbar(&c, &settings.config.widgets, step.is_some(), width, amount * back)));
     }
 
     let typing = areas.iter().any(|placed| placed.kind == WidgetKind::Todo);
@@ -393,16 +545,36 @@ fn alone(monitor: &Monitor, kind: WidgetKind, namespace: &'static str) -> LayerW
 
     let screen = Room::read().0.get(&monitor.name).copied();
 
-    let placed = screen.filter(|_| !Editing::read().active).and_then(|screen| {
+    let placed = screen.and_then(|screen| {
         let areas = areas(&settings.config, screen, false);
 
         areas.into_iter().find(|placed| placed.kind == kind).map(|placed| (placed, screen))
     });
 
-    // the last place is kept for as long as it takes to fade away there
     let name = format!("{} {kind:?}", monitor.name);
 
-    let here = ui::motion::glide_from(format!("alone {name}"), 0.0, if placed.is_some() { 1.0 } else { 0.0 }, ui::motion::QUICK);
+    let id = format!("alone {name}");
+
+    let editing = Editing::read();
+
+    if editing.active {
+        ui::motion::put(&id, if placed.is_some() { 1.0 } else { 0.0 });
+
+        if !editing.hands_over() || drawn(&monitor.name) {
+            note_drawn(&name, false);
+
+            LAST.with_borrow_mut(|last| last.remove(&name));
+
+            return super::away(namespace, Layer::Bottom);
+        }
+    }
+
+    if editing.hands_over() {
+        ui::motion::once_more();
+    }
+
+    // the last place is kept for as long as it takes to fade away there
+    let here = ui::motion::glide_from(id, 0.0, if placed.is_some() { 1.0 } else { 0.0 }, QUICK);
 
     let placed = LAST.with_borrow_mut(|last| match placed {
         Some(now) => {
@@ -410,7 +582,7 @@ fn alone(monitor: &Monitor, kind: WidgetKind, namespace: &'static str) -> LayerW
 
             Some(now)
         }
-        None if here <= 0.0 || Editing::read().active => last.remove(&name).and(None),
+        None if here <= 0.0 => last.remove(&name).and(None),
         None => last.get(&name).copied(),
     });
 
@@ -418,7 +590,12 @@ fn alone(monitor: &Monitor, kind: WidgetKind, namespace: &'static str) -> LayerW
         return super::away(namespace, Layer::Bottom);
     };
 
-    let area = travelling(&monitor.name, kind, area, false);
+    let area = travelling(&monitor.name, kind, area, STEADY);
+
+    // it was one pixel small until now, and that is what still is on the screen
+    if window_size().0 >= area.width - 1.0 {
+        note_drawn(&name, true);
+    }
 
     let c = Theme::colors();
 
@@ -442,18 +619,18 @@ thread_local! {
     static LAST: RefCell<HashMap<String, (Placed, (f32, f32))>> = RefCell::default();
 }
 
-/// A widget on its way to another place. What is in hand is there at once, and goes on from there.
-fn travelling(output: &str, kind: WidgetKind, area: Area, held: bool) -> Area {
+/// A widget on its way to another place, in this many milliseconds.
+fn travelling(output: &str, kind: WidgetKind, area: Area, time: u64) -> Area {
     let part = |name: &str, value: f32, moves: bool| {
         let id = format!("desk {output} {kind:?} {name}");
 
-        if held || !moves {
+        if time == 0 || !moves {
             ui::motion::put(&id, value);
 
             return value;
         }
 
-        ui::motion::glide(id, value, STEADY)
+        ui::motion::glide(id, value, time)
     };
 
     // these can be drawn at any size, the others would run over their edges on the way
@@ -548,14 +725,27 @@ fn arrange(wish: Area, screen: (f32, f32), before: &[Placed]) -> Option<Area> {
         .min_by(|one, other| far(one).total_cmp(&far(other)))
 }
 
-fn handle(c: &Scheme, kind: WidgetKind, area: Area, others: Vec<Area>, screen: (f32, f32)) -> Rectangle {
-    Rectangle::new()
-        .width(area.width)
-        .height(area.height)
-        .radius(28.0)
-        .border(2.0, c.primary)
-        .cursor(Grab)
+/// How far what is held reaches to every side.
+const FAR: f32 = 10_000.0;
+
+/// Something to take hold of, and how much further than its place it begins.
+fn hold(content: Rectangle, (x, y, width, height): (f32, f32, f32, f32), held: bool) -> (Rectangle, f32) {
+    let far = if held { FAR } else { 0.0 };
+
+    let place = Rectangle::new().width(width + far * 2.0).height(height + far * 2.0).translate(x - far, y - far).cursor(Grab);
+
+    (place.child(Stack::new(children![ui::at(far, far, content)])), far)
+}
+
+fn handle(kind: WidgetKind, area: Area, others: Vec<Area>, screen: (f32, f32), step: Option<f32>, held: bool) -> Rectangle {
+    let content = Rectangle::new().width(area.width).height(area.height);
+
+    let (place, far) = hold(content, (0.0, 0.0, area.width, area.height), held);
+
+    place
         .on_drag(move |point| {
+            let point = Point { x: point.x - far, y: point.y - far };
+
             DRAG.with_borrow_mut(|drag| {
                 let grab = match drag {
                     Some(drag) if drag.kind == kind => drag.grab,
@@ -566,7 +756,7 @@ fn handle(c: &Scheme, kind: WidgetKind, area: Area, others: Vec<Area>, screen: (
 
                 let moved = Area { x: free.0, y: free.1, ..area };
 
-                *drag = Some(Drag { kind, grab, at: snap(moved, &others, screen) });
+                *drag = Some(Drag { kind, grab, at: snap(moved, &others, screen, step) });
             });
         })
         .on_click(move |_| {
@@ -603,11 +793,13 @@ fn pulled(area: Area, (width, height): (f32, f32), anchor: Anchor) -> Area {
 }
 
 /// The corner a widget is pulled by, across from the one it is held at.
-fn corner(c: &Scheme, kind: WidgetKind, area: Area, anchor: Anchor, scale: f32, config: &Config) -> Rectangle {
+fn corner(c: &Scheme, kind: WidgetKind, area: Area, anchor: Anchor, scale: f32, screen: (f32, f32), config: &Config, held: bool) -> Rectangle {
     const SIZE: f32 = 32.0;
 
     let left = matches!(anchor, Anchor::TopLeft | Anchor::BottomLeft);
     let top = matches!(anchor, Anchor::TopLeft | Anchor::TopRight);
+
+    let step = config.widget_grid.on.then_some(config.widget_grid.step);
 
     let square = config.clock.look == ClockLook::Hands;
     let below = if config.clock.date { DATE * scale } else { 0.0 };
@@ -618,25 +810,37 @@ fn corner(c: &Scheme, kind: WidgetKind, area: Area, anchor: Anchor, scale: f32, 
     // arrows along the way it goes
     let turn = if left == top { 90.0 } else { 0.0 };
 
-    Rectangle::new()
+    let sign = Rectangle::new()
         .width(SIZE)
         .height(SIZE)
         .radius(Full)
         .fill(c.primary)
         .align_child(Center, Center)
-        .translate(x, y)
-        .cursor(Grab)
+        .child(ui::boxed(18.0, 18.0, icon(icons::OPEN_IN_FULL, 18.0, c.on_primary)).rotate(turn));
+
+    let (place, far) = hold(sign, (x, y, SIZE, SIZE), held);
+
+    place
         .on_drag(move |point| {
+            let point = Point { x: point.x - far, y: point.y - far };
+
             PULL.with_borrow_mut(|pull| {
                 let grab = match pull {
                     Some(pull) if pull.kind == kind => pull.grab,
                     _ => (point.x, point.y),
                 };
 
-                let more = |by: f32, forward: bool| if forward { by } else { -by };
+                // the side that is pulled goes from line to line
+                let side = |start: f32, size: f32, by: f32, forward: bool, length: f32| {
+                    let at = if forward { start + size + by } else { start + by };
 
-                let mut width = (area.width + more(point.x - grab.0, left)).clamp(120.0 * scale, 1600.0);
-                let mut height = (area.height - below + more(point.y - grab.1, top)).clamp(70.0 * scale, 1200.0);
+                    let at = step.map_or(at, |step| closest(at, &lines(length, step)).unwrap_or(at));
+
+                    if forward { at - start } else { start + size - at }
+                };
+
+                let mut width = side(area.x, area.width, point.x - grab.0, left, screen.0).clamp(120.0 * scale, 1600.0);
+                let mut height = (side(area.y, area.height, point.y - grab.1, top, screen.1) - below).clamp(70.0 * scale, 1200.0);
 
                 if square {
                     (width, height) = (width.max(height), width.max(height));
@@ -658,13 +862,17 @@ fn corner(c: &Scheme, kind: WidgetKind, area: Area, anchor: Anchor, scale: f32, 
                 }
             });
         })
-        .child(ui::boxed(18.0, 18.0, icon(icons::OPEN_IN_FULL, 18.0, c.on_primary)).rotate(turn))
 }
 
-/// Lines a dragged widget up with the edges of the screen and of the other widgets.
-fn snap(area: Area, others: &[Area], screen: (f32, f32)) -> (f32, f32) {
-    let mut columns = vec![GAP, screen.0 - area.width - GAP, (screen.0 - area.width) / 2.0];
-    let mut rows = vec![GAP, screen.1 - area.height - GAP, (screen.1 - area.height) / 2.0];
+fn closest(value: f32, lines: &[f32]) -> Option<f32> {
+    lines.iter().copied().min_by(|first, second| (first - value).abs().total_cmp(&(second - value).abs()))
+}
+
+/// Lines a dragged widget up with the edges of the screen and of the other widgets, or else with
+/// the grid, by whichever of its sides is closer to a line.
+fn snap(area: Area, others: &[Area], screen: (f32, f32), step: Option<f32>) -> (f32, f32) {
+    let mut columns = vec![EDGE, screen.0 - area.width - EDGE, (screen.0 - area.width) / 2.0];
+    let mut rows = vec![EDGE, screen.1 - area.height - EDGE, (screen.1 - area.height) / 2.0];
 
     for other in others {
         columns.extend([
@@ -682,19 +890,21 @@ fn snap(area: Area, others: &[Area], screen: (f32, f32)) -> (f32, f32) {
         ]);
     }
 
-    let nearest = |value: f32, lines: &[f32]| {
-        lines
-            .iter()
-            .copied()
-            .filter(|line| (line - value).abs() < REACH)
-            .min_by(|first, second| (first - value).abs().total_cmp(&(second - value).abs()))
-            .unwrap_or(value)
+    let nearest = |value: f32, near: &[f32], size: f32, length: f32| {
+        let most = (length - size).max(0.0);
+
+        let found = closest(value, near).filter(|line| (line - value).abs() < REACH).or_else(|| {
+            let lines = lines(length, step?);
+
+            let starts: Vec<f32> = lines.iter().flat_map(|line| [*line, line - size]).filter(|start| (0.0..=most).contains(start)).collect();
+
+            closest(value, &starts)
+        });
+
+        found.unwrap_or(value).clamp(0.0, most)
     };
 
-    (
-        nearest(area.x, &columns).clamp(0.0, (screen.0 - area.width).max(0.0)),
-        nearest(area.y, &rows).clamp(0.0, (screen.1 - area.height).max(0.0)),
-    )
+    (nearest(area.x, &columns, area.width, screen.0), nearest(area.y, &rows, area.height, screen.1))
 }
 
 /// Remembers a place as a distance from the corner it is closest to.
@@ -743,7 +953,7 @@ pub fn toggle_widget(kind: WidgetKind) {
     });
 }
 
-fn toolbar(c: &Scheme, widgets: &[Placement], width: f32, amount: f32) -> Rectangle {
+fn toolbar(c: &Scheme, widgets: &[Placement], lined: bool, width: f32, amount: f32) -> Rectangle {
     let mut row: Items = Vec::new();
 
     for placement in widgets.iter().filter(|placement| exists(placement.kind)) {
@@ -763,6 +973,12 @@ fn toolbar(c: &Scheme, widgets: &[Placement], width: f32, amount: f32) -> Rectan
     }
 
     row.push(Box::new(ui::space(10.0, 1.0)));
+
+    let (symbol, look) = if lined { (icons::GRID_ON, Look::Tonal) } else { (icons::GRID_OFF, Look::Plain) };
+
+    row.push(Box::new(ui::icon_button(c, "widgets grid", symbol, 38.0, look, || {
+        Settings::change(|config| config.widget_grid.on = !config.widget_grid.on);
+    })));
 
     row.push(Box::new(ui::button(c, "widgets reset", None, t("Reset", "Сбросить"), Look::Plain, || {
         Settings::change(|config| {
@@ -1427,6 +1643,29 @@ mod tests {
         let other = Area { x: 100.0, y: 100.0, width: 200.0, height: 100.0 };
         let moved = Area { x: 300.0 + GAP - 6.0, y: 95.0, width: 50.0, height: 50.0 };
 
-        assert_eq!(snap(moved, &[other], SCREEN), (300.0 + GAP, 100.0));
+        assert_eq!(snap(moved, &[other], SCREEN, None), (300.0 + GAP, 100.0));
+
+        // a neighbour that is close counts for more than the grid
+        assert_eq!(snap(moved, &[other], SCREEN, Some(48.0)), (300.0 + GAP, 100.0));
+    }
+
+    #[test]
+    fn the_grid_goes_from_edge_to_edge() {
+        for (length, step) in [(1920.0, 48.0), (1037.0, 48.0), (1366.0, 100.0), (300.0, 500.0)] {
+            let lines = lines(length, step);
+
+            assert_eq!((lines[0], lines[lines.len() - 1]), (EDGE, length - EDGE));
+        }
+    }
+
+    #[test]
+    fn on_the_grid_one_side_is_always_on_a_line() {
+        let lines = lines(1920.0, 48.0);
+
+        for x in [0.0, 131.0, 700.0, 1405.0, 1600.0] {
+            let at = snap(Area { x, y: 0.0, width: 317.0, height: 90.0 }, &[], (1920.0, 1080.0), Some(48.0)).0;
+
+            assert!(lines.contains(&at) || lines.contains(&(at + 317.0)) || at == (1920.0 - 317.0) / 2.0, "{x} went to {at}");
+        }
     }
 }

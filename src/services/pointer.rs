@@ -14,16 +14,22 @@ use crate::state::Panels;
 /// Asks the compositor to tell the pointer's place on this monitor.
 pub fn ask(output: &str) {
     match compositor() {
-        // a push of nothing makes it look which window is under the pointer now
-        Compositor::Sway => {
-            let _ = Command::new("swaymsg").args(["-q", "seat * cursor move 0 0"]).status();
-        }
+        Compositor::Sway => nudge(),
         Compositor::Hyprland => {
             if let Some(point) = on_hyprland(output) {
                 Panels::found(point);
             }
         }
         _ => {}
+    }
+}
+
+/// Has Sway tell a new window that the pointer is on it. The others do that by themselves, or not
+/// at all.
+pub fn nudge() {
+    if compositor() == Compositor::Sway {
+        // a push of nothing makes it look which window is under the pointer now
+        let _ = Command::new("swaymsg").args(["-q", "seat * cursor move 0 0"]).status();
     }
 }
 

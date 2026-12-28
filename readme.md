@@ -50,7 +50,7 @@ The player is on the bar, in a panel and on the desktop
 <h3><a name="clock"></a><img src="docs/images/head-clock.svg" alt="A clock you can stretch" width="100%"></h3>
 
 Four faces, and the drawn digits keep their thickness when you pull a corner<br>
-Weather, load, calendar, to-do and the player are widgets too
+Weather, load, calendar, to-do and the player are widgets too, and a grid keeps them in line
 
 <p><img src="docs/images/clock.webp" alt="The four faces of the clock" width="100%"></p>
 

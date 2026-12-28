@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use amane::{Animation, Color, Service};
@@ -23,7 +23,7 @@ use super::marks::{Mark, Tool, render};
 use super::notify::{self, Note};
 use super::places::{Place, places};
 use super::clipboard::Clips;
-use super::{has, quote, snapshots, windows};
+use super::{has, pointer, quote, snapshots, windows};
 
 /// What the screen was frozen for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -100,8 +100,32 @@ pub struct Capture {
     pub tool: Option<Tool>,
     pub ink: usize,
     pub marks: Vec<Mark>,
-    pub shown: Animation,
     busy: bool,
+    veil: Veil,
+}
+
+/// The shade that is on its way out after the screen was let go of.
+struct Veil {
+    outputs: Vec<String>,
+    part: Animation,
+    since: Option<Instant>,
+}
+
+/// Milliseconds for the shade to leave.
+const LEAVES: u64 = 260;
+
+impl Veil {
+    fn none() -> Self {
+        Self { outputs: Vec::new(), part: motion::animation(LEAVES), since: None }
+    }
+
+    fn from(outputs: Vec<String>) -> Self {
+        let mut part = motion::animation(LEAVES);
+
+        part.to(1.0);
+
+        Self { outputs, part, since: Some(Instant::now()) }
+    }
 }
 
 shared!(Capture, Recording);
@@ -118,8 +142,8 @@ impl Service for Capture {
             tool: None,
             ink: 0,
             marks: Vec::new(),
-            shown: motion::animation(220),
             busy: false,
+            veil: Veil::none(),
         }
     }
 
@@ -129,6 +153,9 @@ impl Service for Capture {
 fn folder() -> PathBuf {
     paths::runtime("capture")
 }
+
+/// Whether it is known where the pointer is on the frozen screen.
+pub static FOUND: AtomicBool = AtomicBool::new(false);
 
 static SERIAL: AtomicU32 = AtomicU32::new(0);
 
@@ -141,11 +168,41 @@ impl Capture {
         self.stills.get(&self.output).or_else(|| self.stills.values().next())
     }
 
+    /// How far the shade has left a monitor, while it is on its way out.
+    pub fn leaving(&self, output: &str) -> Option<f32> {
+        if !self.veil.outputs.iter().any(|name| name == output) {
+            return None;
+        }
+
+        let part = self.veil.part.value();
+
+        if part < 1.0 {
+            motion::moves();
+        }
+
+        (part < 1.0).then_some(part)
+    }
+
+    /// Waits until the shade of the last time is gone, or it would be in the next picture.
+    fn settle() {
+        // the slowest pace of movement, and a frame for it to be drawn
+        const GONE: Duration = Duration::from_millis(LEAVES * 17 / 10 + 40);
+
+        let since = Self::read().veil.since.map_or(GONE, |since| since.elapsed());
+
+        std::thread::sleep(GONE.saturating_sub(since));
+    }
+
     /// Lets go of the screen and hands over what was on it.
-    fn close() -> Self {
+    fn close(shade: bool) -> Self {
         let mut capture = Self::write();
 
         let mut taken = Self::new_like(&capture);
+
+        // a picked colour has no shade around it
+        if shade && capture.shot != Shot::Color {
+            taken.veil = Veil::from(capture.stills.keys().cloned().collect());
+        }
 
         std::mem::swap(&mut *capture, &mut taken);
 
@@ -162,8 +219,8 @@ impl Capture {
             tool: None,
             ink: old.ink,
             marks: Vec::new(),
-            shown: motion::animation(220),
             busy: false,
+            veil: Veil::none(),
         }
     }
 
@@ -174,7 +231,7 @@ impl Capture {
     }
 
     pub fn cancel() {
-        let old = Self::close();
+        let old = Self::close(true);
 
         old.clean();
     }
@@ -200,6 +257,7 @@ fn freeze(shot: Shot) {
     std::thread::spawn(move || {
         // whatever asked for this goes out of the picture first
         Panels::clear();
+        Capture::settle();
 
         let frames = snapshots::grab();
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
@@ -225,19 +283,32 @@ fn freeze(shot: Shot) {
 
         let failed = stills.is_empty();
 
+        FOUND.store(false, Ordering::Relaxed);
+
         let mut capture = Capture::write();
 
         capture.busy = false;
         capture.output = crate::state::focused_output();
         capture.stills = stills;
         capture.tool = if shot == Shot::Edit { Some(Tool::Pen) } else { None };
-        capture.shown = motion::animation(220);
-        capture.shown.to(1.0);
 
         drop(capture);
 
         if failed {
             tell(t("The screen could not be captured", "Не удалось снять экран"), "");
+
+            return;
+        }
+
+        // the window under the pointer is offered before anything moves
+        for _ in 0..12 {
+            pointer::nudge();
+
+            std::thread::sleep(Duration::from_millis(40));
+
+            if FOUND.load(Ordering::Relaxed) || !Capture::read().open() {
+                break;
+            }
         }
     });
 }
@@ -256,6 +327,7 @@ pub fn screenshot(shot: Shot) {
     // no need to show anything for this one
     std::thread::spawn(move || {
         Panels::clear();
+        Capture::settle();
 
         let focused = crate::state::focused_output();
 
@@ -264,6 +336,9 @@ pub fn screenshot(shot: Shot) {
         let at = frames.iter().position(|(name, ..)| *name == focused).unwrap_or(0);
 
         if at < frames.len() {
+            // it goes dark for a moment, to tell that the picture was taken
+            Capture::write().veil = Veil::from(vec![frames[at].0.clone()]);
+
             deliver(&frames.swap_remove(at).1, 0.0, true);
         }
     });
@@ -280,7 +355,8 @@ pub fn finish(act: Act) {
 
     let absent = missing(needed);
 
-    let capture = Capture::close();
+    // the recording begins at once, and the shade has no business in it
+    let capture = Capture::close(act != Act::Record);
 
     if absent {
         capture.clean();

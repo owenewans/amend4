@@ -1611,6 +1611,19 @@ fn desk(pen: Pen) -> Vec<Section> {
         },
     )];
 
+    widgets.push(pen.toggle("widget grid", icons::GRID_ON, t("Grid", "Сетка"), config.widget_grid.on, |config, on| config.widget_grid.on = on));
+
+    if config.widget_grid.on {
+        widgets.push(pen.number(
+            "settings grid step",
+            icons::GRID_ON,
+            t("Grid step", "Шаг сетки"),
+            (config.widget_grid.step, 16.0, 128.0),
+            t(" px", " пикс."),
+            |step| Settings::slide(move |config| config.widget_grid.step = (step / 8.0).round() * 8.0),
+        ));
+    }
+
     for placement in config.widgets.iter().filter(|placement| desktop::exists(placement.kind)) {
         let kind = placement.kind;
 

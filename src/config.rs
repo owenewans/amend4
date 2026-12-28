@@ -700,6 +700,22 @@ pub struct Config {
     pub dock: Dock,
     pub plugins: PluginSettings,
     pub widgets: Vec<Placement>,
+    pub widget_grid: Grid,
+}
+
+/// The lines widgets are put on while they are arranged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Grid {
+    pub on: bool,
+    /// From one line to the next. The screen is divided evenly, so it comes out a little different.
+    pub step: f32,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self { on: true, step: 48.0 }
+    }
 }
 
 impl Default for Bar {
@@ -891,6 +907,7 @@ impl Default for Config {
             dock: Dock::default(),
             plugins: PluginSettings::default(),
             widgets: default_widgets(),
+            widget_grid: Grid::default(),
         }
     }
 }
