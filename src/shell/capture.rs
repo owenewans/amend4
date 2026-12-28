@@ -13,7 +13,7 @@ use amane::{
 
 use crate::config::Settings;
 use crate::i18n::t;
-use crate::services::capture::{Act, Capture, FOUND, Shot, Still, finish, take_color};
+use crate::services::capture::{Act, Capture, FOUND, Shot, Still, finish, shade, take_color};
 use crate::services::frames::Area;
 use crate::services::held::held;
 use crate::services::marks::{Mark, Tool, smooth, tiles};
@@ -43,117 +43,133 @@ thread_local! {
     /// When the area was last clicked, to know a second click.
     static CLICKED: Cell<Option<Instant>> = const { Cell::new(None) };
 
-    /// The hole in the shade of each monitor.
-    static HOLES: RefCell<HashMap<String, Cover>> = RefCell::default();
+    /// The shade of each monitor.
+    static COVERS: RefCell<HashMap<String, Cover>> = RefCell::default();
 }
 
-/// Milliseconds for the shade to close in from the edges of the screen.
-const COVERS: u64 = 420;
+/// Milliseconds for the circle to close.
+const CLOSES: u64 = 460;
 
-/// What the shade leaves free.
+/// The circle the shade comes in around, and goes away around.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Iris {
+    middle: Point,
+    radius: f32,
+}
+
+impl Iris {
+    /// How large it has to be to leave the whole screen free.
+    fn reach(middle: Point, (width, height): (f32, f32)) -> f32 {
+        middle.x.max(width - middle.x).hypot(middle.y.max(height - middle.y))
+    }
+}
+
+/// An area the shade leaves free.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Hole {
     area: Area,
     radius: f32,
+    /// How much of the shade is gone there.
+    light: f32,
 }
 
 impl Hole {
-    fn whole((width, height): (f32, f32)) -> Self {
-        Self { area: Area::new(0.0, 0.0, width, height), radius: 0.0 }
+    fn none() -> Self {
+        Self { area: Area::new(0.0, 0.0, 0.0, 0.0), radius: 0.0, light: 0.0 }
     }
 
-    /// One that has closed.
-    fn point(point: Point) -> Self {
-        Self { area: Area::new(point.x, point.y, 0.0, 0.0), radius: 0.0 }
-    }
-
-    /// This one on its way to another. It gets round where it closes or opens.
-    fn towards(self, to: Self, part: f32) -> Self {
-        let mix = |from: f32, to: f32| from + (to - from) * part;
-
-        let (one, other) = (self.area, to.area);
-
-        let area = Area::new(
-            mix(one.x, other.x),
-            mix(one.y, other.y),
-            mix(one.width, other.width),
-            mix(one.height, other.height),
-        );
-
-        let half = area.width.min(area.height) / 2.0;
-
-        let closed = |hole: &Self| hole.area.width <= 0.0 || hole.area.height <= 0.0;
-
-        let radius = |hole: &Self| if closed(hole) { half } else { hole.radius };
-
-        Self { area, radius: mix(radius(&self), radius(&to)).clamp(0.0, half) }
+    /// Goes to where it is now. It stays there while its light goes out.
+    fn follow(&mut self, area: Option<Area>, still: &Still) {
+        if let Some(area) = area {
+            self.area = area;
+            self.radius = still.corners(&area);
+        }
     }
 }
 
-/// What the hole is there for.
-#[derive(Clone, Copy, PartialEq)]
-enum Free {
-    Nothing,
-    Offered,
-    Chosen,
+/// The shade of a monitor.
+#[derive(Clone, Copy)]
+struct Shade {
+    iris: Iris,
+    /// The window under the pointer.
+    offered: Hole,
+    chosen: Hole,
 }
 
+/// The shade as it was drawn last.
 struct Cover {
     /// The picture it lies on, which is another one every time.
     still: PathBuf,
-    free: Free,
-    from: Hole,
-    now: Hole,
-    /// How often it was for something else, to begin a new way each time.
-    turn: u32,
+    shade: Shade,
+    /// Where the pointer was found. The circle closes there.
+    aim: Option<Point>,
     /// Whether the picture was drawn once.
     begun: bool,
 }
 
-/// The hole on its way from what was free before to what is now, and how far it has come. It begins
-/// as large as the screen, so the shade comes in from the edges.
-fn cover(output: &str, still: &Still, area: Option<Area>, free: Free) -> (Hole, f32) {
-    let goal = match area {
-        Some(area) => Hole { area, radius: still.corners(&area) },
-        None => Hole::point(grip::pointer().unwrap_or(middle(still.size))),
-    };
+impl Cover {
+    fn new(still: &Still) -> Self {
+        let middle = middle(still.size);
 
-    HOLES.with_borrow_mut(|holes| {
-        let whole = Hole::whole(still.size);
+        let iris = Iris { middle, radius: Iris::reach(middle, still.size) };
 
-        let cover = holes.entry(String::from(output)).or_insert_with(|| Cover { still: PathBuf::new(), free, from: whole, now: whole, turn: 0, begun: false });
+        Self {
+            still: still.path.clone(),
+            shade: Shade { iris, offered: Hole::none(), chosen: Hole::none() },
+            aim: None,
+            begun: false,
+        }
+    }
+}
 
-        let is_new = cover.still != still.path;
+/// Has the shade close in around the pointer, and leave free what is offered and what is chosen.
+fn cover(output: &str, still: &Still, offered: Option<Area>, chosen: Option<Area>) -> Shade {
+    /// How far the circle has closed when the window under the pointer begins to light up.
+    const LIGHTS: f32 = 0.6;
 
-        if is_new || cover.free != free {
+    COVERS.with_borrow_mut(|covers| {
+        if covers.get(output).is_none_or(|cover| cover.still != still.path) {
             motion::forget_all(&format!("cut cover {output} "));
 
-            *cover = Cover {
-                still: still.path.clone(),
-                free,
-                from: if is_new { whole } else { cover.now },
-                now: cover.now,
-                turn: if is_new { 0 } else { cover.turn + 1 },
-                begun: !is_new,
-            };
+            covers.insert(String::from(output), Cover::new(still));
         }
 
+        let Cover { shade, aim, begun, .. } = covers.get_mut(output).expect("it was just put there");
+
+        // some compositors take a moment to tell
+        *aim = aim.or(grip::pointer());
+
+        let to = aim.unwrap_or(middle(still.size));
+        let place = |side: &str, value: f32| glide(format!("cut cover {output} {side}"), value, STEADY);
+
+        let middle = Point { x: place("x", to.x), y: place("y", to.y) };
+
         // the first frame takes long, with a picture as large as the screen to hand over
-        if !cover.begun {
-            cover.begun = true;
-            cover.now = whole;
+        let closed = if *begun { glide_from(format!("cut cover {output} iris"), 0.0, 1.0, CLOSES) } else { 0.0 };
+
+        if !*begun {
+            *begun = true;
 
             motion::moves();
             amane::request_frame();
-
-            return (whole, 0.0);
         }
 
-        let part = glide_from(format!("cut cover {output} {}", cover.turn), 0.0, 1.0, if cover.turn == 0 { COVERS } else { STEADY });
+        shade.iris = Iris { middle, radius: Iris::reach(middle, still.size) * (1.0 - closed) };
 
-        cover.now = cover.from.towards(goal, part);
+        let light = |name: &str, lit: bool, milliseconds: u64| {
+            glide_from(format!("cut cover {output} {name}"), 0.0, f32::from(u8::from(lit)), milliseconds)
+        };
 
-        (cover.now, part)
+        shade.offered.follow(offered, still);
+        shade.offered.light = light("offered", offered.is_some() && closed > LIGHTS, STEADY);
+
+        // what is pulled up is there at once
+        let left = light("chosen", chosen.is_some(), QUICK);
+
+        shade.chosen.follow(chosen, still);
+        shade.chosen.light = if chosen.is_some() { 1.0 } else { left };
+
+        *shade
     })
 }
 
@@ -161,21 +177,32 @@ fn middle((width, height): (f32, f32)) -> Point {
     Point { x: width / 2.0, y: height / 2.0 }
 }
 
-/// The shade going back to the edges, after the screen was let go of.
+/// The shade opening again, after the screen was let go of.
 fn uncover(monitor: &Monitor, part: Option<f32>) -> LayerWindow {
     let Some(part) = part else {
-        HOLES.with_borrow_mut(|holes| holes.remove(&monitor.name));
+        COVERS.with_borrow_mut(|covers| covers.remove(&monitor.name));
 
         return super::away("amend4-capture", Layer::Overlay);
     };
 
     let size = (monitor.width as f32, monitor.height as f32);
 
-    let from = HOLES.with_borrow(|holes| holes.get(&monitor.name).map(|cover| cover.now)).unwrap_or(Hole::point(middle(size)));
+    let Some(mut shade) = COVERS.with_borrow(|covers| covers.get(&monitor.name).map(|cover| cover.shade)) else {
+        return super::away("amend4-capture", Layer::Overlay);
+    };
 
-    let mut layers: Items = Vec::new();
+    // out of the middle of what was free, unless the circle has not closed yet
+    if shade.iris.radius <= 0.0
+        && let Some(Hole { area, .. }) = [shade.chosen, shade.offered].into_iter().find(|hole| hole.light > 0.0)
+    {
+        let middle = Point { x: area.x + area.width / 2.0, y: area.y + area.height / 2.0 };
 
-    shade(&mut layers, from.towards(Hole::whole(size), motion::effects(part)), size);
+        shade.iris = Iris { middle, radius: area.width.min(area.height) / 2.0 };
+    }
+
+    let Iris { middle, radius } = shade.iris;
+
+    shade.iris.radius = radius + (Iris::reach(middle, size) - radius) * motion::effects(part);
 
     LayerWindow::new()
         .width(Full)
@@ -185,7 +212,7 @@ fn uncover(monitor: &Monitor, part: Option<f32>) -> LayerWindow {
         .namespace("amend4-capture")
         .keyboard(Keyboard::None)
         .click_through()
-        .child(Stack::new(layers).width(size.0).height(size.1))
+        .child(shaded(shade, size))
 }
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
@@ -297,17 +324,13 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         }
     };
 
-    let free = match (area, shown) {
-        (Some(_), _) => Free::Chosen,
-        (None, Some(_)) => Free::Offered,
-        (None, None) => Free::Nothing,
-    };
+    let shade = cover(&monitor.name, still, shown, area);
 
-    let (hole, there) = cover(&monitor.name, still, area.or(shown), free);
+    layers.push(Box::new(shaded(shade, still.size)));
 
-    shade(&mut layers, hole, still.size);
+    let Shade { iris, offered: Hole { light, .. }, .. } = shade;
 
-    let come = if hole == Hole::whole(still.size) && there <= 0.0 { 0.0 } else { coming() };
+    let come = if iris.radius >= Iris::reach(iris.middle, still.size) { 0.0 } else { coming() };
 
     match (area, offered.zip(shown)) {
         (Some(area), _) => frame(&mut layers, &c, area, still, !drawing),
@@ -322,10 +345,10 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
                     .fill(alpha(bright(&c).0, 0.12))
                     .border(3.0, bright(&c).0)
                     .translate(x, y)
-                    .opacity(there),
+                    .opacity(light),
             ));
 
-            layers.push(Box::new(named(&c, place).opacity(there)));
+            layers.push(Box::new(named(&c, place).opacity(light)));
         }
         (None, None) if !drawing => cross(&mut layers, &c, still),
         _ => {}
@@ -539,27 +562,20 @@ fn key(key: Key) {
     }
 }
 
-/// Darkens everything but the hole.
-fn shade(layers: &mut Items, Hole { area, radius }: Hole, (width, height): (f32, f32)) {
-    let dark = Color::rgba(0, 0, 0, 128);
+/// Darkens everything but what is free.
+fn shaded(Shade { iris, offered, chosen }: Shade, (width, height): (f32, f32)) -> Rectangle {
+    const DARK: f32 = 0.5;
 
-    if area.width < 1.0 || area.height < 1.0 {
-        layers.push(Box::new(Rectangle::new().width(width).height(height).fill(dark)));
+    let place = |hole: Hole| [hole.area.x, hole.area.y, hole.area.width, hole.area.height];
+    let look = |hole: Hole| [hole.radius, hole.light, 0.0, 0.0];
 
-        return;
-    }
-
-    // one border wide enough to reach every edge leaves no seams around the round corners
-    let wide = width.max(height);
-
-    layers.push(Box::new(
-        Rectangle::new()
-            .width(area.width + wide * 2.0)
-            .height(area.height + wide * 2.0)
-            .radius(radius + wide)
-            .border(wide, dark)
-            .translate(area.x - wide, area.y - wide),
-    ));
+    Rectangle::new().width(width).height(height).shader(shade()).shader_values(vec![
+        [iris.middle.x, iris.middle.y, iris.radius, DARK],
+        place(offered),
+        look(offered),
+        place(chosen),
+        look(chosen),
+    ])
 }
 
 /// The accent where it lies on the darkened screen, which is dark in the light theme as well.

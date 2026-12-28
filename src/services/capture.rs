@@ -152,6 +152,24 @@ fn folder() -> PathBuf {
     paths::runtime("capture")
 }
 
+/// The shade over the frozen screen, as a program for the graphics card.
+const SHADE: &str = include_str!("../../assets/shade.wgsl");
+
+/// Where amane reads it from. It has to be there before anything is drawn with it.
+pub fn shade() -> PathBuf {
+    folder().join("shade.wgsl")
+}
+
+fn write_shade() -> std::io::Result<()> {
+    if shade().is_file() {
+        return Ok(());
+    }
+
+    std::fs::create_dir_all(folder())?;
+
+    crate::config::write_atomically(&shade(), SHADE)
+}
+
 /// Whether it is known where the pointer is on the frozen screen.
 pub static FOUND: AtomicBool = AtomicBool::new(false);
 
@@ -279,7 +297,7 @@ fn freeze(shot: Shot) {
             threads.into_iter().filter_map(|thread| thread.join().ok().flatten()).collect()
         });
 
-        let failed = stills.is_empty();
+        let failed = stills.is_empty() || write_shade().is_err();
 
         FOUND.store(false, Ordering::Relaxed);
 
@@ -287,7 +305,7 @@ fn freeze(shot: Shot) {
 
         capture.busy = false;
         capture.output = crate::state::focused_output();
-        capture.stills = stills;
+        capture.stills = if failed { HashMap::new() } else { stills };
         capture.tool = if shot == Shot::Edit { Some(Tool::Pen) } else { None };
 
         drop(capture);
