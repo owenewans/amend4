@@ -1,20 +1,23 @@
 //! What has been copied, to be copied again.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use amane::{
-    Center, Color, Column, Full, Image, Key, Padding, Parent, Rectangle, Row, Scroll, Service, Stack, Start, TextInput, Widget, children,
+    Button, Center, Color, Column, Full, Gradient, Image, Key, Padding, Parent, Point, Pointer, Rectangle, Row, Service, Stack, Start,
+    TextInput, children,
 };
 
 use crate::i18n::t;
 use crate::services::clipboard::{Clip, Clips};
 use crate::services::held::shared;
 use crate::state::Panels;
-use crate::theme::Scheme;
+use crate::theme::{Scheme, alpha};
 use crate::ui::motion::{self, QUICK, STEADY, glide};
+use crate::ui::scroll::{self, Sight};
 use crate::ui::{self, BODY, Items, Look, icon, icons, text};
 
 const WIDTH: f32 = 440.0;
@@ -22,9 +25,16 @@ const FIELD: f32 = 48.0;
 const GAP: f32 = 10.0;
 
 const INPUT: &str = "clipboard";
+const LIST: &str = "clips";
 
 /// How far out of sight a row still slides to its place.
 const NEAR: f32 = 400.0;
+
+/// How far out of sight a picture is loaded, to be there when the list gets to it.
+const FAR: f32 = 2400.0;
+
+/// Letters under the buttons fade out over this much.
+const FADE: f32 = 28.0;
 
 /// The height of a copied picture in the list.
 const PICTURE: f32 = 116.0;
@@ -33,11 +43,17 @@ const PICTURE: f32 = 116.0;
 pub struct Shown {
     query: String,
     selected: usize,
-    /// How far the list is scrolled.
-    offset: f32,
-    /// How far down the list the pointer is. Entries move away from under it when one is pinned or
-    /// deleted, and amane tells neither of them.
-    pointer: Option<f32>,
+    /// Another one for every opening and every query. Rows only slide within one of them: what is
+    /// found is another list, and its rows have nothing to do with where they were in the last.
+    turn: u64,
+}
+
+impl Shown {
+    fn of(query: String) -> Self {
+        static TURNS: AtomicU64 = AtomicU64::new(1);
+
+        Self { query, selected: 0, turn: TURNS.fetch_add(1, Ordering::Relaxed) }
+    }
 }
 
 shared!(Shown);
@@ -53,7 +69,7 @@ impl Service for Shown {
 pub fn reset() {
     TextInput::set_text(INPUT, "");
 
-    *Shown::write() = Shown::default();
+    *Shown::write() = Shown::of(String::new());
 }
 
 /// What a copied text is, for its sign.
@@ -87,17 +103,44 @@ fn kind_of(clip: &Clip) -> Kind {
     }
 }
 
-/// The pinned ones first, and of all only what has the words in it.
-fn found<'a>(list: &'a [Clip], query: &str) -> Vec<&'a Clip> {
+/// The pinned ones first, and of all only what has the words in it, by where they are in the list.
+fn found(list: &[Clip], among: impl Iterator<Item = usize>, query: &str) -> Vec<usize> {
     let wanted = query.trim().to_lowercase();
 
-    let fits = |clip: &&Clip| wanted.is_empty() || clip.text.to_lowercase().contains(&wanted);
+    let mut found: Vec<usize> = among.filter(|index| wanted.is_empty() || list[*index].text.to_lowercase().contains(&wanted)).collect();
 
-    let mut found: Vec<&Clip> = list.iter().filter(fits).collect();
-
-    found.sort_by_key(|clip| !clip.pinned);
+    found.sort_by_key(|index| !list[*index].pinned);
 
     found
+}
+
+/// What has been found, for which state of the list and which query.
+struct Found {
+    turn: u64,
+    query: String,
+    order: Rc<Vec<usize>>,
+}
+
+thread_local! {
+    static FOUND: RefCell<Option<Found>> = const { RefCell::new(None) };
+}
+
+/// The same, found only once. All that was ever copied is a lot to look through for every frame.
+fn listed(clips: &Clips, query: &str) -> Rc<Vec<usize>> {
+    FOUND.with_borrow_mut(|known| {
+        let before = known.take().filter(|known| known.turn == clips.turn);
+
+        let order = match before {
+            Some(known) if known.query == query => known.order,
+            // one more letter only leaves some of them out
+            Some(known) if query.starts_with(&known.query) => Rc::new(found(&clips.list, known.order.iter().copied(), query)),
+            _ => Rc::new(found(&clips.list, 0..clips.list.len(), query)),
+        };
+
+        *known = Some(Found { turn: clips.turn, query: String::from(query), order: Rc::clone(&order) });
+
+        order
+    })
 }
 
 /// How a text looks in a list: without the space around it and with no more lines than it needs.
@@ -110,6 +153,154 @@ fn preview(text: &str) -> String {
     lines.iter().map(|line| line.get(margin..).unwrap_or(line).chars().take(160).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
+/// A row that is in sight, and where on the list it is.
+struct Placed {
+    id: u64,
+    pinned: bool,
+    top: f32,
+    height: f32,
+    /// How far from its end the buttons are.
+    edge: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    Row,
+    Delete,
+    Pin,
+}
+
+/// Something that can be clicked: which entry, and what of it.
+type Hit = (u64, Part);
+
+/// What is at this point of the list. The buttons only count when they are seen: `lit` is the entry
+/// the pointer has been on for long enough.
+fn hit(rows: &[Placed], inside: f32, offset: f32, lit: Option<u64>, at: Point) -> Option<Hit> {
+    let y = at.y + offset;
+
+    // between two of them it is the nearer one, since nobody aims at the gap
+    let gap = ui::ROW_GAP / 2.0;
+
+    let row = rows.iter().find(|row| (row.top - gap..row.top + row.height + gap).contains(&y))?;
+
+    // a little more than what is seen of them, or whoever just misses the bin pastes instead
+    let level = (y - row.top - row.height / 2.0).abs() <= BUTTON / 2.0 + 6.0;
+
+    let part = match inside - row.edge - at.x {
+        from if !level || from < 0.0 => Part::Row,
+        from if from < BUTTON && (row.pinned || lit == Some(row.id)) => Part::Pin,
+        from if (BUTTON..BUTTON * 2.0).contains(&from) && lit == Some(row.id) => Part::Delete,
+        _ => Part::Row,
+    };
+
+    Some((row.id, part))
+}
+
+/// What the pointer does on the list.
+///
+/// amane tells the things that can be clicked apart by their number, and that belongs to another row
+/// as soon as the rows have moved. So the list is one thing for it, and what is where is found out here.
+#[derive(Default)]
+struct Hand {
+    turn: u64,
+    at: Option<Point>,
+    /// The entry it is on, and since when.
+    on: Option<(u64, Instant)>,
+    pressed: Option<(Hit, Point)>,
+}
+
+impl Hand {
+    /// The entry whose buttons are there by now.
+    fn lit(&self) -> Option<u64> {
+        const COMES: Duration = Duration::from_millis(100);
+
+        self.on.filter(|(_, since)| since.elapsed() > COMES).map(|(id, _)| id)
+    }
+}
+
+thread_local! {
+    static HAND: RefCell<Hand> = RefCell::default();
+
+    /// The pictures that have been loaded, or are about to be.
+    static LOADED: RefCell<HashSet<u64>> = RefCell::default();
+}
+
+/// Finds out what the pointer is on, for everything that lights up under it. Nothing does while the
+/// list moves: one row after the other would flash up as it passes by.
+fn point(rows: &[Placed], turn: u64, inside: f32, sight: &Sight) -> Option<u64> {
+    HAND.with_borrow_mut(|hand| {
+        // whoever types looks at what is found, and the pointer only happens to be there
+        if hand.turn != turn {
+            *hand = Hand { turn, ..Default::default() };
+        }
+
+        let on = hand.at.filter(|_| sight.rests).and_then(|at| hit(rows, inside, sight.offset, hand.lit(), at));
+
+        match on {
+            Some((id, part)) => {
+                if hand.on.is_none_or(|(before, _)| before != id) {
+                    hand.on = Some((id, Instant::now()));
+                }
+
+                motion::set_hovered(&name_of(turn, id, part), true);
+            }
+            None => {
+                hand.on = None;
+
+                if motion::hovered().starts_with("clip ") {
+                    motion::set_hovered("", true);
+                }
+            }
+        }
+
+        on.map(|(id, _)| id)
+    })
+}
+
+fn name_of(turn: u64, id: u64, part: Part) -> String {
+    let end = match part {
+        Part::Row => "",
+        Part::Delete => " delete",
+        Part::Pin => " pin",
+    };
+
+    format!("clip {turn} {id}{end}")
+}
+
+fn press(rows: &[Placed], turn: u64, inside: f32, offset: f32, at: Point) {
+    HAND.with_borrow_mut(|hand| {
+        // this comes again with every move for as long as it is held down, and before the move is
+        // told, so only a new press is where the pointer is already
+        let new = hand.at == Some(at) || hand.pressed.is_none();
+
+        hand.at = Some(at);
+
+        if new {
+            hand.pressed = hit(rows, inside, offset, hand.lit(), at).map(|on| (on, at));
+
+            if let Some(((id, part), _)) = hand.pressed {
+                motion::press(&name_of(turn, id, part));
+            }
+        }
+    });
+}
+
+/// What was clicked: pressed and let go of without having gone elsewhere. The list may have moved
+/// on under the pointer in between.
+fn let_go(rows: &[Placed], inside: f32, offset: f32) -> Option<Hit> {
+    const STILL: f32 = 4.0;
+
+    HAND.with_borrow_mut(|hand| {
+        let (pressed, from) = hand.pressed.take()?;
+
+        let at = hand.at.unwrap_or(from);
+
+        let still = (at.x - from.x).abs() <= STILL && (at.y - from.y).abs() <= STILL;
+
+        (still || hit(rows, inside, offset, hand.lit(), at) == Some(pressed)).then_some(pressed)
+    })
+}
+
 pub fn view(c: &Scheme, room: f32) -> Rectangle {
     let clips = Clips::read();
     let shown = Shown::read();
@@ -117,7 +308,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
     let padding = super::inset();
     let inside = WIDTH - padding * 2.0;
 
-    let list = found(&clips.list, &shown.query);
+    let list: Vec<&Clip> = listed(&clips, &shown.query).iter().map(|index| &clips.list[*index]).collect();
 
     let selected = shown.selected.min(list.len().saturating_sub(1));
 
@@ -130,73 +321,136 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
     let tall = heights.iter().sum::<f32>() + ui::ROW_GAP * heights.len().saturating_sub(1) as f32;
 
     let head = padding * 2.0 + FIELD + GAP;
-    let most = (room - head).min(560.0);
+    let most = (room - head).min(560.0).round();
 
     let view = if list.is_empty() { 140.0 } else { tall.min(most) };
 
-    let last = (tall - view).max(0.0);
-
-    let offset = glide("clipboard offset", shown.offset.clamp(0.0, last), QUICK);
-
-    let mut rows: Items = Vec::new();
-    let mut top = 0.0;
-
-    for (index, (clip, height)) in list.iter().zip(&heights).enumerate() {
-        // there may be thousands of them, and only what is near moves
-        if top - offset > view + NEAR || top + height - offset < -NEAR {
-            top += height + ui::ROW_GAP;
-
-            continue;
-        }
-
-        let id = format!("clip {}", clip.id);
-
-        // a row slides to its new place when one before it goes
-        let y = glide(format!("{id} top"), top, STEADY) - offset;
-
-        if y < view && y + height > 0.0 {
-            // the pinned ones and the others are two groups
-            let first = index == 0 || list[index - 1].pinned != clip.pinned;
-            let end = list.get(index + 1).is_none_or(|next| next.pinned != clip.pinned);
-
-            let over = shown.pointer.is_some_and(|at| (y..y + height).contains(&at));
-
-            let row = ui::grouped(&id, row(c, clip, &id, *height, index == selected, over, inside), (first, end));
-
-            rows.push(Box::new(ui::fill_width(*height).translate(0.0, y).child(Stack::new(children![row]))));
-        }
-
-        top += height + ui::ROW_GAP;
-    }
-
-    let body: Box<dyn Widget> = if list.is_empty() {
+    let body = if list.is_empty() {
         let (symbol, words) = match () {
             () if !clips.works => (icons::ERROR, t("Not supported by the compositor", "Композитор этого не умеет")),
             () if shown.query.trim().is_empty() => (icons::CONTENT_PASTE, t("The clipboard is empty", "Буфер обмена пуст")),
             () => (icons::SEARCH, t("Nothing found", "Ничего не найдено")),
         };
 
-        Box::new(ui::empty(c, symbol, words, ""))
+        ui::fill_width(view).child(ui::empty(c, symbol, words, ""))
     } else {
-        Box::new(Stack::new(rows))
+        rows(c, &list, &heights, shown.turn, selected, (inside, view, tall))
     };
-
-    let body = ui::fill_width(view).radius(18.0).clip().child(Column::new(vec![body]).width(Parent).height(Parent));
-
-    let body = body.on_move(|point| Shown::write().pointer = Some(point.y)).on_hover(|inside| {
-        if !inside {
-            Shown::write().pointer = None;
-        }
-    });
-
-    let body = body.on_scroll(move |scroll: Scroll| {
-        let mut shown = Shown::write();
-
-        shown.offset = (shown.offset.clamp(0.0, last) + scroll.y * 40.0).clamp(0.0, last);
-    });
 
     ui::sheet(c, WIDTH, head + view, padding)
         .child(Column::new(children![field(c, &shown.query, !clips.list.is_empty()), body]).gap(GAP).width(Parent))
+}
+
+/// The list itself, of which only what is in sight is made: there may be thousands of them.
+fn rows(c: &Scheme, list: &[&Clip], heights: &[f32], turn: u64, selected: usize, (inside, view, tall): (f32, f32, f32)) -> Rectangle {
+    // names of rows that never come back
+    HAND.with_borrow(|hand| {
+        if hand.turn != turn {
+            motion::forget_with(&format!("clip {} ", hand.turn));
+        }
+    });
+
+    let sight = scroll::sight(LIST, turn, view, tall);
+
+    let mut near = Vec::new();
+    let mut placed = Vec::new();
+    let mut coming: Option<(f32, usize)> = None;
+    let mut top = 0.0;
+
+    for (index, (clip, height)) in list.iter().zip(heights).enumerate() {
+        let from = top;
+
+        top += height + ui::ROW_GAP;
+
+        // how far it is out of sight
+        let away = (from - sight.offset - view).max(sight.offset - from - height);
+
+        if away > 0.0 && away < FAR && !clip.picture.is_empty() && coming.is_none_or(|(least, _)| away < least) {
+            let new = LOADED.with_borrow(|loaded| !loaded.contains(&clip.id));
+
+            if new {
+                coming = Some((away, index));
+            }
+        }
+
+        if away > NEAR {
+            continue;
+        }
+
+        // a row slides to its new place when one before it goes
+        let from = glide(format!("clip {turn} {} top", clip.id), from, STEADY).round();
+
+        if from - sight.offset < view && from + height - sight.offset > 0.0 {
+            placed.push(Placed { id: clip.id, pinned: clip.pinned, top: from, height: *height, edge: edge(clip) });
+            near.push((index, from));
+        }
+    }
+
+    let on = point(&placed, turn, inside, &sight);
+
+    let mut rows: Items = Vec::new();
+
+    for (index, from) in near {
+        let clip = list[index];
+
+        let id = name_of(turn, clip.id, Part::Row);
+
+        // the pinned ones and the others are two groups
+        let first = index == 0 || list[index - 1].pinned != clip.pinned;
+        let end = list.get(index + 1).is_none_or(|next| next.pinned != clip.pinned);
+
+        let row = row(c, clip, &id, heights[index], index == selected, on == Some(clip.id), inside);
+
+        rows.push(Box::new(ui::below(from, ui::grouped(&id, row, (first, end)))));
+
+        if !clip.picture.is_empty() {
+            LOADED.with_borrow_mut(|loaded| loaded.insert(clip.id));
+        }
+    }
+
+    // one with every frame, since each keeps a core busy for a moment
+    if let Some((_, index)) = coming
+        && let Some(path) = list[index].path()
+    {
+        LOADED.with_borrow_mut(|loaded| loaded.insert(list[index].id));
+
+        // amane loads what it is about to draw, also when nothing is seen of it
+        rows.push(Box::new(picture_of(path, inside - 16.0).opacity(0.0)));
+
+        motion::once_more();
+    }
+
+    let content = ui::fill_width(tall).child(Stack::new(rows));
+
+    let placed = Rc::new(placed);
+    let pressed = Rc::clone(&placed);
+
+    let offset = sight.offset;
+
+    Rectangle::new()
+        .width(inside)
+        .height(view)
+        .cursor(Pointer)
+        .on_move(|at| HAND.with_borrow_mut(|hand| hand.at = Some(at)))
+        .on_hover(|inside| {
+            if !inside {
+                HAND.with_borrow_mut(|hand| (hand.at, hand.pressed) = (None, None));
+            }
+        })
+        .on_drag(move |at| press(&pressed, turn, inside, offset, at))
+        .on_click(move |button| {
+            motion::release();
+
+            let clicked = let_go(&placed, inside, offset).filter(|_| button == Button::Left);
+
+            match clicked {
+                Some((id, Part::Row)) => choose(id),
+                Some((id, Part::Pin)) => Clips::pin(id),
+                Some((id, Part::Delete)) => Clips::remove(id),
+                None => {}
+            }
+        })
+        .child(scroll::rounded(c, LIST, (inside, view), 18.0, 0.0, content))
 }
 
 fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
@@ -204,7 +458,7 @@ fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
         .placeholder(t("Clipboard", "Буфер обмена"))
         .size(BODY)
         .color(c.on_surface)
-        .on_change(|query| *Shown::write() = Shown { query, ..Default::default() })
+        .on_change(|query| *Shown::write() = Shown::of(query))
         .on_submit(|_| choose_selected());
 
     let mut row: Items =
@@ -227,19 +481,17 @@ fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
 const SIGN: f32 = 36.0;
 const BUTTON: f32 = 32.0;
 
-/// The width of the buttons at the end of an entry, which are only there while the pointer is on it.
-/// The pin of a pinned one stays.
-fn buttons(clip: &Clip, over: f32) -> f32 {
-    let rest = if clip.pinned { BUTTON } else { 0.0 };
+/// Between the buttons and the end of an entry.
+const EDGE: f32 = 8.0;
 
-    rest + (BUTTON * 2.0 - rest) * over
+/// The same on a picture, which ends before the entry does.
+fn edge(clip: &Clip) -> f32 {
+    if clip.picture.is_empty() { EDGE } else { EDGE * 2.0 }
 }
 
-/// The width of the text between the sign and the buttons.
+/// The width of the text between the sign and this many buttons.
 fn words_width(inside: f32, buttons: f32) -> f32 {
-    let apart = 8.0 * (buttons / BUTTON).min(1.0);
-
-    inside - 10.0 - SIGN - 12.0 - 8.0 - buttons - apart
+    inside - 10.0 - SIGN - 12.0 - EDGE - (BUTTON * buttons + 8.0 * buttons.min(1.0))
 }
 
 /// Parts a word that is wider than a line, like the address of a page, or it would run out of the
@@ -274,146 +526,191 @@ fn parted(words: &str, fits: impl Fn(&str) -> bool) -> String {
     parted
 }
 
-fn words(c: &Scheme, clip: &Clip, width: f32) -> amane::Text {
-    let words = parted(&preview(&clip.text), |word| ui::width_of(&text(word, BODY, c.on_surface)) <= width);
+/// How the text of an entry fits into the list. The place for the buttons is not taken from it: lines
+/// that break elsewhere whenever the pointer comes by are nothing to read.
+struct Fit {
+    words: String,
+    lines: usize,
+    tall: f32,
+}
 
-    text(words, BODY, c.on_surface).wrap()
+fn fit(c: &Scheme, clip: &Clip, inside: f32, one: f32) -> Fit {
+    let wide = words_width(inside, f32::from(u8::from(clip.pinned)));
+
+    let words = parted(&preview(&clip.text), |word| ui::width_of(&text(word, BODY, c.on_surface)) <= wide);
+
+    let tall = text(words.as_str(), BODY, c.on_surface).wrap().height_in(wide).clamp(one, one * 3.0);
+
+    Fit { words, lines: (tall / one).round() as usize, tall }
+}
+
+fn line(c: &Scheme) -> f32 {
+    ui::height_of(&text("x", BODY, c.on_surface))
+}
+
+#[derive(Default)]
+struct Fits {
+    /// The height of a line and the width of the list these are for.
+    holds: (f32, f32),
+    known: HashMap<(u64, bool), Rc<Fit>>,
 }
 
 thread_local! {
-    /// How tall each entry is, which takes long to find out for thousands of them, and for which
-    /// height of a line and width of the list that holds.
-    static HEIGHTS: RefCell<((f32, f32), HashMap<(u64, bool), f32>)> = RefCell::default();
+    /// The text of every entry, which takes long to find out for thousands of them.
+    static FITS: RefCell<Fits> = RefCell::default();
 }
 
-/// How long one drawing may spend on finding them out.
-const PATIENCE: Duration = Duration::from_millis(8);
+/// How long one frame may spend on finding them out.
+const PATIENCE: Duration = Duration::from_millis(3);
 
 /// The height of every entry, and whether that is known of all of them yet. The rest, which is far
 /// down, counts as one line until its turn comes.
 fn heights_of(c: &Scheme, list: &[&Clip], inside: f32) -> (Vec<f32>, bool) {
-    let one = ui::height_of(&text("x", BODY, c.on_surface));
+    let one = line(c);
 
     let began = Instant::now();
 
-    HEIGHTS.with_borrow_mut(|(holds, known)| {
-        if *holds != (one, inside) {
-            *holds = (one, inside);
+    let mut all = true;
 
-            known.clear();
+    let around = |tall: f32| (tall + 16.0).max(SIGN + 16.0).ceil();
+
+    let height = |clip: &&Clip| {
+        if !clip.picture.is_empty() {
+            return PICTURE + 16.0;
         }
 
-        let mut all = true;
-
-        let height = |clip: &&Clip| match known.entry((clip.id, clip.pinned)) {
-            Entry::Occupied(known) => *known.get(),
-            Entry::Vacant(place) if began.elapsed() < PATIENCE => *place.insert(height_of(c, clip, inside, one)),
-            Entry::Vacant(_) => {
+        match fit_of(c, clip, inside, one, began.elapsed() < PATIENCE) {
+            Some(fit) => around(fit.tall),
+            None => {
                 all = false;
 
-                (one + 16.0).max(SIGN + 16.0).ceil()
+                around(one)
             }
-        };
+        }
+    };
 
-        (list.iter().map(height).collect(), all)
+    (list.iter().map(height).collect(), all)
+}
+
+/// The same found out only once, and only if there is time for it now.
+fn fit_of(c: &Scheme, clip: &Clip, inside: f32, one: f32, time: bool) -> Option<Rc<Fit>> {
+    FITS.with_borrow_mut(|fits| {
+        if fits.holds != (one, inside) {
+            *fits = Fits { holds: (one, inside), known: HashMap::new() };
+        }
+
+        if let Some(known) = fits.known.get(&(clip.id, clip.pinned)) {
+            return Some(Rc::clone(known));
+        }
+
+        time.then(|| {
+            let fit = Rc::new(fit(c, clip, inside, one));
+
+            fits.known.insert((clip.id, clip.pinned), Rc::clone(&fit));
+
+            fit
+        })
     })
 }
 
-fn height_of(c: &Scheme, clip: &Clip, inside: f32, one: f32) -> f32 {
-    if !clip.picture.is_empty() {
-        return PICTURE + 16.0;
-    }
-
-    let wide = words_width(inside, buttons(clip, 0.0));
-
-    (words(c, clip, wide).height_in(wide).clamp(one, one * 3.0) + 16.0).max(SIGN + 16.0).ceil()
-}
-
-fn row(c: &Scheme, clip: &Clip, id: &str, height: f32, selected: bool, over: bool, inside: f32) -> Rectangle {
-    let number = clip.id;
-
+fn row(c: &Scheme, clip: &Clip, id: &str, height: f32, selected: bool, on: bool, inside: f32) -> Rectangle {
     let fill = motion::color(&format!("{id} fill"), if selected { c.secondary_container } else { ui::surface::inner(c.surface_container_high) });
     let ink = if selected { c.on_secondary_container } else { c.on_surface };
 
-    // the words make room for the buttons, and take it back when the pointer goes
-    let over = glide(format!("{id} over"), if over { 1.0 } else { 0.0 }, QUICK);
+    let ground = ui::lit(id, fill, ink);
 
-    let taken = buttons(clip, over);
+    let on = glide(format!("{id} on"), if on { 1.0 } else { 0.0 }, QUICK);
 
-    let content: Box<dyn Widget> = if let Some(path) = clip.path() {
-        let room = inside - 16.0 - taken - 8.0 * (taken / BUTTON).min(1.0);
+    let mut layers: Items = Vec::new();
 
-        let picture = Rectangle::new().width(room).height(PICTURE).radius(12.0).fill(Image::cover(path).thumbnail(640, 240));
+    if let Some(path) = clip.path() {
+        let picture = Rectangle::new().width(inside - 16.0).height(PICTURE).radius(12.0);
 
-        Box::new(picture)
+        // the darker ground is there until the picture is loaded
+        let picture = picture.fill(c.surface_container_highest).child(picture_of(path, inside - 16.0));
+
+        layers.push(Box::new(ui::at(8.0, 8.0, picture)));
     } else {
-        let sign: Rectangle = match kind_of(clip) {
-            Kind::Color(code) => Rectangle::new()
-                .width(SIGN)
-                .height(SIGN)
-                .radius(12.0)
-                .fill(Color::rgba((code >> 16) as u8, (code >> 8) as u8, code as u8, 255)),
-            kind => {
-                let symbol = match kind {
-                    Kind::Link => icons::LINK,
-                    Kind::Files => icons::DESCRIPTION,
-                    _ => icons::SUBJECT,
-                };
+        layers.push(Box::new(ui::at(10.0, (height - SIGN) / 2.0, sign(c, clip, selected))));
 
-                Rectangle::new()
-                    .width(SIGN)
-                    .height(SIGN)
-                    .radius(12.0)
-                    .fill(if selected { c.primary } else { c.surface_container_highest })
-                    .align_child(Center, Center)
-                    .child(icon(symbol, 20.0, if selected { c.on_primary } else { c.on_surface_variant }))
-            }
-        };
+        let kept = f32::from(u8::from(clip.pinned));
 
-        let wide = words_width(inside, taken);
+        let (wide, narrow) = (words_width(inside, kept), words_width(inside, 2.0));
 
-        // as many lines as there are without the buttons, so the entry keeps its height
-        let one = ui::height_of(&text("x", BODY, ink));
-        let rest = words_width(inside, buttons(clip, 0.0));
-        let tall = words(c, clip, rest).height_in(rest).clamp(one, one * 3.0);
+        let left = wide + (narrow - wide) * on;
 
-        let line = Rectangle::new().width(wide).height(height - 16.0).align_child(Start, Center).child(
-            Rectangle::new().width(wide).height(tall).child(
-                words(c, clip, wide).color(ink).max_lines((tall / one).round() as usize).elide(),
-            ),
-        );
+        if let Some(fit) = fit_of(c, clip, inside, line(c), true) {
+            let words = text(fit.words.as_str(), BODY, ink).wrap().max_lines(fit.lines).elide();
 
-        Box::new(Row::new(children![sign, line]).gap(12.0).align(Center))
+            let words = Rectangle::new().width(wide).height(fit.tall).child(words);
+
+            // the letters stay where they are, and what is under the buttons goes out of sight
+            let words = if on > 0.0 { under(words, ground, left, fit.tall) } else { words };
+
+            layers.push(Box::new(ui::at(10.0 + SIGN + 12.0, ((height - fit.tall) / 2.0).round(), words)));
+        }
+    }
+
+    let face = |part: &str, symbol: &str, look: Look| ui::icon_face(c, &format!("{id} {part}"), symbol, BUTTON, look);
+
+    // on a picture they need a ground of their own
+    let plain = if clip.picture.is_empty() { Look::Plain } else { Look::Tonal };
+
+    let up = (height - BUTTON) / 2.0;
+    let end = inside - edge(clip);
+
+    if clip.pinned || on > 0.0 {
+        let pin = face("pin", icons::KEEP, if clip.pinned { Look::Tonal } else { plain });
+
+        layers.push(Box::new(ui::at(end - BUTTON, up, pin.opacity(if clip.pinned { 1.0 } else { on }))));
+    }
+
+    if on > 0.0 {
+        layers.push(Box::new(ui::at(end - BUTTON * 2.0, up, face("delete", icons::DELETE, plain).opacity(on))));
+    }
+
+    Rectangle::new().width(inside).height(height).fill(ground).child(Stack::new(layers))
+}
+
+fn picture_of(path: std::path::PathBuf, wide: f32) -> Rectangle {
+    Rectangle::new().width(wide).height(PICTURE).radius(12.0).fill(Image::cover(path).thumbnail(640, 240))
+}
+
+/// The words with everything after `left` hidden.
+fn under(words: Rectangle, ground: Color, left: f32, tall: f32) -> Rectangle {
+    let shown = Rectangle::new().width(left).height(tall).clip().child(words);
+
+    // on a card that can be seen through this would only be a spot
+    if ground.alpha() < 255 {
+        return shown;
+    }
+
+    let fade = Rectangle::new().width(FADE).height(tall).fill(Gradient::linear(90.0, [(0.0, alpha(ground, 0.0)), (1.0, ground)]));
+
+    Rectangle::new().width(left).height(tall).child(Stack::new(children![shown, ui::at(left - FADE, 0.0, fade)]))
+}
+
+/// What an entry is, at its beginning.
+fn sign(c: &Scheme, clip: &Clip, selected: bool) -> Rectangle {
+    let sign = Rectangle::new().width(SIGN).height(SIGN).radius(12.0);
+
+    let symbol = match kind_of(clip) {
+        Kind::Color(code) => return sign.fill(Color::rgba((code >> 16) as u8, (code >> 8) as u8, code as u8, 255)),
+        Kind::Link => icons::LINK,
+        Kind::Files => icons::DESCRIPTION,
+        _ => icons::SUBJECT,
     };
 
-    let pin = ui::icon_button(c, &format!("{id} pin"), icons::KEEP, BUTTON, if clip.pinned { Look::Tonal } else { Look::Plain }, move || {
-        Clips::pin(number);
-    });
-
-    // the pin gives its place at the end to the bin
-    let pin = pin.opacity(if clip.pinned { 1.0 } else { over }).translate(inside - 8.0 - BUTTON * if clip.pinned { 1.0 + over } else { 2.0 }, 0.0);
-
-    let delete = ui::icon_button(c, &format!("{id} delete"), icons::DELETE, BUTTON, Look::Plain, move || Clips::remove(number)).opacity(over).translate(inside - 8.0 - BUTTON, 0.0);
-
-    let content = Rectangle::new()
-        .width(inside)
-        .height(height)
-        .padding(Padding { left: 10.0 - 2.0 * f32::from(u8::from(!clip.picture.is_empty())), ..Default::default() })
-        .align_child(Start, Center)
-        .child(Row::new(vec![content]));
-
-    let ends = Rectangle::new().width(inside).height(height).align_child(Start, Center).child(Stack::new(children![pin, delete]));
-
-    let body = ui::fill_width(height).fill(ui::lit(id, fill, ink)).child(Stack::new(children![content, ends]));
-
-    ui::tap(body, id, move || choose(number))
+    sign.fill(if selected { c.primary } else { c.surface_container_highest })
+        .align_child(Center, Center)
+        .child(icon(symbol, 20.0, if selected { c.on_primary } else { c.on_surface_variant }))
 }
 
 fn choose(id: u64) {
-    Panels::close();
+    // first of all, since it may be pasted as soon as the panel is gone
+    Clips::pick(id);
 
-    // it is written to disk, which a click should not wait for
-    std::thread::spawn(move || Clips::pick(id));
+    Panels::close();
 }
 
 fn choose_selected() {
@@ -426,19 +723,19 @@ fn selected() -> Option<u64> {
     let clips = Clips::read();
     let shown = Shown::read();
 
-    let list = found(&clips.list, &shown.query);
+    let order = listed(&clips, &shown.query);
 
-    list.get(shown.selected.min(list.len().checked_sub(1)?)).map(|clip| clip.id)
+    order.get(shown.selected.min(order.len().checked_sub(1)?)).map(|index| clips.list[*index].id)
 }
 
-pub fn key(key: Key, room: f32) {
+pub fn key(key: Key) {
     let c = crate::theme::Theme::colors();
 
     let clips = Clips::read();
 
     let mut shown = Shown::write();
 
-    let list = found(&clips.list, &shown.query);
+    let list: Vec<&Clip> = listed(&clips, &shown.query).iter().map(|index| &clips.list[*index]).collect();
 
     let Some(last) = list.len().checked_sub(1) else {
         return;
@@ -451,16 +748,14 @@ pub fn key(key: Key, room: f32) {
     };
 
     // the selected one is always in view
-    let padding = super::inset();
+    let (heights, _) = heights_of(&c, &list, WIDTH - super::inset() * 2.0);
 
-    let heights: Vec<f32> = heights_of(&c, &list, WIDTH - padding * 2.0).0.iter().map(|height| height + ui::ROW_GAP).collect();
+    let top: f32 = heights[..shown.selected].iter().map(|height| height + ui::ROW_GAP).sum();
 
-    let view = (room - padding * 2.0 - FIELD - GAP).min(560.0);
+    scroll::reveal(LIST, top, top + heights[shown.selected]);
 
-    let top: f32 = heights[..shown.selected].iter().sum();
-    let bottom = top + heights[shown.selected] - ui::ROW_GAP;
-
-    shown.offset = shown.offset.min(top).max(bottom - view);
+    // whoever goes on with the keys is not at the pointer, which lights up again as soon as it moves
+    HAND.with_borrow_mut(|hand| hand.at = None);
 }
 
 #[cfg(test)]
@@ -502,9 +797,88 @@ mod tests {
 
         list[2].pinned = true;
 
-        let texts = |query: &str| found(&list, query).iter().map(|clip| clip.text.as_str()).collect::<Vec<_>>();
+        let texts = |query: &str| found(&list, 0..3, query).iter().map(|index| list[*index].text.as_str()).collect::<Vec<_>>();
 
         assert_eq!(texts(""), ["Three", "one", "two"]);
         assert_eq!(texts("t"), ["Three", "two"]);
+    }
+
+    fn placed() -> Vec<Placed> {
+        let row = |id, pinned, top| Placed { id, pinned, top, height: 52.0, edge: EDGE };
+
+        vec![row(1, true, 0.0), row(2, false, 55.0), row(3, false, 110.0)]
+    }
+
+    #[test]
+    fn a_click_finds_what_is_seen_there() {
+        let rows = placed();
+
+        let at = |x, y, offset, lit| hit(&rows, 400.0, offset, lit, Point { x, y });
+
+        assert_eq!(at(20.0, 60.0, 0.0, None), Some((2, Part::Row)));
+        assert_eq!(at(20.0, 60.0, 55.0, None), Some((3, Part::Row)));
+
+        // between two of them, and after the last
+        assert_eq!(at(20.0, 53.0, 0.0, None), Some((1, Part::Row)));
+        assert_eq!(at(20.0, 54.0, 0.0, None), Some((2, Part::Row)));
+        assert_eq!(at(20.0, 170.0, 0.0, None), None);
+
+        // the buttons are at the end, and only there once they are seen
+        assert_eq!(at(380.0, 81.0, 0.0, None), Some((2, Part::Row)));
+        assert_eq!(at(380.0, 81.0, 0.0, Some(2)), Some((2, Part::Pin)));
+        assert_eq!(at(345.0, 81.0, 0.0, Some(2)), Some((2, Part::Delete)));
+        assert_eq!(at(345.0, 57.0, 0.0, Some(2)), Some((2, Part::Row)));
+
+        // the pin of a pinned one always is, and stays where it is
+        assert_eq!(at(380.0, 26.0, 0.0, None), Some((1, Part::Pin)));
+        assert_eq!(at(345.0, 26.0, 0.0, None), Some((1, Part::Row)));
+        assert_eq!(at(380.0, 26.0, 0.0, Some(1)), Some((1, Part::Pin)));
+    }
+
+    #[test]
+    fn a_click_counts_for_what_was_pressed() {
+        let rows = placed();
+
+        let pressing = |x, y| press(&rows, 1, 400.0, 0.0, Point { x, y });
+        let moving = |x, y| HAND.with_borrow_mut(|hand| hand.at = Some(Point { x, y }));
+
+        // the list has gone on in the meantime
+        pressing(20.0, 60.0);
+
+        assert_eq!(let_go(&rows, 400.0, 55.0), Some((2, Part::Row)));
+        assert_eq!(let_go(&rows, 400.0, 55.0), None);
+
+        // the hand has moved, but not to another one
+        pressing(20.0, 60.0);
+        pressing(60.0, 70.0);
+
+        assert_eq!(let_go(&rows, 400.0, 0.0), Some((2, Part::Row)));
+
+        pressing(20.0, 60.0);
+        moving(20.0, 120.0);
+
+        assert_eq!(let_go(&rows, 400.0, 0.0), None);
+
+        // one that was never let go of is not what is clicked next
+        pressing(20.0, 60.0);
+        moving(20.0, 120.0);
+        pressing(20.0, 120.0);
+
+        assert_eq!(let_go(&rows, 400.0, 0.0), Some((3, Part::Row)));
+    }
+
+    #[test]
+    fn more_letters_leave_some_out() {
+        let mut clips = Clips::of(vec![clip("one"), clip("tone"), clip("two")]);
+
+        assert_eq!(*listed(&clips, ""), [0, 1, 2]);
+        assert_eq!(*listed(&clips, "o"), [0, 1, 2]);
+        assert_eq!(*listed(&clips, "on"), [0, 1]);
+        assert_eq!(*listed(&clips, "t"), [1, 2]);
+
+        clips.list.remove(0);
+        clips.turn += 1;
+
+        assert_eq!(*listed(&clips, "t"), [0, 1]);
     }
 }

@@ -179,7 +179,7 @@ pub fn place(monitor: &Monitor, panel: &Rectangle, spot: &Spot) -> (f32, f32) {
 
     let along = |across: u8| (left + (right - left) * f32::from(across.min(100)) / 100.0).round();
 
-    match *spot {
+    let (x, y) = match *spot {
         Spot::Bar(along) => beside(left + (right - left) * along, top + (low - top) * along),
         Spot::Under(at) => beside(within(at - width / 2.0, left, right), within(at - height / 2.0, top, low)),
         Spot::Above(at) => (within(at - width / 2.0, left, right), screen_height - dock::top() - 8.0 - height),
@@ -212,7 +212,10 @@ pub fn place(monitor: &Monitor, panel: &Rectangle, spot: &Spot) -> (f32, f32) {
 
             (turn(x, width, screen_width - edge), turn(y, height, screen_height - edge))
         }
-    }
+    };
+
+    // letters only stand on whole pixels, and would shake against what is behind them
+    (x.round(), y.round())
 }
 
 /// A field that is typed into as soon as its panel is there. A panel on its way out does not take
@@ -221,7 +224,7 @@ fn typed_into(input: TextInput) -> TextInput {
     if Panels::read().open() { input.focused() } else { input }
 }
 
-pub fn key(panel: Panel, key: Key, screen: f32) {
+pub fn key(panel: Panel, key: Key) {
     if key == Key::Escape {
         let handled = match panel {
             Panel::Control => control::back(),
@@ -243,7 +246,7 @@ pub fn key(panel: Panel, key: Key, screen: f32) {
         Panel::Windows => switcher::key(key),
         Panel::Power => power::key(key),
         Panel::Wallpapers => wallpapers::key(key),
-        Panel::Clipboard => clipboard::key(key, screen * 0.7),
+        Panel::Clipboard => clipboard::key(key),
         _ => {}
     }
 }

@@ -22,6 +22,9 @@ const LINE: f32 = 15.0;
 /// The handle gets no shorter than this, however much there is.
 const SHORTEST: f32 = 48.0;
 
+/// How long after the last turn of a wheel, and after fingers have gone, a list rests again.
+const RESTS: (Duration, Duration) = (Duration::from_millis(260), Duration::from_millis(120));
+
 /// While the handle moves at least this often, it is still the same grip.
 const GRIP: Duration = Duration::from_millis(400);
 
@@ -33,6 +36,12 @@ struct Place {
     led: bool,
     /// How far below the top of the handle it was taken, and when it moved last.
     held: Option<(f32, Instant)>,
+    /// When it was moved last.
+    stirred: Option<Instant>,
+    /// How much of it is seen at once.
+    height: f32,
+    /// Which list this is about, of those that are shown here in turn.
+    turn: u64,
 }
 
 thread_local! {
@@ -45,6 +54,61 @@ fn place(id: &'static str) -> Place {
 
 fn change(id: &'static str, edit: impl FnOnce(&mut Place)) {
     PLACES.with_borrow_mut(|places| edit(places.entry(id).or_default()));
+}
+
+/// Where a list is, for one that is so long that only what is in sight is made.
+pub struct Sight {
+    pub offset: f32,
+    /// Nobody moves it, so what comes under the pointer now is what the pointer is on.
+    pub rests: bool,
+}
+
+/// `turn` changes when another list takes the place of the one before. That one starts at its top.
+pub fn sight(id: &'static str, turn: u64, height: f32, whole: f32) -> Sight {
+    if place(id).turn != turn {
+        change(id, |place| *place = Place { turn, ..Default::default() });
+
+        motion::put(&format!("scroll {id}"), 0.0);
+    }
+
+    change(id, |place| place.height = height);
+
+    let Place { led, stirred, .. } = place(id);
+
+    let rests = stirred.is_none_or(|since| since.elapsed() > if led { RESTS.1 } else { RESTS.0 });
+
+    if !rests {
+        motion::once_more();
+    }
+
+    Sight { offset: offset(id, (whole - height).max(0.0)), rests }
+}
+
+/// Moves a list as little as it takes to show all of this part of it.
+pub fn reveal(id: &'static str, top: f32, bottom: f32) {
+    change(id, |place| {
+        place.to = place.to.min(top).max(bottom - place.height);
+        place.led = false;
+        place.stirred = Some(Instant::now());
+    });
+}
+
+/// How far it is moved now, in whole pixels: letters only stand on those, and would shake against
+/// what is behind them.
+fn offset(id: &'static str, last: f32) -> f32 {
+    let name = format!("scroll {id}");
+
+    let Place { to, led, .. } = place(id);
+
+    let to = to.clamp(0.0, last);
+
+    if led {
+        motion::put(&name, to);
+
+        return to.round();
+    }
+
+    glide(name, to, QUICK).round()
 }
 
 /// How far a turn goes, and whether fingers do it. A wheel turns in whole steps, a fine one in
@@ -66,28 +130,30 @@ fn handle(track: f32, view: f32, whole: f32, offset: f32) -> (f32, f32) {
 
 /// `strip` is how much of the width is free at the right. The handle stands there and can be taken.
 /// Without one it is a thin line over what is scrolled, for as long as the pointer is on that.
-pub fn scroll(c: &Scheme, id: &'static str, (width, height): (f32, f32), strip: f32, content: impl Widget + 'static) -> Rectangle {
+pub fn scroll(c: &Scheme, id: &'static str, size: (f32, f32), strip: f32, content: impl Widget + 'static) -> Rectangle {
+    rounded(c, id, size, 0.0, strip, content)
+}
+
+/// The same with round corners.
+pub fn rounded(
+    c: &Scheme,
+    id: &'static str,
+    (width, height): (f32, f32),
+    radius: f32,
+    strip: f32,
+    content: impl Widget + 'static,
+) -> Rectangle {
     let whole = height_of(&content);
     let last = (whole - height).max(0.0);
 
     let name = format!("scroll {id}");
 
-    let Place { to, led, held } = place(id);
+    let held = place(id).held;
 
-    let to = to.clamp(0.0, last);
-
-    let offset = if led {
-        motion::put(&name, to);
-
-        to
-    } else {
-        glide(name.as_str(), to, QUICK)
-    };
-
-    let offset = offset.round();
+    let offset = offset(id, last);
 
     // moved by its place and not by a shift: amane forgets the pointer on what was shifted
-    let body = Rectangle::new().width(width).height(height).clip().padding(Padding { top: -offset, ..Default::default() }).child(content);
+    let body = Rectangle::new().width(width).height(height).radius(radius).clip().padding(Padding { top: -offset, ..Default::default() }).child(content);
 
     let over = name.clone();
 
@@ -97,6 +163,7 @@ pub fn scroll(c: &Scheme, id: &'static str, (width, height): (f32, f32), strip: 
         change(id, |place| {
             place.to = (place.to.clamp(0.0, last) + way).clamp(0.0, last);
             place.led = led;
+            place.stirred = Some(Instant::now());
         });
     });
 

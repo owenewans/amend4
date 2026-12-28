@@ -135,8 +135,6 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         return super::away("amend4-panel", Layer::Overlay);
     }
 
-    let tall = monitor.height as f32;
-
     let window = LayerWindow::new()
         .width(Full)
         .height(Full)
@@ -144,7 +142,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .space(Zone::Ignore)
         .namespace("amend4-panel")
         .keyboard(if panels.listens() { Keyboard::Exclusive } else { Keyboard::None })
-        .on_key(move |key| panels::key(current, key, tall));
+        .on_key(move |key| panels::key(current, key));
 
     if panels.waiting() {
         // the compositor says where the pointer is as soon as this can be reached by it
@@ -212,16 +210,16 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let (left, up) = (((width - size.0) * across).round(), ((height - size.1) * along).round());
 
-    let panel = if size == (width, height) {
-        panel
-    } else {
-        Rectangle::new().width(size.0).height(size.1).radius(panels::radius(current)).clip().child(at(-left, -up, panel))
-    };
+    // the same pieces also when all of it is there: amane tells what was pressed by its number, and
+    // a click that began before the end of the way would be lost
+    let whole = size == (width, height);
+    let panel = Rectangle::new().width(size.0).height(size.1).child(at(-left, -up, panel));
+    let panel = if whole { panel } else { panel.radius(panels::radius(current)).clip() };
 
     // the end of the way is overshot a little, which the size cannot do
     let lift = |from: f32| (1.0 - grown) * 14.0 * (from * 2.0 - 1.0);
 
-    let (x, y) = (x + left + lift(across), y + up + lift(along));
+    let (x, y) = ((x + left + lift(across)).round(), (y + up + lift(along)).round());
 
     let place = surface::Spot { x, y, screen: (monitor.width as f32, monitor.height as f32) };
 

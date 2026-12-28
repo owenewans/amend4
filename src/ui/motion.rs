@@ -33,6 +33,8 @@ const SPATIAL: Curve = [0.42, 1.67, 0.21, 0.9];
 const LARGE: Curve = [0.38, 1.21, 0.22, 1.0];
 
 struct Move {
+    /// Where it came from when it was new, if that was not where it went.
+    start: Option<f32>,
     from: f32,
     to: f32,
     since: Instant,
@@ -43,6 +45,11 @@ struct Move {
 impl Move {
     fn part(&self) -> f32 {
         if self.length.is_zero() { 1.0 } else { (self.since.elapsed().as_secs_f32() / self.length.as_secs_f32()).min(1.0) }
+    }
+
+    /// Whether it would be the same if it was new. What has come in from somewhere would do that again.
+    fn spare(&self) -> bool {
+        self.start.is_none_or(|start| start == self.to)
     }
 
     fn value(&self) -> f32 {
@@ -71,8 +78,42 @@ fn along([x1, y1, x2, y2]: Curve, part: f32) -> f32 {
     at(y1, y2, (low + high) / 2.0)
 }
 
+/// Values by their names. The names of rows that are long gone pile up here, and when there are many
+/// the ones nobody has asked for in a while are let go of.
+struct Known<T> {
+    named: HashMap<String, (T, Instant)>,
+    room: usize,
+}
+
+impl<T> Known<T> {
+    const ROOM: usize = 2048;
+    const WHILE: Duration = Duration::from_secs(20);
+
+    fn new() -> Self {
+        Self { named: HashMap::new(), room: Self::ROOM }
+    }
+
+    /// `spare` says which of them would come back as they are.
+    fn at(&mut self, name: String, new: impl FnOnce() -> T, spare: impl Fn(&T) -> bool) -> &mut T {
+        let now = Instant::now();
+
+        if self.named.len() >= self.room {
+            self.named.retain(|_, (value, asked)| now.duration_since(*asked) < Self::WHILE || !spare(value));
+
+            // looking through them again and again would take longer than keeping them
+            self.room = Self::ROOM.max(self.named.len() * 2);
+        }
+
+        let (value, asked) = self.named.entry(name).or_insert_with(|| (new(), now));
+
+        *asked = now;
+
+        value
+    }
+}
+
 thread_local! {
-    static VALUES: RefCell<HashMap<String, Move>> = RefCell::new(HashMap::new());
+    static VALUES: RefCell<Known<Move>> = RefCell::new(Known::new());
     static HOVERED: RefCell<(String, Option<Instant>)> = const { RefCell::new((String::new(), None)) };
     /// What the pointer is over, with everything around it.
     static OVER: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -88,7 +129,7 @@ thread_local! {
     static AGAIN: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
 
     /// Colours that change, as what they were and what they become.
-    static COLORS: RefCell<HashMap<String, (Color, Color)>> = RefCell::new(HashMap::new());
+    static COLORS: RefCell<Known<(Color, Color)>> = RefCell::new(Known::new());
 
     /// What stood somewhere the last time, to tell when it is something else.
     static KEYS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
@@ -168,7 +209,7 @@ pub fn fresh(id: &str, key: &str) -> f32 {
 
 /// How much of something is there while it comes and goes. It grows from nothing when it is new.
 pub fn present(id: &str, here: bool) -> f32 {
-    travel(format!("present {id}"), 0.0, if here { 1.0 } else { 0.0 }, STEADY, EFFECTS)
+    travel(format!("present {id}"), Some(0.0), if here { 1.0 } else { 0.0 }, STEADY, EFFECTS)
 }
 
 /// The colour on its way to `target`. The first call starts at the target.
@@ -178,11 +219,7 @@ pub fn color(id: &str, target: Color) -> Color {
     let part = |name: &str| glide(name, 1.0, QUICK);
 
     COLORS.with_borrow_mut(|colors| {
-        if colors.len() > 1024 {
-            colors.clear();
-        }
-
-        let (from, to) = colors.entry(String::from(id)).or_insert((target, target));
+        let (from, to) = colors.at(String::from(id), || (target, target), |_| true);
 
         if *to != target {
             *from = between(*from, *to, part(&name));
@@ -209,36 +246,37 @@ fn between(from: Color, to: Color, amount: f32) -> Color {
 
 /// The value on its way to `target`. The first call starts at the target.
 pub fn glide(id: impl Into<String>, target: f32, milliseconds: u64) -> f32 {
-    travel(id.into(), target, target, milliseconds, EFFECTS)
+    travel(id.into(), None, target, milliseconds, EFFECTS)
 }
 
 /// Like [`glide`], but something seen for the first time comes from `start`.
 pub fn glide_from(id: impl Into<String>, start: f32, target: f32, milliseconds: u64) -> f32 {
-    travel(id.into(), start, target, milliseconds, EFFECTS)
+    travel(id.into(), Some(start), target, milliseconds, EFFECTS)
 }
 
 /// Like [`glide`], but overshoots and settles, the way expressive shapes move.
 pub fn spring(id: impl Into<String>, target: f32) -> f32 {
-    travel(id.into(), target, target, STEADY, SPATIAL)
+    travel(id.into(), None, target, STEADY, SPATIAL)
 }
 
-fn travel(id: String, start: f32, target: f32, milliseconds: u64, curve: Curve) -> f32 {
+fn travel(id: String, start: Option<f32>, target: f32, milliseconds: u64, curve: Curve) -> f32 {
     if still() || milliseconds == 0 {
         return target;
     }
 
     VALUES.with_borrow_mut(|values| {
-        // names of rows that are long gone; starting over only skips one animation
-        if values.len() > 2048 {
-            values.clear();
-        }
-
         let length = Duration::from_millis(milliseconds * u64::from(LENGTH.load(Ordering::Relaxed)) / 100);
 
-        let known = values.entry(id).or_insert_with(|| Move { from: start, to: start, since: Instant::now(), length, curve });
+        let new = || {
+            let from = start.unwrap_or(target);
+
+            Move { start, from, to: from, since: Instant::now(), length, curve }
+        };
+
+        let known = values.at(id, new, Move::spare);
 
         if known.to != target {
-            *known = Move { from: known.value(), to: target, since: Instant::now(), length, curve };
+            *known = Move { from: known.value(), to: target, since: Instant::now(), length, curve, ..*known };
         }
 
         if known.part() < 1.0 {
@@ -254,12 +292,20 @@ fn travel(id: String, start: f32, target: f32, milliseconds: u64, curve: Curve) 
 /// Puts a value somewhere at once. What asks for it next moves on from there.
 pub fn put(id: &str, value: f32) {
     VALUES.with_borrow_mut(|values| {
-        values.insert(String::from(id), Move { from: value, to: value, since: Instant::now(), length: Duration::ZERO, curve: EFFECTS });
+        let there = || Move { start: None, from: value, to: value, since: Instant::now(), length: Duration::ZERO, curve: EFFECTS };
+
+        *values.at(String::from(id), there, Move::spare) = there();
     });
 }
 
 pub fn forget_all(start: &str) {
-    VALUES.with_borrow_mut(|values| values.retain(|id, _| !id.starts_with(start)));
+    VALUES.with_borrow_mut(|values| values.named.retain(|id, _| !id.starts_with(start)));
+}
+
+/// The same for everything with this somewhere in its name.
+pub fn forget_with(part: &str) {
+    VALUES.with_borrow_mut(|values| values.named.retain(|id, _| !id.contains(part)));
+    COLORS.with_borrow_mut(|colors| colors.named.retain(|id, _| !id.contains(part)));
 }
 
 /// Seconds that go on for as long as this is read, for things that never rest. Stands still at
@@ -490,6 +536,41 @@ mod tests {
 
         assert!(highest(SPATIAL) > 1.03);
         assert!(highest(EFFECTS) <= 1.001);
+    }
+
+    #[test]
+    fn what_is_still_asked_for_is_kept_when_there_are_many() {
+        let mut known = Known::new();
+
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+
+        known.at(String::from("moving"), || 1, |_| true);
+        known.at(String::from("come in"), || 3, |_| true);
+
+        for index in 0..Known::<i32>::ROOM {
+            known.at(format!("row {index}"), || 2, |_| true);
+        }
+
+        // the first time all of them are new, and there is more room for them
+        assert_eq!((known.named.len(), known.named["moving"].0), (Known::<i32>::ROOM + 2, 1));
+        assert!(known.room > Known::<i32>::ROOM);
+
+        for (name, (_, asked)) in &mut known.named {
+            if name != "moving" {
+                *asked = long_ago;
+            }
+        }
+
+        known.room = 0;
+
+        // one of them would not come back as it is
+        known.at(String::from("new"), || 2, |value| *value != 3);
+
+        let mut left: Vec<&str> = known.named.keys().map(String::as_str).collect();
+
+        left.sort_unstable();
+
+        assert_eq!(left, ["come in", "moving", "new"]);
     }
 
     #[test]

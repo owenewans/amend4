@@ -7,11 +7,12 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{PipeReader, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use amane::Service;
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,20 @@ const PICTURES_IN_ALL: u64 = 256 * 1024 * 1024;
 // kept apart, since the settings must not be waited for while the list is held
 static REMEMBER: AtomicBool = AtomicBool::new(true);
 static MOST: AtomicUsize = AtomicUsize::new(200);
+
+/// How often something else was put on the clipboard.
+static TURNS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the list has changed since it was written down.
+static CHANGED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Held while a picture is on the disk and not in the list yet, or it would be taken for one that
+/// is left over.
+static PICTURES_HELD: Mutex<()> = Mutex::new(());
+
+fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub fn set(settings: &Clipboard) {
     REMEMBER.store(settings.remember, Ordering::Relaxed);
@@ -126,6 +141,8 @@ impl Clip {
 /// Everything that was copied, the latest first.
 pub struct Clips {
     pub list: Vec<Clip>,
+    /// Goes up with every change of the list.
+    pub turn: u64,
     next: u64,
     /// Whether the compositor lets this listen at all.
     pub works: bool,
@@ -154,16 +171,12 @@ impl Service for Clips {
             Vec::new()
         };
 
-        let next = list.iter().map(|clip| clip.id).max().unwrap_or(0) + 1;
-
-        let clips = Self { list, next, works: true };
-
-        clips.sweep();
-
-        clips
+        Self::of(list)
     }
 
     fn listen() {
+        std::thread::spawn(write_down);
+
         if let Err(problem) = serve() {
             eprintln!("amend4: the clipboard cannot be watched: {problem}");
 
@@ -173,6 +186,12 @@ impl Service for Clips {
 }
 
 impl Clips {
+    pub fn of(list: Vec<Clip>) -> Self {
+        let next = list.iter().map(|clip| clip.id).max().unwrap_or(0) + 1;
+
+        Self { list, turn: 0, next, works: true }
+    }
+
     /// Puts something at the top. What was copied before only moves there.
     fn add(&mut self, mut clip: Clip) -> Clip {
         match self.list.iter().position(|known| known.is_same(&clip)) {
@@ -220,46 +239,36 @@ impl Clips {
         });
     }
 
-    fn save(&self) {
-        self.sweep();
+    /// Has the list written down. Nobody who holds it waits for the disk, and least of all somebody
+    /// who has picked something and pastes it right away.
+    fn save(&mut self) {
+        self.turn += 1;
 
-        if !REMEMBER.load(Ordering::Relaxed) {
-            return;
-        }
+        *hold(&CHANGED.0) = true;
 
-        let text = serde_json::to_string(&self.list).expect("clips are plain data");
-
-        if let Err(error) = write_atomically(&index(), &text) {
-            eprintln!("amend4: could not keep the clipboard: {error}");
-        }
-    }
-
-    /// Deletes the pictures nothing refers to any more.
-    fn sweep(&self) {
-        let used: BTreeSet<&str> = self.list.iter().map(|clip| clip.picture.as_str()).collect();
-
-        for entry in fs::read_dir(folder()).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-
-            // only what this put here itself
-            let ours = name.starts_with(PICTURE) && PICTURES.iter().any(|(_, end)| name.ends_with(end));
-
-            if ours && !used.contains(name.as_str()) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
+        CHANGED.1.notify_one();
     }
 
     pub fn copy_text(text: &str) {
         if !text.is_empty() {
-            offer(Self::write().add(Clip { text: String::from(text), ..Default::default() }));
+            let clip = Self::write().add(Clip { text: String::from(text), ..Default::default() });
+
+            offer(clip);
         }
     }
 
     /// Copies a PNG or JPEG file as a picture.
     pub fn copy_picture(path: &Path) {
-        match fs::read(path).and_then(|bytes| keep(&bytes)) {
-            Ok(picture) => offer(Self::write().add(Clip { picture, ..Default::default() })),
+        let held = hold(&PICTURES_HELD);
+
+        let clip = fs::read(path)
+            .and_then(|bytes| keep(&bytes))
+            .map(|picture| Self::write().add(Clip { picture, ..Default::default() }));
+
+        drop(held);
+
+        match clip {
+            Ok(clip) => offer(clip),
             Err(error) => eprintln!("amend4: could not copy {}: {error}", path.display()),
         }
     }
@@ -318,11 +327,81 @@ impl Clips {
     }
 
     /// Offers the last thing again, for when nobody else offers anything.
-    fn restore() {
-        if let Some(clip) = Self::read().list.first().cloned() {
-            offer(clip);
+    ///
+    /// Some programs take away what they offered before they offer something new, and that must not
+    /// be replaced by something old.
+    fn restore(turn: u64) {
+        const MOMENT: Duration = Duration::from_millis(120);
+
+        std::thread::sleep(MOMENT);
+
+        let remote = hold(&REMOTE);
+
+        if TURNS.load(Ordering::Relaxed) != turn {
+            return;
+        }
+
+        let last = Self::read().list.first().cloned();
+
+        if let Some(clip) = last {
+            offer_to(remote.as_ref(), clip);
         }
     }
+}
+
+/// Keeps what is on the disk like the list, for as long as the shell runs.
+fn write_down() {
+    sweep();
+
+    loop {
+        let mut changed = hold(&CHANGED.0);
+
+        while !*changed {
+            changed = CHANGED.1.wait(changed).unwrap_or_else(PoisonError::into_inner);
+        }
+
+        *changed = false;
+
+        drop(changed);
+
+        // read as briefly as possible, since whatever is copied meanwhile waits for it
+        let list = Clips::read().list.clone();
+
+        if REMEMBER.load(Ordering::Relaxed) {
+            let text = serde_json::to_string(&list).expect("clips are plain data");
+
+            if let Err(error) = write_atomically(&index(), &text) {
+                eprintln!("amend4: could not keep the clipboard: {error}");
+            }
+        }
+
+        // that may have been turned off while it was written
+        if !REMEMBER.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(index());
+        }
+
+        sweep();
+    }
+}
+
+/// Deletes the pictures nothing refers to any more.
+fn sweep() {
+    let held = hold(&PICTURES_HELD);
+
+    let used: BTreeSet<String> = Clips::read().list.iter().map(|clip| clip.picture.clone()).collect();
+
+    for entry in fs::read_dir(folder()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+
+        // only what this put here itself
+        let ours = name.starts_with(PICTURE) && PICTURES.iter().any(|(_, end)| name.ends_with(end));
+
+        if ours && !used.contains(&name) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+
+    drop(held);
 }
 
 const PICTURE: &str = "picture-";
@@ -393,9 +472,11 @@ static REMOTE: Mutex<Option<Remote>> = Mutex::new(None);
 
 /// Offers something to every program that wants to paste.
 fn offer(clip: Clip) {
-    let remote = REMOTE.lock().unwrap_or_else(PoisonError::into_inner);
+    offer_to(hold(&REMOTE).as_ref(), clip);
+}
 
-    let Some(remote) = remote.as_ref() else {
+fn offer_to(remote: Option<&Remote>, clip: Clip) {
+    let Some(remote) = remote else {
         return with_wl_copy(&clip);
     };
 
@@ -434,7 +515,7 @@ fn with_wl_copy(clip: &Clip) {
 
 /// Leaves nothing to paste. What is left in the list comes up as the next thing to be offered.
 fn clear() {
-    let remote = REMOTE.lock().unwrap_or_else(PoisonError::into_inner);
+    let remote = hold(&REMOTE);
 
     if let Some(remote) = remote.as_ref() {
         match &remote.way {
@@ -467,7 +548,7 @@ fn serve() -> Result<(), String> {
         return Err(String::from("the compositor has no data control protocol"));
     };
 
-    *REMOTE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Remote { wire: wire.clone(), queue, way });
+    *hold(&REMOTE) = Some(Remote { wire: wire.clone(), queue, way });
 
     let mut watch = Watch { wire, over: false };
 
@@ -486,9 +567,11 @@ struct Watch {
 impl Watch {
     /// Something else is on the clipboard now, or nothing at all.
     fn selected(&self, offered: Option<(Offer, Vec<String>)>) {
+        let turn = TURNS.fetch_add(1, Ordering::Relaxed) + 1;
+
         let Some((offer, types)) = offered else {
             // from another thread, since this one has to go on and answer
-            std::thread::spawn(Clips::restore);
+            std::thread::spawn(move || Clips::restore(turn));
 
             return;
         };
@@ -514,17 +597,33 @@ impl Watch {
         if let Some((text, files, picture)) = read {
             // the program may take its time to write
             std::thread::spawn(move || {
-                let clip = Clip {
-                    text: text.and_then(|pipe| words(pipe)).unwrap_or_default(),
-                    files: files.and_then(|pipe| words(pipe)).unwrap_or_default(),
-                    picture: picture.and_then(|pipe| whole(pipe, LARGEST_PICTURE)).and_then(|bytes| keep(&bytes).ok()).unwrap_or_default(),
-                    ..Default::default()
-                };
+                let text = text.and_then(|pipe| words(pipe)).unwrap_or_default();
+                let files = files.and_then(|pipe| words(pipe)).unwrap_or_default();
+                let bytes = picture.and_then(|pipe| whole(pipe, LARGEST_PICTURE));
+
+                let _held = hold(&PICTURES_HELD);
+
+                let picture = bytes.and_then(|bytes| keep(&bytes).ok()).unwrap_or_default();
+
+                let clip = Clip { text, files, picture, ..Default::default() };
 
                 if !clip.text.trim().is_empty() || !clip.picture.is_empty() {
                     Clips::write().add(clip);
                 }
             });
+        }
+    }
+}
+
+/// Some programs hand over a pipe that takes only as much as fits into it, and a longer text would
+/// end there.
+fn waits(pipe: &impl AsRawFd) {
+    // SAFETY: reads and sets the flags of a pipe this holds
+    unsafe {
+        let flags = libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL);
+
+        if flags >= 0 {
+            libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
         }
     }
 }
@@ -630,6 +729,8 @@ macro_rules! protocol {
 
                         // a program that reads slowly must not hold up the others
                         std::thread::spawn(move || {
+                            waits(&fd);
+
                             let _ = fs::File::from(fd).write_all(&clip.content(&mime_type));
                         });
                     }
@@ -678,6 +779,33 @@ mod tests {
         let picture = Clip { picture: String::from("picture-1.jpg"), ..Default::default() };
 
         assert_eq!(picture.types(), ["image/jpeg", MARK]);
+    }
+
+    #[test]
+    fn a_long_text_goes_through_a_pipe_that_would_not_wait() {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+
+        unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+
+        let long = vec![b'a'; 300 * 1024];
+        let sent = long.clone();
+
+        let sending = std::thread::spawn(move || {
+            waits(&writer);
+
+            let mut writer = writer;
+
+            writer.write_all(&sent)
+        });
+
+        std::thread::sleep(Duration::from_millis(30));
+
+        let mut came = Vec::new();
+
+        reader.read_to_end(&mut came).unwrap();
+
+        assert!(sending.join().unwrap().is_ok());
+        assert_eq!(came.len(), long.len());
     }
 
     #[test]

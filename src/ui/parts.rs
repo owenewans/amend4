@@ -233,17 +233,20 @@ impl Look {
 }
 
 pub fn icon_button(c: &Scheme, id: &str, name: &str, size: f32, look: Look, action: impl Fn() + 'static) -> Rectangle {
+    tap(icon_face(c, id, name, size, look), id, action)
+}
+
+/// What such a button looks like, for a list that finds out itself where it is clicked.
+pub fn icon_face(c: &Scheme, id: &str, name: &str, size: f32, look: Look) -> Rectangle {
     let (fill, ink) = look.colors(c);
 
-    let button = Rectangle::new()
+    Rectangle::new()
         .width(size)
         .height(size)
         .radius(squeezed(id, size / 2.0, size * 0.26))
         .fill(lit(id, fill, ink))
         .align_child(Center, Center)
-        .child(icon(name, (size * 0.6).round(), ink));
-
-    tap(button, id, action)
+        .child(icon(name, (size * 0.6).round(), ink))
 }
 
 /// A button that stays on: round when off, square when on, so the state does not hang on colour.
