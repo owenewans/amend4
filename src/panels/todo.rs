@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use amane::{
-    Center, Color, Column, Full, Padding, Parent, Rectangle, Row, ScrollArea, Service, Stack, Start, TextInput, Widget, children,
+    Center, Color, Column, Full, Padding, Parent, Rectangle, Row, Service, Stack, Start, TextInput, Widget, children,
 };
 use chrono::{Local, NaiveDate};
 
@@ -68,10 +68,9 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
 
     let inside = WIDTH - padding * 2.0;
 
-    let (list, tall) = tasks(c, "panel", inside);
-
     let head = padding * 2.0 + FIELD + GAP;
-    let tall = tall.max(EMPTY).min(room - head);
+
+    let (list, tall) = tasks(c, "panel", inside, room - head);
 
     ui::sheet(c, WIDTH, head + tall, padding).child(
         Column::new(children![field(c, "panel", true), Rectangle::new().width(Parent).height(tall).child(Column::new(vec![list]).width(Parent).height(Parent))]).gap(GAP).width(Parent),
@@ -83,11 +82,13 @@ const EMPTY: f32 = 132.0;
 
 /// The list as a card on the desktop, as large as it was made.
 pub fn card(c: &Scheme, place: &'static str, (width, height): (f32, f32)) -> Column {
-    let (list, _) = tasks(c, place, width);
+    let room = height - FIELD - GAP;
+
+    let (list, _) = tasks(c, place, width, room);
 
     Column::new(children![
         field(c, place, false),
-        Rectangle::new().width(Parent).height(height - FIELD - GAP).child(Column::new(vec![list]).width(Parent).height(Parent)),
+        Rectangle::new().width(Parent).height(room).child(Column::new(vec![list]).width(Parent).height(Parent)),
     ])
     .gap(GAP)
     .width(Parent)
@@ -205,15 +206,15 @@ impl Part {
     }
 }
 
-/// All the tasks in their groups, and how tall that is.
-fn tasks(c: &Scheme, place: &'static str, width: f32) -> (Box<dyn Widget>, f32) {
+/// All the tasks in their groups, and how tall that is where there is only so much room.
+fn tasks(c: &Scheme, place: &'static str, width: f32, room: f32) -> (Box<dyn Widget>, f32) {
     let todo = Todo::read();
     let now = Clock::read().now.naive_local();
 
     let sorted = todo.sorted();
 
     if sorted.is_empty() {
-        return (Box::new(ui::empty(c, icons::CHECKLIST, t("Nothing to do", "Дел нет"), "")), EMPTY);
+        return (Box::new(ui::empty(c, icons::CHECKLIST, t("Nothing to do", "Дел нет"), "")), EMPTY.min(room));
     }
 
     let parts: Vec<Part> = sorted.iter().map(|task| Part::of(task, now)).collect();
@@ -240,9 +241,9 @@ fn tasks(c: &Scheme, place: &'static str, width: f32) -> (Box<dyn Widget>, f32) 
         list.row(&format!("task {}", task.id), height, ui::grouped(&format!("todo {place} {}", task.id), row, (first, last)));
     }
 
-    let tall = list.tall();
+    let tall = list.tall().max(EMPTY).min(room);
 
-    (Box::new(ScrollArea::new(keep(&format!("todo list {place}")), list.done())), tall)
+    (Box::new(ui::scroll(c, keep(&format!("todo list {place}")), (width, tall), 0.0, list.done())), tall)
 }
 
 /// What is due on one day, and how tall that is.

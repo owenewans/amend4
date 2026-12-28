@@ -1,10 +1,10 @@
 //! Digits made of strokes. They can be pulled to any size: the straight parts get longer, while
 //! the curves and the thickness stay the same.
 
-use amane::{Canvas, Cap, Color, Path, Rectangle, Shape as _, Stack, shapes};
+use amane::{Canvas, Cap, Color, Path, Rectangle, Shape as _, Stack, Text, Weight, shapes};
 
-use super::Items;
 use super::motion;
+use super::{Items, height_of, width_of};
 
 /// Draws one digit, starting where the last stroke ended.
 struct Pen {
@@ -256,6 +256,52 @@ pub fn line(id: &str, signs: &str, size: (f32, f32), weight: u8, color: Color) -
     let colons = signs.matches(':').count();
 
     drawn_row(id, signs, size, &Set::of((signs.len() - colons).max(1), colons, size, weight), color, true)
+}
+
+/// The digits of a font, as large as the box allows. Each has the same width, so nothing moves when
+/// one of them changes.
+pub fn written(font: &str, signs: &str, (width, height): (f32, f32), weight: u8, color: Color) -> Rectangle {
+    const TRY: f32 = 100.0;
+
+    let weight = match weight {
+        0..=2 => Weight::Light,
+        3..=4 => Weight::Regular,
+        5 => Weight::Medium,
+        6..=7 => Weight::Bold,
+        _ => Weight::Black,
+    };
+
+    let sign = |sign: char, size: f32| Text::new(sign.to_string()).font(font).size(size).weight(weight).color(color);
+
+    let wide = ('0'..='9').map(|digit| width_of(&sign(digit, TRY))).fold(1.0, f32::max);
+    let colon = width_of(&sign(':', TRY));
+
+    let place_of = |sign: char| if sign == ':' { colon } else { wide };
+
+    let whole: f32 = signs.chars().map(place_of).sum();
+
+    // a line is taller than the digits in it, by about this much in most fonts
+    const AIR: f32 = 1.3;
+
+    let size = (TRY * width / whole.max(1.0)).min(height * AIR).floor().max(8.0);
+
+    let mut x = (width - whole * size / TRY) / 2.0;
+
+    let mut parts: Items = Vec::new();
+
+    for letter in signs.chars() {
+        let place = place_of(letter) * size / TRY;
+
+        let drawn = sign(letter, size);
+
+        let (across, down) = ((place - width_of(&drawn)) / 2.0, (height - height_of(&drawn)) / 2.0);
+
+        parts.push(Box::new(Rectangle::new().width(place).height(height).translate((x + across).round(), down.round()).child(drawn)));
+
+        x += place;
+    }
+
+    Rectangle::new().width(width).height(height).child(Stack::new(parts))
 }
 
 fn drawn_row(id: &str, signs: &str, (width, height): (f32, f32), set: &Set, color: Color, counts: bool) -> Rectangle {

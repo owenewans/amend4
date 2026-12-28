@@ -35,6 +35,9 @@ pub struct Shown {
     selected: usize,
     /// How far the list is scrolled.
     offset: f32,
+    /// How far down the list the pointer is. Entries move away from under it when one is pinned or
+    /// deleted, and amane tells neither of them.
+    pointer: Option<f32>,
 }
 
 shared!(Shown);
@@ -156,7 +159,9 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
             let first = index == 0 || list[index - 1].pinned != clip.pinned;
             let end = list.get(index + 1).is_none_or(|next| next.pinned != clip.pinned);
 
-            let row = ui::grouped(&id, row(c, clip, &id, *height, index == selected, inside), (first, end));
+            let over = shown.pointer.is_some_and(|at| (y..y + height).contains(&at));
+
+            let row = ui::grouped(&id, row(c, clip, &id, *height, index == selected, over, inside), (first, end));
 
             rows.push(Box::new(ui::fill_width(*height).translate(0.0, y).child(Stack::new(children![row]))));
         }
@@ -176,7 +181,15 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
         Box::new(Stack::new(rows))
     };
 
-    let body = ui::fill_width(view).radius(18.0).clip().child(Column::new(vec![body]).width(Parent).height(Parent)).on_scroll(move |scroll: Scroll| {
+    let body = ui::fill_width(view).radius(18.0).clip().child(Column::new(vec![body]).width(Parent).height(Parent));
+
+    let body = body.on_move(|point| Shown::write().pointer = Some(point.y)).on_hover(|inside| {
+        if !inside {
+            Shown::write().pointer = None;
+        }
+    });
+
+    let body = body.on_scroll(move |scroll: Scroll| {
         let mut shown = Shown::write();
 
         shown.offset = (shown.offset.clamp(0.0, last) + scroll.y * 40.0).clamp(0.0, last);
@@ -214,19 +227,63 @@ fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
 const SIGN: f32 = 36.0;
 const BUTTON: f32 = 32.0;
 
-/// The width of the text between the sign and the buttons.
-fn words_width(inside: f32) -> f32 {
-    inside - 10.0 - SIGN - 12.0 - 8.0 - BUTTON * 2.0 - 8.0
+/// The width of the buttons at the end of an entry, which are only there while the pointer is on it.
+/// The pin of a pinned one stays.
+fn buttons(clip: &Clip, over: f32) -> f32 {
+    let rest = if clip.pinned { BUTTON } else { 0.0 };
+
+    rest + (BUTTON * 2.0 - rest) * over
 }
 
-fn words(c: &Scheme, clip: &Clip) -> amane::Text {
-    text(preview(&clip.text), BODY, c.on_surface).wrap()
+/// The width of the text between the sign and the buttons.
+fn words_width(inside: f32, buttons: f32) -> f32 {
+    let apart = 8.0 * (buttons / BUTTON).min(1.0);
+
+    inside - 10.0 - SIGN - 12.0 - 8.0 - buttons - apart
+}
+
+/// Parts a word that is wider than a line, like the address of a page, or it would run out of the
+/// entry. The last one may, since what is too much at the end becomes three points.
+fn parted(words: &str, fits: impl Fn(&str) -> bool) -> String {
+    /// No word with fewer letters is that wide.
+    const LONG: usize = 24;
+
+    let mut parted = String::new();
+    let mut left = words;
+
+    for word in words.split_inclusive([' ', '\n']) {
+        left = &left[word.len()..];
+
+        let mut rest = word;
+
+        while !left.trim().is_empty() && rest.chars().count() > LONG && !fits(rest.trim_end()) {
+            let ends: Vec<usize> = rest.char_indices().map(|(at, _)| at).skip(1).collect();
+
+            // the most letters that still fit
+            let end = ends[ends.partition_point(|end| fits(&rest[..*end])).max(1) - 1];
+
+            parted.push_str(&rest[..end]);
+            parted.push('\n');
+
+            rest = &rest[end..];
+        }
+
+        parted.push_str(rest);
+    }
+
+    parted
+}
+
+fn words(c: &Scheme, clip: &Clip, width: f32) -> amane::Text {
+    let words = parted(&preview(&clip.text), |word| ui::width_of(&text(word, BODY, c.on_surface)) <= width);
+
+    text(words, BODY, c.on_surface).wrap()
 }
 
 thread_local! {
     /// How tall each entry is, which takes long to find out for thousands of them, and for which
     /// height of a line and width of the list that holds.
-    static HEIGHTS: RefCell<((f32, f32), HashMap<u64, f32>)> = RefCell::default();
+    static HEIGHTS: RefCell<((f32, f32), HashMap<(u64, bool), f32>)> = RefCell::default();
 }
 
 /// How long one drawing may spend on finding them out.
@@ -248,7 +305,7 @@ fn heights_of(c: &Scheme, list: &[&Clip], inside: f32) -> (Vec<f32>, bool) {
 
         let mut all = true;
 
-        let height = |clip: &&Clip| match known.entry(clip.id) {
+        let height = |clip: &&Clip| match known.entry((clip.id, clip.pinned)) {
             Entry::Occupied(known) => *known.get(),
             Entry::Vacant(place) if began.elapsed() < PATIENCE => *place.insert(height_of(c, clip, inside, one)),
             Entry::Vacant(_) => {
@@ -267,17 +324,24 @@ fn height_of(c: &Scheme, clip: &Clip, inside: f32, one: f32) -> f32 {
         return PICTURE + 16.0;
     }
 
-    (words(c, clip).height_in(words_width(inside)).clamp(one, one * 3.0) + 16.0).max(SIGN + 16.0).ceil()
+    let wide = words_width(inside, buttons(clip, 0.0));
+
+    (words(c, clip, wide).height_in(wide).clamp(one, one * 3.0) + 16.0).max(SIGN + 16.0).ceil()
 }
 
-fn row(c: &Scheme, clip: &Clip, id: &str, height: f32, selected: bool, inside: f32) -> Rectangle {
+fn row(c: &Scheme, clip: &Clip, id: &str, height: f32, selected: bool, over: bool, inside: f32) -> Rectangle {
     let number = clip.id;
 
     let fill = motion::color(&format!("{id} fill"), if selected { c.secondary_container } else { ui::surface::inner(c.surface_container_high) });
     let ink = if selected { c.on_secondary_container } else { c.on_surface };
 
+    // the words make room for the buttons, and take it back when the pointer goes
+    let over = glide(format!("{id} over"), if over { 1.0 } else { 0.0 }, QUICK);
+
+    let taken = buttons(clip, over);
+
     let content: Box<dyn Widget> = if let Some(path) = clip.path() {
-        let room = inside - 16.0 - BUTTON * 2.0 - 8.0;
+        let room = inside - 16.0 - taken - 8.0 * (taken / BUTTON).min(1.0);
 
         let picture = Rectangle::new().width(room).height(PICTURE).radius(12.0).fill(Image::cover(path).thumbnail(640, 240));
 
@@ -306,44 +370,43 @@ fn row(c: &Scheme, clip: &Clip, id: &str, height: f32, selected: bool, inside: f
             }
         };
 
-        let wide = words_width(inside);
+        let wide = words_width(inside, taken);
+
+        // as many lines as there are without the buttons, so the entry keeps its height
+        let one = ui::height_of(&text("x", BODY, ink));
+        let rest = words_width(inside, buttons(clip, 0.0));
+        let tall = words(c, clip, rest).height_in(rest).clamp(one, one * 3.0);
 
         let line = Rectangle::new().width(wide).height(height - 16.0).align_child(Start, Center).child(
-            Rectangle::new().width(wide).height((height - 16.0).min(words(c, clip).height_in(wide))).child(
-                text(preview(&clip.text), BODY, ink).wrap().max_lines(3).elide(),
+            Rectangle::new().width(wide).height(tall).child(
+                words(c, clip, wide).color(ink).max_lines((tall / one).round() as usize).elide(),
             ),
         );
 
         Box::new(Row::new(children![sign, line]).gap(12.0).align(Center))
     };
 
-    let over = glide(format!("{id} over"), if motion::is_over(id) || selected { 1.0 } else { 0.0 }, QUICK);
-
     let pin = ui::icon_button(c, &format!("{id} pin"), icons::KEEP, BUTTON, if clip.pinned { Look::Tonal } else { Look::Plain }, move || {
         Clips::pin(number);
     });
 
-    let pin = pin.opacity(if clip.pinned { 1.0 } else { over });
+    // the pin gives its place at the end to the bin
+    let pin = pin.opacity(if clip.pinned { 1.0 } else { over }).translate(inside - 8.0 - BUTTON * if clip.pinned { 1.0 + over } else { 2.0 }, 0.0);
 
-    let delete = ui::icon_button(c, &format!("{id} delete"), icons::DELETE, BUTTON, Look::Plain, move || Clips::remove(number)).opacity(over);
+    let delete = ui::icon_button(c, &format!("{id} delete"), icons::DELETE, BUTTON, Look::Plain, move || Clips::remove(number)).opacity(over).translate(inside - 8.0 - BUTTON, 0.0);
 
-    let hovered = String::from(id);
-
-    let body = ui::fill_width(height)
-        .fill(ui::lit(id, fill, ink))
-        .padding(Padding { top: 8.0, bottom: 8.0, left: 10.0 - 2.0 * f32::from(u8::from(!clip.picture.is_empty())), right: 8.0 })
+    let content = Rectangle::new()
+        .width(inside)
+        .height(height)
+        .padding(Padding { left: 10.0 - 2.0 * f32::from(u8::from(!clip.picture.is_empty())), ..Default::default() })
         .align_child(Start, Center)
-        .child(
-            Row::new(vec![content, Box::new(Row::new(children![pin, delete]).align(Center)) as Box<dyn Widget>])
-                .justify(amane::SpaceBetween)
-                .align(Center)
-                .width(Parent),
-        );
+        .child(Row::new(vec![content]));
 
-    ui::tap(body, id, move || choose(number)).on_hover(move |inside| {
-        motion::set_over(&hovered, inside);
-        motion::set_hovered(&hovered, inside);
-    })
+    let ends = Rectangle::new().width(inside).height(height).align_child(Start, Center).child(Stack::new(children![pin, delete]));
+
+    let body = ui::fill_width(height).fill(ui::lit(id, fill, ink)).child(Stack::new(children![content, ends]));
+
+    ui::tap(body, id, move || choose(number))
 }
 
 fn choose(id: u64) {
@@ -414,6 +477,17 @@ mod tests {
         assert_eq!(kind_of(&clip("https://void.org is down")), Kind::Text);
         assert_eq!(kind_of(&clip(" #ffb4a8\n")), Kind::Color(0xff_b4a8));
         assert_eq!(kind_of(&clip("#include")), Kind::Text);
+    }
+
+    #[test]
+    fn a_word_that_is_too_wide_goes_on_in_the_next_line() {
+        let fits = |word: &str| word.len() <= 30;
+
+        let long = "https://example.org/a/very/long/way/to/a/page";
+
+        assert_eq!(parted(&format!("{long} and more"), fits), "https://example.org/a/very/lon\ng/way/to/a/page and more");
+        assert_eq!(parted(&format!("see {long}"), fits), format!("see {long}"));
+        assert_eq!(parted("a few short words", fits), "a few short words");
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! The surface panels open on. A click beside the panel, or Escape, closes it.
 
-use amane::{Color, Full, Keyboard, Layer, LayerWindow, Monitor, Parent, Rectangle, Stack, Zone, children};
+use std::cell::Cell;
+use std::time::Instant;
+
+use amane::{Color, Full, Keyboard, Layer, LayerWindow, Monitor, Parent, Rectangle, Stack, Zone, children, window_size};
 
 use super::{bar, frame};
 use crate::config::{Edge, Settings};
@@ -10,14 +13,118 @@ use crate::theme::{Scheme, Theme};
 use crate::ui::shapes::{Side, inner_corner};
 use crate::ui::{at, height_of, motion, sized, surface, unsized_again, width_of};
 
+/// Milliseconds.
+const OPENS: f32 = 320.0;
+
+/// The same for the merged launcher: it goes a long way, and all of it is seen.
+const RISES: f32 = 500.0;
+
+/// A panel on its way in or out.
+///
+/// The way in is counted by the frames that were drawn, and none counts for more than a slow one
+/// takes. The first ones are the slowest, with the window still being made and letters and icons
+/// drawn for the first time, and by the clock half of the way would be over before anything is seen.
+#[derive(Clone, Copy)]
+struct Way {
+    panel: Panel,
+    open: bool,
+    /// How often it has been drawn.
+    drawn: u32,
+    seen: Instant,
+    /// When something of it was first seen.
+    began: Instant,
+    /// How long it has been coming in.
+    gone: f32,
+    /// How far it is, evenly from 0 to 1, and how far up as the merged launcher.
+    now: (f32, f32),
+    /// The same when it turned around the last time.
+    turn: (f32, f32),
+}
+
+thread_local! {
+    static WAY: Cell<Option<Way>> = const { Cell::new(None) };
+}
+
+fn way(panels: &Panels) -> (f32, f32) {
+    // the most a frame counts for, and the one after the first, which took long for sure
+    const SLOW: f32 = 40.0;
+    const FIRST: f32 = 16.0;
+
+    let current = panels.current;
+
+    let mut way = WAY.get().filter(|way| way.panel == current).unwrap_or(Way {
+        panel: current,
+        open: panels.open(),
+        drawn: 0,
+        seen: Instant::now(),
+        began: Instant::now(),
+        gone: 0.0,
+        now: (0.0, 0.0),
+        turn: (0.0, 0.0),
+    });
+
+    if way.open != panels.open() {
+        way = Way { open: panels.open(), turn: way.now, gone: 0.0, began: Instant::now(), ..way };
+    }
+
+    let passed = way.seen.elapsed().as_secs_f32() * 1000.0;
+
+    way.seen = Instant::now();
+
+    let (part, up) = way.turn;
+
+    if way.open {
+        // the window is one pixel large until the compositor has heard of it
+        let ready = !panels.waiting() && window_size().1 > 1.0;
+
+        if ready {
+            way.gone += match way.drawn {
+                0 => 0.0,
+                1 => passed.min(FIRST),
+                _ => passed.min(SLOW),
+            };
+
+            if way.drawn < 2 {
+                way.began = Instant::now();
+            }
+
+            // where every frame is slow it still takes no more than a third longer
+            way.gone = way.gone.max(way.began.elapsed().as_secs_f32() * 750.0);
+
+            way.drawn += 1;
+        }
+
+        let done = |time: f32| if motion::still() { 1.0 } else { (way.gone / motion::length(time)).min(1.0) };
+
+        way.now = (part + (1.0 - part) * done(OPENS), up + (1.0 - up) * motion::large(done(RISES)));
+
+        if done(RISES) < 1.0 {
+            motion::moves();
+
+            amane::request_frame();
+        }
+    } else {
+        let leaving = panels.leaving();
+
+        // slowly at first and then faster, out of sight
+        way.now = (part * (1.0 - leaving), up * (1.0 - leaving * leaving));
+    }
+
+    WAY.set((way.open || way.now.0 > 0.0).then_some(way));
+
+    way.now
+}
+
 pub fn view(monitor: &Monitor) -> LayerWindow {
     let panels = Panels::read();
 
-    let progress = panels.progress();
     let current = panels.current;
 
     // an unknown output means the compositor does not say, and then every monitor would do
     let here = panels.output.is_empty() || panels.output == monitor.name;
+
+    let (progress, risen) = if here { way(&panels) } else { (0.0, 0.0) };
+
     let shown = here && (panels.open() || progress > 0.0);
 
     if !shown {
@@ -85,7 +192,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     if let Spot::Grown(_) = spot {
         return window.child(Stack::new(children![
             Rectangle::new().width(Parent).height(Parent).on_click(|_| Panels::close()),
-            merged(&c, panel, (x, y), grown.min(1.0)),
+            merged(&c, panel, (x, y), risen),
         ]));
     }
 
@@ -99,7 +206,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     // never scaled: amane keeps a picture of every letter at every size it was drawn in, and runs
     // out of room for them in the middle of an animation
-    let part = |least: f32| (least + (1.0 - least) * grown).min(1.0);
+    let part = |least: f32| least + (1.0 - least) * motion::size(progress);
 
     let size = ((width * part(narrow)).round(), (height * part(low)).round());
 

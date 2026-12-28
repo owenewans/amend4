@@ -55,7 +55,7 @@ pub fn view(_: &Monitor) -> LayerWindow {
     let panels = Panels::read();
 
     // until the launcher is there and has the keyboard itself, what is typed still comes here
-    let takes = !panels.open() || (panels.is_open(Panel::Launcher) && panels.progress() < 1.0);
+    let takes = !panels.open() || (panels.is_open(Panel::Launcher) && panels.is_new());
 
     LayerWindow::new()
         .width(1.0)

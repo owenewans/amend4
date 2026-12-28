@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use amane::{
-    Center, Color, Column, Full, Image, Key, Parent, Rectangle, Row, ScrollArea, Service, Stack, Start,
+    Center, Color, Column, Full, Image, Key, Parent, Rectangle, Row, Service, Stack, Start,
     TextInput, Widget, children,
 };
 
@@ -263,6 +263,8 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
 
     let height = (around + tall).min(room.min(700.0));
 
+    let room = (inside, (height - around).max(1.0));
+
     let body: Box<dyn Widget> = match source {
         Source::Folder | Source::Favourites => {
             let list: Vec<PathBuf> = if source == Source::Folder {
@@ -282,16 +284,16 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
             } else {
                 let tiles = list.iter().map(|path| local(c, path, &current, &favourites, size)).collect();
 
-                Box::new(ScrollArea::new("wallpapers", grid(tiles, columns as usize)))
+                Box::new(ui::scroll(c, "wallpapers", room, 0.0, grid(tiles, columns as usize)))
             }
         }
-        Source::Online => online(c, size, columns as usize),
+        Source::Online => online(c, size, columns as usize, room),
     };
 
     ui::sheet(c, width, height, padding).clip().child(
         Column::new(vec![
             Box::new(ui::spread(tabs, right)),
-            Box::new(Rectangle::new().width(Parent).height((height - around).max(1.0)).child(Column::new(vec![body]).width(Parent).height(Parent))),
+            Box::new(Rectangle::new().width(Parent).height(room.1).child(Column::new(vec![body]).width(Parent).height(Parent))),
             Box::new(palette),
         ])
         .gap(16.0)
@@ -383,7 +385,7 @@ fn local(c: &Scheme, path: &PathBuf, current: &str, favourites: &[String], size:
     Rectangle::new().width(size.0).height(size.1).child(Stack::new(children![tile, mark]))
 }
 
-fn online(c: &Scheme, size: (f32, f32), columns: usize) -> Box<dyn Widget> {
+fn online(c: &Scheme, size: (f32, f32), columns: usize, (width, height): (f32, f32)) -> Box<dyn Widget> {
     let search = Search::read();
 
     if search.results.is_empty() {
@@ -427,8 +429,10 @@ fn online(c: &Scheme, size: (f32, f32), columns: usize) -> Box<dyn Widget> {
         })
         .collect();
 
+    const LINE: f32 = 24.0;
+
     if search.message.is_empty() {
-        return Box::new(ScrollArea::new("online wallpapers", grid(tiles, columns)));
+        return Box::new(ui::scroll(c, "online wallpapers", (width, height), 0.0, grid(tiles, columns)));
     }
 
     Box::new(
@@ -436,9 +440,10 @@ fn online(c: &Scheme, size: (f32, f32), columns: usize) -> Box<dyn Widget> {
             Box::new(
                 Row::new(children![icon(icons::ERROR, 20.0, c.error), text(search.message.as_str(), BODY, c.on_surface)])
                     .gap(8.0)
-                    .align(Center),
+                    .align(Center)
+                    .height(LINE),
             ),
-            Box::new(ScrollArea::new("online wallpapers", grid(tiles, columns))),
+            Box::new(ui::scroll(c, "online wallpapers", (width, height - LINE - 10.0), 0.0, grid(tiles, columns))),
         ])
         .gap(10.0),
     )

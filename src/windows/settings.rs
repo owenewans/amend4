@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use amane::{
-    Center, Color, Column, End, Full, Gradient, Image, Key, Padding, Parent, Rectangle, Row, ScrollArea, Service, Stack, Start, TextInput,
+    Center, Color, Column, End, Full, Gradient, Image, Key, Padding, Parent, Rectangle, Row, Service, Stack, Start, TextInput,
     Widget, Window, children, close_window, open_window, window_size,
 };
 use serde_json::json;
@@ -28,7 +28,7 @@ use crate::state::{Panel, Panels, focused_output};
 use crate::theme::{SCHEMES, Scheme, Theme, alpha, mix, parse_hex, ready_made};
 use crate::ui::motion::{QUICK, glide, spring};
 use crate::ui::{
-    self, BODY, Items, Look, SMALL, digits, icon, icons, line_icon, lit, segmented, slider, squeezed, strong, surface, switch, tap, text,
+    self, BODY, Items, Look, SMALL, digits, icon, icons, line_icon, lit, segmented, squeezed, strong, surface, switch, tap, text,
     width_of,
 };
 
@@ -85,13 +85,15 @@ pub struct Shown {
     corner: usize,
     /// The plugin that is about to be deleted.
     leaving: String,
+    /// The setting whose list of fonts is open.
+    fonts: &'static str,
 }
 
 shared!(Shown);
 
 impl Service for Shown {
     fn new() -> Self {
-        Self { page: Page::Style, query: String::new(), corner: 0, leaving: String::new() }
+        Self { page: Page::Style, query: String::new(), corner: 0, leaving: String::new(), fonts: "" }
     }
 
     fn listen() {}
@@ -201,9 +203,11 @@ pub fn view() -> Window {
 
     let scroll = if searching { "settings found" } else { keep(&format!("settings page {:?}", shown.page)) };
 
-    let content = Rectangle::new().width(room).height(height).align_child(Center, Start).child(
-        Rectangle::new().width(inside).height(height).child(ScrollArea::new(scroll, Column::new(parts).width(Parent))),
-    );
+    let parts = Column::new(parts).width(inside);
+
+    let parts = Rectangle::new().width(room).height(ui::height_of(&parts)).align_child(Center, Start).child(parts);
+
+    let content = ui::scroll(&c, scroll, (room, height), EDGE, parts);
 
     let sidebar = sidebar(&c, &shown, side, height, narrow, searching);
 
@@ -296,11 +300,14 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
         index += count;
     }
 
-    Rectangle::new()
-        .width(side)
-        .height(height)
-        .padding(Padding { left: 16.0, right: 8.0, ..Default::default() })
-        .child(ScrollArea::new("settings pages", Column::new(parts).width(Parent)))
+    const STRIP: f32 = 8.0;
+
+    let parts = Column::new(parts).width(Parent);
+
+    let parts =
+        Rectangle::new().width(side).height(ui::height_of(&parts)).padding(Padding { left: 16.0, right: STRIP, ..Default::default() }).child(parts);
+
+    ui::scroll(c, "settings pages", (side, height), STRIP, parts)
 }
 
 /// A row, with the words the search finds it by.
@@ -464,7 +471,16 @@ impl Pen<'_> {
 
         let long = ((self.width - PAD * 2.0) * 0.4).clamp(140.0, 280.0);
 
-        let slider = slider(self.c, id, (value - least) / (most - least), long, 16.0, move |part| change(least + part * (most - least)));
+        let track = ui::Track {
+            height: 16.0,
+            front: self.c.primary,
+            back: self.c.surface_container_highest,
+            symbol: None,
+            wave: None,
+            wheel: false,
+        };
+
+        let slider = ui::slider_with(id, (value - least) / (most - least), long, track, move |part| change(least + part * (most - least)));
 
         let number = Rectangle::new()
             .width(NUMBER)
@@ -1949,7 +1965,7 @@ fn plugged(pen: Pen) -> Vec<Section> {
         let mut rows = vec![row];
 
         if on {
-            rows.extend(plugin.options.iter().map(|option| plugin_option(pen, &plugin.name, option)));
+            rows.extend(plugin.options.iter().flat_map(|option| plugin_option(pen, &plugin.name, option)));
         }
 
         sections.push(section("", rows));
@@ -1983,7 +1999,71 @@ fn plugged(pen: Pen) -> Vec<Section> {
     sections
 }
 
-fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Part {
+/// The name of a font with what opens the list of them all, and that list.
+fn font(pen: Pen, key: &'static str, name: &str, chosen: &str, set: impl Fn(serde_json::Value) + Clone + 'static) -> Vec<Part> {
+    const LINE: f32 = 44.0;
+    const LINES: f32 = 6.0;
+
+    let c = pen.c;
+
+    let open = Shown::read().fonts == key;
+
+    let title = |font: &str| String::from(if font.is_empty() { t("Drawn", "Рисованный") } else { font });
+
+    // the name is written in the font itself
+    let label = strong(title(chosen), BODY, c.on_surface);
+    let label = if chosen.is_empty() { label } else { label.font(chosen) };
+
+    let turn = spring(format!("{key} turn"), if open { 180.0 } else { 0.0 });
+
+    let mark = Rectangle::new().width(24.0).height(24.0).rotate(turn).child(icon(icons::EXPAND_MORE, 24.0, c.on_surface_variant));
+
+    let button = Rectangle::new()
+        .width(width_of(&label) + 24.0 + 8.0 + 28.0)
+        .height(40.0)
+        .radius(squeezed(key, 20.0, 12.0))
+        .fill(lit(key, c.surface_container_highest, c.on_surface))
+        .align_child(Center, Center)
+        .child(Row::new(children![label, mark]).gap(8.0).align(Center));
+
+    let button = tap(button, key, move || Shown::write().fonts = if open { "" } else { key });
+
+    let mut parts = vec![pen.line("", name, button)];
+
+    if open {
+        let rows = std::iter::once("").chain(crate::fonts::families().iter().map(String::as_str)).map(|font| {
+            let is = font == chosen;
+
+            let ink = if is { c.on_secondary_container } else { c.on_surface };
+
+            let mut row: Items = vec![Box::new(ui::fill_width(24.0).align_child(Start, Center).child(strong(title(font), BODY, ink)))];
+
+            if is {
+                row.push(Box::new(icon(icons::CHECK, 20.0, ink)));
+            }
+
+            let (set, font) = (set.clone(), String::from(font));
+
+            let row = Row::new(row).align(Center).width(Parent);
+
+            Box::new(ui::list_row(c, &format!("{key} {font}"), is, LINE, row, move |_| set(json!(font)))) as Box<dyn Widget>
+        });
+
+        let inside = pen.width - PAD * 2.0;
+
+        let rows = Column::new(rows.collect()).width(inside);
+
+        let tall = ui::height_of(&rows).min(LINE * LINES);
+
+        let body = pen.cell(tall + 16.0).child(ui::scroll(c, keep(&format!("{key} list")), (inside + PAD, tall), PAD, rows));
+
+        parts.push(Part { words: String::from(name), body });
+    }
+
+    parts
+}
+
+fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Vec<Part> {
     let value = plugins::option(plugin, option);
 
     let (name, id) = (String::from(plugin), option.id.clone());
@@ -1992,7 +2072,8 @@ fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Part {
 
     let key = keep(&format!("option {plugin} {}", option.id));
 
-    match &option.kind {
+    vec![match &option.kind {
+        ChoiceKind::Font => return font(pen, key, &option.name, value.as_str().unwrap_or(""), set),
         ChoiceKind::Switch => pen.switched(key, "", &option.name, "", value.as_bool().unwrap_or(false), move |on| set(json!(on))),
         ChoiceKind::Number { least, most, step } => {
             let (least, most, step) = (*least, *most, *step);
@@ -2029,7 +2110,7 @@ fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Part {
                 pen.options(key, "", &option.name, &list, chosen, move |value| set(json!(value)))
             }
         }
-    }
+    }]
 }
 
 fn general(pen: Pen) -> Vec<Section> {

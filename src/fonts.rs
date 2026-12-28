@@ -4,11 +4,12 @@ use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
+use std::sync::LazyLock;
 
-use fontconfig_sys::constants::FC_FILE;
+use fontconfig_sys::constants::{FC_CHARSET, FC_COLOR, FC_FAMILY, FC_FILE};
 use fontconfig_sys::{
-    FcConfigBuildFonts, FcConfigDestroy, FcConfigGetFonts, FcConfigParseAndLoad, FcConfigSetCurrent, FcInit,
-    FcInitLoadConfig, FcPatternGetString, FcResultMatch, FcSetSystem,
+    FcCharSetHasChar, FcConfigBuildFonts, FcConfigDestroy, FcConfigGetFonts, FcConfigParseAndLoad, FcConfigSetCurrent, FcInit,
+    FcInitLoadConfig, FcPattern, FcPatternGetBool, FcPatternGetCharSet, FcPatternGetString, FcResultMatch, FcSetSystem,
 };
 
 use crate::paths;
@@ -93,36 +94,74 @@ pub fn leave_out_broken() {
     }
 }
 
-/// Every font file fontconfig knows.
-fn known() -> Vec<String> {
-    let mut files = Vec::new();
+/// What `ask` says about every font fontconfig knows, sorted and without repetitions.
+fn of_each(ask: impl Fn(*mut FcPattern) -> Option<String>) -> Vec<String> {
+    let mut found = Vec::new();
 
     unsafe {
         if FcInit() == 0 {
-            return files;
+            return found;
         }
 
         let set = FcConfigGetFonts(std::ptr::null_mut(), FcSetSystem);
 
         if set.is_null() {
-            return files;
+            return found;
         }
 
         for index in 0..usize::try_from((*set).nfont).unwrap_or(0) {
-            let mut file = std::ptr::null_mut();
-
-            let font = *(*set).fonts.add(index);
-
-            if FcPatternGetString(font, FC_FILE.as_ptr(), 0, &mut file) == FcResultMatch {
-                files.push(CStr::from_ptr(file.cast()).to_string_lossy().into_owned());
-            }
+            found.extend(ask(*(*set).fonts.add(index)));
         }
     }
 
-    files.sort();
-    files.dedup();
+    found.sort();
+    found.dedup();
 
-    files
+    found
+}
+
+fn word(font: *mut FcPattern, name: &CStr) -> Option<String> {
+    let mut word = std::ptr::null_mut();
+
+    // SAFETY: the font is one of fontconfig's own, and the word is copied before anything else
+    unsafe {
+        (FcPatternGetString(font, name.as_ptr(), 0, &mut word) == FcResultMatch)
+            .then(|| CStr::from_ptr(word.cast()).to_string_lossy().into_owned())
+    }
+}
+
+/// Every font file fontconfig knows.
+fn known() -> Vec<String> {
+    of_each(|font| word(font, FC_FILE))
+}
+
+/// Whether a time can be written with it, in one colour.
+fn has_digits(font: *mut FcPattern) -> bool {
+    let (mut color, mut letters) = (0, std::ptr::null_mut());
+
+    // SAFETY: as above
+    unsafe {
+        let colored = FcPatternGetBool(font, FC_COLOR.as_ptr(), 0, &mut color) == FcResultMatch && color != 0;
+
+        !colored
+            && FcPatternGetCharSet(font, FC_CHARSET.as_ptr(), 0, &mut letters) == FcResultMatch
+            && "0123456789:".chars().all(|letter| FcCharSetHasChar(letters, letter.into()) != 0)
+    }
+}
+
+/// The fonts to choose from, ours first.
+pub fn families() -> &'static [String] {
+    static FAMILIES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let mut families = of_each(|font| word(font, FC_FAMILY).filter(|_| has_digits(font)));
+
+        // a hidden one has a point before its name
+        families.retain(|name| !name.starts_with('.') && !name.starts_with("Amend4 Symbols"));
+        families.sort_by_key(|name| (!name.starts_with("Amend4"), name.to_lowercase()));
+
+        families
+    });
+
+    &FAMILIES
 }
 
 fn rejecting(files: &[String]) -> String {

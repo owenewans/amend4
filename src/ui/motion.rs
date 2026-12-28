@@ -29,6 +29,9 @@ const EFFECTS: Curve = [0.34, 0.8, 0.34, 1.0];
 /// Runs a little past its end and comes back, for size, shape and place.
 const SPATIAL: Curve = [0.42, 1.67, 0.21, 0.9];
 
+/// The same with less of it and more time, for something large that goes a long way.
+const LARGE: Curve = [0.38, 1.21, 0.22, 1.0];
+
 struct Move {
     from: f32,
     to: f32,
@@ -343,6 +346,22 @@ pub fn spatial(part: f32) -> f32 {
     ends(SPATIAL, part)
 }
 
+/// The same for something large that goes a long way.
+pub fn large(part: f32) -> f32 {
+    ends(LARGE, part)
+}
+
+/// How long something usual takes with the settings there are, in milliseconds.
+pub fn length(milliseconds: f32) -> f32 {
+    if still() { 0.0 } else { milliseconds * LENGTH.load(Ordering::Relaxed) as f32 / 100.0 }
+}
+
+/// The same for a size that cannot go past its end. Once it is there it stays, or the end of the
+/// curve, which comes back from the other side, would show as a twitch.
+pub fn size(part: f32) -> f32 {
+    if part >= 0.4 { 1.0 } else { spatial(part).min(1.0) }
+}
+
 /// The same for opacity.
 pub fn effects(part: f32) -> f32 {
     ends(EFFECTS, part)
@@ -456,7 +475,7 @@ mod tests {
 
     #[test]
     fn curves_start_and_end_where_they_should() {
-        for curve in [EFFECTS, SPATIAL] {
+        for curve in [EFFECTS, SPATIAL, LARGE] {
             assert!(along(curve, 0.0).abs() < 0.01);
             assert!((along(curve, 1.0) - 1.0).abs() < 0.01);
         }
@@ -471,5 +490,13 @@ mod tests {
 
         assert!(highest(SPATIAL) > 1.03);
         assert!(highest(EFFECTS) <= 1.001);
+    }
+
+    #[test]
+    fn a_size_only_grows() {
+        let sizes: Vec<f32> = (0..=100).map(|part| size(part as f32 / 100.0)).collect();
+
+        assert!(sizes.windows(2).all(|two| two[0] <= two[1]));
+        assert_eq!((sizes[0], sizes[100]), (0.0, 1.0));
     }
 }

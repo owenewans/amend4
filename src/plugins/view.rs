@@ -1,7 +1,7 @@
 //! Draws the panel of a plugin.
 
 use amane::{
-    Align, Center, Color, Column, Image, Padding, Parent, Rectangle, Row, ScrollArea, SpaceBetween, Stack, Start,
+    Align, Center, Color, Column, Image, Padding, Parent, Rectangle, Row, SpaceBetween, Stack, Start,
     TextInput, Widget,
 };
 use serde_json::json;
@@ -53,7 +53,9 @@ pub fn panel(c: &Scheme, name: &'static str, room: f32) -> Rectangle {
         return ui::sheet(c, width, height + inset() * 2.0, inset()).child(Row::new(vec![body]));
     }
 
-    ui::sheet(c, width, room, inset()).clip().child(ScrollArea::new(name, Row::new(vec![body])))
+    let view = (width - inset() * 2.0, room - inset() * 2.0);
+
+    ui::sheet(c, width, room, inset()).clip().child(ui::scroll(c, name, view, 0.0, Row::new(vec![body])))
 }
 
 /// The space around what is in a widget.
@@ -246,7 +248,13 @@ fn draw(place: Place, node: &Node) -> Box<dyn Widget> {
             // four as heavy as the clock on the desktop, unless it says otherwise
             let weight = node.size.map_or(6, |size| size.round() as u8);
 
-            Box::new(ui::digits::line(&format!("plugin {} digits {}", place.name, node.id), &signs, size, weight, color(c, &node.color, c.primary)))
+            let ink = color(c, &node.color, c.primary);
+
+            if node.font.is_empty() {
+                Box::new(ui::digits::line(&format!("plugin {} digits {}", place.name, node.id), &signs, size, weight, ink))
+            } else {
+                Box::new(ui::digits::written(&node.font, &signs, size, weight, ink))
+            }
         }
         Kind::Space => Box::new(ui::space(node.width.unwrap_or(1.0), node.height.unwrap_or(GAP))),
         Kind::Spacer => Box::new(ui::space(1.0, 1.0)),
@@ -269,6 +277,7 @@ fn words(place: Place, node: &Node) -> Box<dyn Widget> {
     let bold = node.bold || matches!(node.style.as_str(), "title" | "large");
 
     let line = if bold { strong(node.text.as_str(), size, ink) } else { text(node.text.as_str(), size, ink) };
+    let line = if node.font.is_empty() { line } else { line.font(&node.font) };
 
     if width_of(&line) <= width && !node.text.contains('\n') {
         return Box::new(line);

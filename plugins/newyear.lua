@@ -7,6 +7,7 @@ local t = amend4.t
 amend4.plugin { name = t("New Year", "Новый год"), icon = "celebration" }
 
 amend4.option { id = "fireworks", name = t("Fireworks at midnight", "Салют в полночь"), default = true }
+amend4.option { id = "font", name = t("Font", "Шрифт"), kind = "font" }
 
 local shader = [[
 const TAU = 6.2831853;
@@ -160,13 +161,14 @@ end
 
 local function view()
     local year, left, here = look()
+    local font = amend4.options.font
 
     if here then
         return ui.column {
             align = "center",
             gap = 10,
-            ui.digits { text = tostring(year), width = 260, height = 92 },
-            ui.text(t("Happy New Year", "С Новым годом"), { style = "title" }),
+            ui.digits { text = tostring(year), width = 260, height = 92, font = font },
+            ui.text(t("Happy New Year", "С Новым годом"), { style = "title", font = font }),
         }
     end
 
@@ -180,11 +182,11 @@ local function view()
         gap = 12,
         days > 0 and ui.row {
             gap = 14,
-            ui.digits { text = tostring(days), width = 34 * #tostring(days) + 8, height = 64 },
-            ui.text(name, { style = "title" }),
+            ui.digits { text = tostring(days), width = 34 * #tostring(days) + 8, height = 64, font = font },
+            ui.text(name, { style = "title", font = font }),
         },
-        days == 0 and ui.text(t("Until ", "До ") .. year, { style = "title" }),
-        ui.digits { text = clock, width = 260, height = days > 0 and 52 or 72, color = "secondary" },
+        days == 0 and ui.text(t("Until ", "До ") .. year, { style = "title", font = font }),
+        ui.digits { text = clock, width = 260, height = days > 0 and 52 or 72, color = "secondary", font = font },
     }
 end
 

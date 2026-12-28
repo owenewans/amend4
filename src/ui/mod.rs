@@ -7,9 +7,11 @@ pub mod icons;
 pub mod menu;
 pub mod motion;
 pub mod parts;
+pub mod scroll;
 pub mod shapes;
 pub mod sky;
 pub mod surface;
 pub mod tint;
 
 pub use parts::*;
+pub use scroll::scroll;

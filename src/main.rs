@@ -99,6 +99,8 @@ macro_rules! windows {
 }
 
 fn start() {
+    paths::find_flatpaks();
+
     restart::on_break_down();
 
     fonts::install();

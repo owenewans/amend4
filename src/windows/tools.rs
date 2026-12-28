@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use amane::{
-    Canvas, Center, Color, Column, Key, Padding, Parent, Path, Rectangle, Row, ScrollArea, Service, Shape, Stack, Start,
+    Canvas, Center, Color, Column, Key, Padding, Parent, Path, Rectangle, Row, Service, Shape, Stack, Start,
     TextInput, Weight, Widget, Window, children, close_window, open_window, shapes, window_size,
 };
 
@@ -249,7 +249,7 @@ fn timers(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
     let list: Box<dyn Widget> = if rows.is_empty() {
         Box::new(ui::empty(c, icons::HOURGLASS_EMPTY, t("No timers", "Таймеров нет"), ""))
     } else {
-        Box::new(ScrollArea::new("timers", Column::new(rows).gap(GAP).width(Parent)))
+        Box::new(ui::scroll(c, "timers", (width + INSET, height - top), INSET, Column::new(rows).gap(GAP).width(width)))
     };
 
     Rectangle::new().width(width).height(height).child(
@@ -446,7 +446,7 @@ fn watch(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
     let mut parts: Items = vec![Box::new(Rectangle::new().width(left).height(height).align_child(Center, Center).child(main))];
 
     if !laps.is_empty() {
-        let laps = Rectangle::new().width(list).height(height).opacity(shown).child(ScrollArea::new("laps", ui::rows(laps)));
+        let laps = Rectangle::new().width(list).height(height).opacity(shown).child(ui::scroll(c, "laps", (list, height), 0.0, ui::rows(laps)));
 
         parts.push(Box::new(laps.translate(left + GAP * 2.0, 0.0)));
     }
@@ -580,7 +580,7 @@ fn units(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
         Column::new(children![
             kinds,
             hero,
-            Rectangle::new().width(Parent).height(room.max(1.0)).child(ScrollArea::new("units", ui::rows(rows))),
+            ui::scroll(c, "units", (width + INSET, room.max(1.0)), INSET, ui::rows(rows).width(width)),
         ])
         .gap(GAP)
         .width(Parent),

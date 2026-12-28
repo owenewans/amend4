@@ -47,7 +47,7 @@ end)
 .BI amend4.plugin " { name, icon }"
 What the settings call the plugin.
 .TP
-.BI amend4.option " { id, name, default, min, max, step, choices }"
+.BI amend4.option " { id, name, default, min, max, step, choices, kind }"
 A setting, shown on the Plugins page.
 A default of
 .B true
@@ -58,6 +58,9 @@ makes a switch, a number a slider from
 a text a field.
 .I choices
 is a list of words, or of pairs of what is kept and what is shown.
+With
+.B kind = \(dqfont\(dq
+it is one of the fonts of the system, or an empty text for the usual one.
 .TP
 .BI amend4.options. id
 The value of a setting. It can also be set.
@@ -217,11 +220,13 @@ A card also has
 .IR color " and " on_click .
 .TP
 .B ui.text
-.IR text ", " style " (" small ", " title ", " large "), " bold ", " size ", " color .
+.IR text ", " style " (" small ", " title ", " large "), " bold ", " size ", " color ", " font .
 .TP
 .B ui.digits
 Large drawn digits, as on the clock of the desktop:
-.IR text " of digits and colons, " width ", " height ", " size " for how heavy they are, from 1 to 9, " color .
+.IR text " of digits and colons, " width ", " height ", " size " for how heavy they are, from 1 to 9, " color ,
+.I font
+to have them written in one instead.
 .TP
 .B ui.icon
 .IR icon ", " size ", " color .

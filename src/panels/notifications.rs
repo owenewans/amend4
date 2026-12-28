@@ -1,7 +1,7 @@
 //! Every notification that has not been dismissed.
 
 use amane::{
-    Center, Color, Column, Notification, Notifications, Parent, Rectangle, Row, ScrollArea, Stack, Widget,
+    Center, Color, Column, Notification, Notifications, Parent, Rectangle, Row, Stack, Widget,
 };
 
 use crate::config::Settings;
@@ -107,7 +107,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
             let card = card(&name, paper, (OUTER, OUTER), body, c.on_surface);
             let height = ui::height_of(&card);
 
-            blocks.push(Box::new(ui::at(0.0, place(&name, tall), card)));
+            blocks.push(Box::new(ui::below(place(&name, tall), card)));
 
             tall += height;
 
@@ -150,7 +150,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
 
                 let own = ui::height_of(&card);
 
-                group.push(Box::new(ui::at(0.0, place(&name, height), card)));
+                group.push(Box::new(ui::below(place(&name, height), card)));
 
                 height += own;
             }
@@ -169,7 +169,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
         let group = Rectangle::new().width(INSIDE).height(now).child(Stack::new(group).width(INSIDE).height(height));
         let group = if (now - height).abs() > 0.5 { group.radius(OUTER).clip() } else { group };
 
-        blocks.push(Box::new(ui::at(0.0, place(&key, tall), group)));
+        blocks.push(Box::new(ui::below(place(&key, tall), group)));
 
         tall += height;
     }
@@ -180,6 +180,11 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
 
     let empty = blocks.is_empty();
 
+    // the row of buttons under the list
+    let around = super::inset() * 2.0 + 40.0 + 10.0;
+
+    let height = (around + if empty { 148.0 } else { tall }).min(room);
+
     let list: Box<dyn Widget> = if empty {
         Box::new(ui::empty(
             c,
@@ -188,7 +193,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
             if notifications.running() { "" } else { t("Handled by another program", "Их показывает другая программа") },
         ))
     } else {
-        Box::new(ScrollArea::new("notifications", Stack::new(blocks).width(INSIDE).height(tall)))
+        Box::new(ui::scroll(c, "notifications", (INSIDE, height - around), 0.0, Stack::new(blocks).width(INSIDE).height(tall)))
     };
 
     let toggle = ui::icon_toggle(c, "notifications quiet", icons::DO_NOT_DISTURB_ON, 40.0, quiet, || {
@@ -200,8 +205,6 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
     } else {
         Box::new(ui::button(c, "notifications clear", None, t("Clear all", "Очистить"), Look::Tonal, Notifications::clear))
     };
-
-    let height = (super::inset() * 2.0 + 40.0 + 10.0 + if empty { 148.0 } else { tall }).min(room);
 
     let list = Rectangle::new().width(Parent).height(Parent).child(Column::new(vec![list]).width(Parent).height(Parent));
 

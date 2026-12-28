@@ -50,6 +50,8 @@ pub struct Node {
     pub id: String,
     pub style: String,
     pub color: String,
+    /// The name of a font, or nothing for the usual one.
+    pub font: String,
     pub align: String,
     pub bold: bool,
     pub on: bool,
@@ -132,6 +134,7 @@ fn piece(value: &Value, folder: &Path, actions: &mut Vec<Function>, depth: usize
     node.id = text("id")?;
     node.style = text("style")?;
     node.color = text("color")?;
+    node.font = text("font")?;
     node.align = text("align")?;
     node.bold = table.get::<Option<bool>>("bold")?.unwrap_or(false);
     node.on = table.get::<Option<bool>>("on")?.unwrap_or(false);
@@ -210,6 +213,7 @@ fn blank(kind: Kind) -> Node {
         id: String::new(),
         style: String::new(),
         color: String::new(),
+        font: String::new(),
         align: String::new(),
         bold: false,
         on: false,

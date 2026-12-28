@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use amane::{Animation, Service, Workspaces};
 
+use crate::config::{LauncherLook, Settings};
 use crate::services::held::{held, shared};
 use crate::services::{pointer, snapshots};
 use crate::ui::motion;
@@ -68,17 +69,19 @@ pub struct Panels {
     /// Open, but nothing is drawn yet: a picture of the screen without it is being taken, or the
     /// place it goes to is not known.
     waiting: bool,
-    progress: Animation,
-    /// How far it was in when it began to close.
-    left: f32,
+    /// How far it is on its way out. The way in is counted where it is drawn.
+    leaving: Animation,
+    opened: Option<Instant>,
     closed: Option<Instant>,
     /// When it took the place of another one that had the keyboard.
     replaced: Option<Instant>,
 }
 
 /// Milliseconds.
-const OPENS: u64 = 320;
 const CLOSES: u64 = 140;
+
+/// The launcher that grows out of the edge has to go all the way back into it.
+const SINKS: u64 = 220;
 
 shared!(Panels);
 
@@ -90,8 +93,8 @@ impl Service for Panels {
             point: None,
             open: false,
             waiting: false,
-            progress: motion::animation(OPENS),
-            left: 0.0,
+            leaving: Animation::new(1.0),
+            opened: None,
             closed: None,
             replaced: None,
         }
@@ -125,19 +128,28 @@ impl Panels {
         self.open && !letting_go
     }
 
-    /// How far the panel is in, from 0 to 1.
-    pub fn progress(&self) -> f32 {
-        if self.waiting {
-            return 0.0;
+    /// Whether what is open may not have the keyboard yet.
+    pub fn is_new(&self) -> bool {
+        const MOMENT: Duration = Duration::from_millis(320);
+
+        let new = self.opened.is_some_and(|since| since.elapsed() < MOMENT);
+
+        if new {
+            motion::once_more();
         }
 
-        let part = self.progress.value();
+        new
+    }
 
-        if part < 1.0 && (self.open || self.left > 0.0) {
+    /// How much of the time it has for leaving has passed, from 0 to 1.
+    pub fn leaving(&self) -> f32 {
+        let part = self.leaving.value();
+
+        if part < 1.0 {
             motion::moves();
         }
 
-        if self.open { part } else { self.left * (1.0 - part) }
+        part
     }
 
     pub fn show(panel: Panel, output: &str) {
@@ -150,17 +162,12 @@ impl Panels {
 
         panels.replaced = (had_keyboard && panels.current != panel).then(Instant::now);
 
-        // a panel replacing another one comes in from the start again
-        if !panels.open || panels.current != panel {
-            panels.progress = motion::animation(OPENS);
-        }
-
         panels.current = panel;
         panels.output = String::from(output);
         panels.waiting = (panel == Panel::Windows && !panels.open) || panel.at_pointer();
         panels.point = None;
         panels.open = true;
-        panels.progress.to(1.0);
+        panels.opened = Some(Instant::now());
 
         let waiting = panels.waiting;
 
@@ -169,16 +176,7 @@ impl Panels {
         motion::set_hovered("", true);
 
         if waiting && !panel.at_pointer() {
-            snapshots::renew(|| Self::write().begin());
-        }
-    }
-
-    fn begin(&mut self) {
-        self.waiting = false;
-
-        if self.open {
-            self.progress = motion::animation(OPENS);
-            self.progress.to(1.0);
+            snapshots::renew(|| Self::write().waiting = false);
         }
     }
 
@@ -210,7 +208,7 @@ impl Panels {
             }
 
             // a touch screen has no pointer, and then the menu opens in the middle
-            Self::write().begin();
+            Self::write().waiting = false;
         });
     }
 
@@ -221,7 +219,7 @@ impl Panels {
         if panels.waiting && panels.current.at_pointer() {
             panels.point = Some(point);
 
-            panels.begin();
+            panels.waiting = false;
         }
     }
 
@@ -241,6 +239,8 @@ impl Panels {
     }
 
     pub fn close() {
+        let merged = Settings::read().config.launcher == LauncherLook::Merged;
+
         let mut panels = Self::write();
 
         if panels.open {
@@ -248,11 +248,8 @@ impl Panels {
             panels.closed = Some(Instant::now());
 
             // leaving takes less time than coming in
-            let now = panels.progress.value().min(1.0);
-
-            panels.progress = motion::animation((CLOSES as f32 * now) as u64);
-            panels.progress.to(1.0);
-            panels.left = now;
+            panels.leaving = motion::animation(if merged && panels.current == Panel::Launcher { SINKS } else { CLOSES });
+            panels.leaving.to(1.0);
         }
     }
 

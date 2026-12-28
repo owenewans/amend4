@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Apps, Center, Color, Column, End, Key, Padding, Parent, Rectangle, Row, ScrollArea, Service, Stack, Start, TextInput, Widget,
+    Apps, Center, Color, Column, End, Key, Padding, Parent, Rectangle, Row, Service, Stack, Start, TextInput, Widget,
     Window, children, close_window, open_window, window_size,
 };
 
@@ -438,7 +438,7 @@ fn programs(c: &Scheme, width: f32, height: f32) -> Rectangle {
 
     list.push(Box::new(ui::space(1.0, EDGE)));
 
-    Rectangle::new().width(width).height(height).child(ScrollArea::new("processes", Column::new(list).width(Parent)))
+    ui::scroll(c, "processes", (width + EDGE, height), EDGE, Column::new(list).width(width))
 }
 
 /// A share with one digit after the point, or the comma.

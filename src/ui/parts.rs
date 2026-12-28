@@ -74,6 +74,14 @@ pub fn at(x: f32, y: f32, child: Rectangle) -> Rectangle {
     Rectangle::new().width(width).height(height).translate(x, y).child(child)
 }
 
+/// The same downwards, for what is in something that scrolls. The place is made of space here:
+/// amane cuts off where the pointer counts before it shifts things, not after.
+pub fn below(y: f32, child: Rectangle) -> Rectangle {
+    let (width, height) = (child.width(), height_of(&child));
+
+    Rectangle::new().width(width).height(y + height).padding(Padding { top: y, ..Default::default() }).child(child)
+}
+
 pub fn height_of(widget: &dyn Widget) -> f32 {
     match widget.height() {
         Size::Fixed(height) => height.ceil(),
@@ -136,11 +144,6 @@ pub fn rows(list: Vec<Rectangle>) -> Column {
 
 pub const ROW_GAP: f32 = 3.0;
 
-/// How tall [`rows`] will make these.
-pub fn rows_height(list: &[Rectangle]) -> f32 {
-    list.iter().map(|row| height_of(row)).sum::<f32>() + ROW_GAP * list.len().saturating_sub(1) as f32
-}
-
 /// A list whose rows move to their new places when it changes, and fade in when they are new.
 pub struct Sliding {
     place: String,
@@ -170,9 +173,9 @@ impl Sliding {
 
         self.tall += height;
 
-        let row = fill_width(height).translate(0.0, top).child(Stack::new(vec![Box::new(row) as Box<dyn Widget>]));
+        let row = fill_width(height).child(Stack::new(vec![Box::new(row) as Box<dyn Widget>]));
 
-        self.rows.push(Box::new(if here < 1.0 { row.opacity(here) } else { row }));
+        self.rows.push(Box::new(below(top, if here < 1.0 { row.opacity(here) } else { row })));
     }
 
     pub fn done(self) -> Rectangle {
@@ -403,6 +406,8 @@ pub struct Track<'a> {
     pub symbol: Option<(&'a str, Color, Color)>,
     /// Ripples the played part, at this many seconds along.
     pub wave: Option<f32>,
+    /// Whether the wheel moves it. On a page that scrolls it would catch the wheel on the way.
+    pub wheel: bool,
 }
 
 pub fn slider(
@@ -413,7 +418,7 @@ pub fn slider(
     height: f32,
     change: impl Fn(f32) + Clone + 'static,
 ) -> Rectangle {
-    let track = Track { height, front: c.primary, back: c.surface_container_highest, symbol: None, wave: None };
+    let track = Track { height, front: c.primary, back: c.surface_container_highest, symbol: None, wave: None, wheel: true };
 
     slider_with(id, value, width, track, change)
 }
@@ -496,7 +501,7 @@ pub fn slider_with(
 
     let scrolled = change.clone();
 
-    Rectangle::new()
+    let slider = Rectangle::new()
         .width(width)
         .height(tall)
         .cursor(Pointer)
@@ -507,14 +512,19 @@ pub fn slider_with(
 
             change(value);
         })
-        .on_scroll(move |scroll: Scroll| {
-            let value = (shown - scroll.y.signum() * 0.05).clamp(0.0, 1.0);
+        .child(Stack::new(parts));
 
-            motion::set_dragged(id, value);
+    if !track.wheel {
+        return slider;
+    }
 
-            scrolled(value);
-        })
-        .child(Stack::new(parts))
+    slider.on_scroll(move |scroll: Scroll| {
+        let value = (shown - scroll.y.signum() * 0.05).clamp(0.0, 1.0);
+
+        motion::set_dragged(id, value);
+
+        scrolled(value);
+    })
 }
 
 /// A load ring with a rippling edge and its number in the middle. It turns while `moving`,

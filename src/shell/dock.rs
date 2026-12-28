@@ -11,7 +11,7 @@ use crate::config::{Settings, keep};
 use crate::plugins::scene::{self, Ledge};
 use crate::services::held::{held, shared};
 use crate::services::windows::{Window, Windows, close, focus};
-use crate::services::{app_icon, own_symbol, start, window_name};
+use crate::services::{app_icon, icon_of, own_symbol, start, window_name};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme};
 use crate::ui::grip::{self, Release};
@@ -128,7 +128,7 @@ pub fn launch(app: &str) {
 
     let icon = app_icon(&apps, app);
 
-    if let Some(found) = apps.list().iter().find(|known| icon.is_some() && known.icon_path() == icon.as_deref()) {
+    if let Some(found) = apps.list().iter().find(|known| icon.is_some() && icon_of(known) == icon) {
         start(found.exec());
     }
 }

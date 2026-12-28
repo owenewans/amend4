@@ -40,6 +40,33 @@ pub fn fonts() -> PathBuf {
     base("XDG_DATA_HOME", ".local/share").join("fonts").join(NAME)
 }
 
+/// Where flatpak puts what its programs show to the system.
+pub fn flatpaks() -> [PathBuf; 2] {
+    [base("XDG_DATA_HOME", ".local/share").join("flatpak/exports/share"), PathBuf::from("/var/lib/flatpak/exports/share")]
+}
+
+/// The folders with the programs and icons of the system, with those of flatpak in them.
+///
+/// Flatpak adds them itself in a script for login shells. Where the session is started by something
+/// else, or by a shell that does not read that script, its programs would not be found.
+fn with_flatpaks(known: &str, flatpaks: &[PathBuf]) -> String {
+    let known = if known.is_empty() { "/usr/local/share:/usr/share" } else { known };
+
+    let has = |folder: &Path| known.split(':').any(|known| Path::new(known) == folder);
+
+    let missing = flatpaks.iter().filter(|folder| !has(folder)).map(|folder| folder.to_string_lossy().into_owned());
+
+    missing.chain([String::from(known)]).collect::<Vec<_>>().join(":")
+}
+
+/// Has to run before there is a second thread.
+pub fn find_flatpaks() {
+    let folders = with_flatpaks(&env::var("XDG_DATA_DIRS").unwrap_or_default(), &flatpaks());
+
+    // SAFETY: the first thing the shell does, so nobody else reads the variables now
+    unsafe { env::set_var("XDG_DATA_DIRS", folders) }
+}
+
 /// Moves a file or a folder to the trash, where file managers can bring it back from.
 pub fn trash(path: &Path) -> io::Result<()> {
     let trash = base("XDG_DATA_HOME", ".local/share").join("Trash");
@@ -79,5 +106,18 @@ pub fn expand(path: &str) -> PathBuf {
     match path.strip_prefix('~') {
         Some(rest) => home().join(rest.trim_start_matches('/')),
         None => PathBuf::from(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatpaks_are_added_once() {
+        let flatpaks = [PathBuf::from("/home/me/flatpak/share"), PathBuf::from("/var/flatpak/share")];
+
+        assert_eq!(with_flatpaks("", &flatpaks), "/home/me/flatpak/share:/var/flatpak/share:/usr/local/share:/usr/share");
+        assert_eq!(with_flatpaks("/usr/share:/var/flatpak/share/", &flatpaks), "/home/me/flatpak/share:/usr/share:/var/flatpak/share/");
     }
 }

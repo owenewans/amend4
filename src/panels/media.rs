@@ -286,7 +286,7 @@ fn seek(c: &Scheme, place: &'static str, playhead: &Playhead, position: Duration
 
     let part = if length.is_zero() { 0.0 } else { position.as_secs_f32() / length.as_secs_f32() };
 
-    let track = ui::Track { height: 8.0, front: c.primary, back: alpha(c.on_surface, 0.16), symbol: None, wave };
+    let track = ui::Track { height: 8.0, front: c.primary, back: alpha(c.on_surface, 0.16), symbol: None, wave, wheel: true };
 
     let id = if place == "panel" { "seek panel" } else { "seek desk" };
 

@@ -31,11 +31,16 @@ pub mod weather;
 pub mod web;
 pub mod windows;
 
+use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use amane::{Apps, Bus, arguments};
+use amane::{Apps, Bus, DesktopApp, arguments};
+
+use crate::paths;
 
 /// Distributions without systemd run elogind, which has the same tools under other names.
 fn has_systemd() -> bool {
@@ -65,9 +70,47 @@ pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// The icon of a program.
+///
+/// Amane only looks into folders with a list of what is in them. Flatpak has none where
+/// gtk-update-icon-cache is not installed, so its icons are looked for by their names.
+pub fn icon_of(app: &DesktopApp) -> Option<PathBuf> {
+    const AGAIN: Duration = Duration::from_secs(60);
+
+    type Known = HashMap<String, (Option<PathBuf>, Instant)>;
+
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+
+    if let Some(path) = app.icon_path() {
+        return Some(path.to_path_buf());
+    }
+
+    let name = app.icon()?;
+
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+
+    if let Some((path, since)) = known.get(name)
+        && (path.is_some() || since.elapsed() < AGAIN)
+    {
+        return path.clone();
+    }
+
+    let sizes = ["scalable", "512x512", "256x256", "128x128", "64x64", "48x48"];
+
+    let found = paths::flatpaks()
+        .iter()
+        .flat_map(|folder| sizes.map(|size| folder.join("icons/hicolor").join(size).join("apps")))
+        .flat_map(|folder| ["svg", "png"].map(|kind| folder.join(format!("{name}.{kind}"))))
+        .find(|path| path.is_file());
+
+    known.insert(String::from(name), (found.clone(), Instant::now()));
+
+    found
+}
+
 /// The icon of the program a window belongs to.
 pub fn app_icon(apps: &Apps, app_id: &str) -> Option<PathBuf> {
-    find_app(apps, app_id).and_then(|app| app.icon_path().map(PathBuf::from))
+    find_app(apps, app_id).and_then(icon_of)
 }
 
 /// What a program calls itself, for the id its windows carry.
@@ -140,7 +183,7 @@ fn find_app<'a>(apps: &'a Apps, app_id: &str) -> Option<&'a amane::DesktopApp> {
 
     apps.list()
         .iter()
-        .filter(|app| app.icon_path().is_some())
+        .filter(|app| icon_of(app).is_some())
         .map(|app| (rank(app), app))
         .filter(|(rank, _)| *rank > 0)
         // foot and "Foot Server" run the same program; the plain one has the shorter name

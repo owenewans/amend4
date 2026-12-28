@@ -124,6 +124,8 @@ pub enum ChoiceKind {
     Text,
     /// What is saved, and what it is called.
     List(Vec<(String, String)>),
+    /// A font of the system by its name, or nothing.
+    Font,
 }
 
 #[derive(Clone)]
@@ -194,6 +196,27 @@ pub fn add(name: &str) {
     std::thread::spawn(rescan);
 }
 
+/// What the plugins that come along were in earlier versions, by the sums of their code.
+const EARLIER: [(&str, u64); 1] = [("newyear", 0xc89072543cf77d31)];
+
+/// A sum that tells one text from another (FNV-1a).
+fn sum(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |sum, byte| (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Brings the plugins that were added from here up to date, unless somebody has changed them.
+fn renew() {
+    for (name, _, _, code) in EXAMPLES {
+        let path = folder().join(format!("{name}.lua"));
+
+        let old = fs::read_to_string(&path).is_ok_and(|kept| EARLIER.contains(&(name, sum(&kept))));
+
+        if old && let Err(error) = write_atomically(&path, code) {
+            eprintln!("amend4: could not bring the plugin {name} up to date: {error}");
+        }
+    }
+}
+
 shared!(Plugins);
 
 impl Service for Plugins {
@@ -204,6 +227,7 @@ impl Service for Plugins {
     fn listen() {
         std::thread::spawn(host::watch);
 
+        renew();
         rescan();
 
         let folder = folder();
@@ -507,6 +531,7 @@ pub fn option(plugin: &str, choice: &Choice) -> Json {
         ChoiceKind::Switch => value.is_boolean(),
         ChoiceKind::Number { .. } => value.is_number(),
         ChoiceKind::Text => value.is_string(),
+        ChoiceKind::Font => value.as_str().is_some_and(|name| name.is_empty() || crate::fonts::families().iter().any(|known| known == name)),
         ChoiceKind::List(list) => list.iter().any(|(known, _)| value.as_str() == Some(known)),
     };
 

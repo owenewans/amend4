@@ -19,7 +19,7 @@ use crate::services::clipboard::Clips;
 use crate::services::files::{self, Files};
 use crate::services::held::{held, shared};
 use crate::services::todo::Todo;
-use crate::services::{calc, emoji, quote, start, todo, wallpapers, web};
+use crate::services::{calc, emoji, icon_of, quote, start, todo, wallpapers, web};
 use crate::shell::desktop as widgets;
 use crate::shell::typing::leave_overview;
 use crate::state::{Panel, Panels, focused_output};
@@ -398,7 +398,7 @@ fn run(command: &str) -> Entry {
 
 fn app_entry(app: &DesktopApp) -> Entry {
     Entry {
-        picture: app.icon_path().map_or_else(|| Picture::None(String::from(app.name())), |path| Picture::File(path.to_path_buf())),
+        picture: icon_of(app).map_or_else(|| Picture::None(String::from(app.name())), Picture::File),
         title: String::from(app.name()),
         detail: String::new(),
         act: Act::Launch(app.clone()),

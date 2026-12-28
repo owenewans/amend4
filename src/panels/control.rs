@@ -1,7 +1,7 @@
 //! The control center: switches and sliders, with pages for Wi-Fi, Bluetooth and sound.
 
 use amane::{
-    Audio, Battery, Bluetooth, Brightness, Center, Column, Link, Network, Parent, Rectangle, Row, ScrollArea,
+    Audio, Battery, Bluetooth, Brightness, Center, Column, Link, Network, Parent, Rectangle, Row,
     Service, Start, TextInput, Widget, children,
 };
 
@@ -85,9 +85,9 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
 
     let (body, height): (Column, f32) = match page {
         Page::Main => main_page(c),
-        Page::Wifi => wifi_page(c),
-        Page::Bluetooth => bluetooth_page(c),
-        Page::Sound => sound_page(c),
+        Page::Wifi => wifi_page(c, room),
+        Page::Bluetooth => bluetooth_page(c, room),
+        Page::Sound => sound_page(c, room),
     };
 
     let height = height.min(room);
@@ -403,6 +403,7 @@ fn level(
         back: c.surface_container_highest,
         symbol: Some((symbol, c.on_primary, c.on_surface_variant)),
         wave: None,
+        wheel: true,
     };
 
     let tail = if page.is_some() { 40.0 + 8.0 } else { 0.0 };
@@ -492,7 +493,18 @@ fn page_header(c: &Scheme, title: &str, control: Option<Rectangle>) -> Row {
     Row::new(row).gap(6.0).align(Center).width(Parent)
 }
 
-/// A page as tall as what is on it. When the screen has less room than that, it scrolls.
+/// What a page has above what is on it, and around that.
+fn around() -> f32 {
+    super::inset() * 2.0 + 40.0 + 12.0
+}
+
+/// A page as tall as its list. When the screen has less room than that, it scrolls.
+fn listed(c: &Scheme, title: &str, control: Rectangle, id: &'static str, list: Column, room: f32) -> (Column, f32) {
+    let height = ui::height_of(&list);
+
+    page(c, title, Some(control), ui::scroll(c, id, (INSIDE, height.min(room - around())), 0.0, list), height)
+}
+
 fn page(c: &Scheme, title: &str, control: Option<Rectangle>, body: impl Widget + 'static, height: f32) -> (Column, f32) {
     let column = Column::new(children![
         page_header(c, title, control),
@@ -502,13 +514,13 @@ fn page(c: &Scheme, title: &str, control: Option<Rectangle>, body: impl Widget +
     .width(Parent)
     .height(Parent);
 
-    (column, super::inset() * 2.0 + 40.0 + 12.0 + height)
+    (column, around() + height)
 }
 
 /// The height of a page that only has a mark and a line of text on it.
 const NOTE: f32 = 148.0;
 
-fn wifi_page(c: &Scheme) -> (Column, f32) {
+fn wifi_page(c: &Scheme, room: f32) -> (Column, f32) {
     let network = held::<Network>();
     let joining = Control::read().joining.clone();
 
@@ -586,12 +598,10 @@ fn wifi_page(c: &Scheme) -> (Column, f32) {
         }
     }
 
-    let height = ui::rows_height(&rows);
-
-    page(c, "Wi-Fi", Some(switch), ScrollArea::new("wifi list", ui::rows(rows)), height)
+    listed(c, "Wi-Fi", switch, "wifi list", ui::rows(rows), room)
 }
 
-fn bluetooth_page(c: &Scheme) -> (Column, f32) {
+fn bluetooth_page(c: &Scheme, room: f32) -> (Column, f32) {
     let bluetooth = held::<Bluetooth>();
 
     let switch = ui::switch(c, "bluetooth", bluetooth.powered(), |on| {
@@ -664,16 +674,14 @@ fn bluetooth_page(c: &Scheme) -> (Column, f32) {
         ));
     }
 
-    let height = ui::rows_height(&rows);
-
-    page(c, "Bluetooth", Some(switch), ScrollArea::new("bluetooth list", ui::rows(rows)), height)
+    listed(c, "Bluetooth", switch, "bluetooth list", ui::rows(rows), room)
 }
 
 /// The slider of each program needs a name that lives as long as the shell.
 const STREAMS: [&str; 8] =
     ["stream 0", "stream 1", "stream 2", "stream 3", "stream 4", "stream 5", "stream 6", "stream 7"];
 
-fn sound_page(c: &Scheme) -> (Column, f32) {
+fn sound_page(c: &Scheme, room: f32) -> (Column, f32) {
     let devices = Devices::read();
 
     let audio = held::<Audio>();
@@ -692,7 +700,6 @@ fn sound_page(c: &Scheme) -> (Column, f32) {
     drop(audio);
 
     let mut blocks: Items = Vec::new();
-    let mut height = LEVEL;
 
     let heading = |label: &str| {
         ui::fill_width(28.0)
@@ -729,13 +736,9 @@ fn sound_page(c: &Scheme) -> (Column, f32) {
             rows.push(ui::card_row(c, &format!("sound {name}"), device.current, 52.0, row, move |_| choose(&name)));
         }
 
-        height += 8.0 + 28.0 + 4.0 + ui::rows_height(&rows);
-
         let mut block: Items = vec![Box::new(heading(label)), Box::new(ui::rows(rows))];
 
         if inputs {
-            height += LEVEL + 4.0;
-
             block.insert(1, Box::new(microphone(c, None)));
         }
 
@@ -768,8 +771,6 @@ fn sound_page(c: &Scheme) -> (Column, f32) {
     if !rows.is_empty() {
         let label = heading(t("Apps", "Программы"));
 
-        height += 8.0 + 28.0 + 4.0 + ui::rows_height(&rows);
-
         blocks.push(Box::new(Column::new(children![label, ui::rows(rows)]).gap(4.0).width(Parent)));
     }
 
@@ -783,5 +784,5 @@ fn sound_page(c: &Scheme) -> (Column, f32) {
         return page(c, t("Sound", "Звук"), None, ui::empty(c, icons::SPEAKER, t("No sound devices", "Нет звуковых устройств"), ""), NOTE);
     }
 
-    page(c, t("Sound", "Звук"), Some(mute), ScrollArea::new("sound list", Column::new(blocks).gap(8.0).width(Parent)), height)
+    listed(c, t("Sound", "Звук"), mute, "sound list", Column::new(blocks).gap(8.0).width(Parent), room)
 }

@@ -593,6 +593,8 @@ impl Host {
 
         let usual = fields.get::<Value>("default")?;
 
+        let is_font = text("kind")? == "font";
+
         let (kind, usual) = match (fields.get::<Option<Vec<Value>>>("choices")?, &usual) {
             (Some(choices), _) => {
                 // each is a word, or { "saved", "Shown" }
@@ -608,6 +610,7 @@ impl Host {
 
                 (ChoiceKind::List(list), json!(words(&usual).unwrap_or(first)))
             }
+            (None, _) if is_font => (ChoiceKind::Font, json!(words(&usual).unwrap_or_default())),
             (None, Value::Boolean(on)) => (ChoiceKind::Switch, json!(on)),
             (None, Value::Integer(_) | Value::Number(_)) => {
                 let (least, most, step) = (number("min", 0.0)?, number("max", 100.0)?, number("step", 1.0)?);
