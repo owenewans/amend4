@@ -28,7 +28,7 @@ material desktop shell for wayland, a rewrite of end4pC without Quickshell.
 
 ## install
 
-Rust 1.97 or newer and the headers of `libxkbcommon`, `fontconfig`, `libpulse` and `pam` are needed to build. The machine needs a Vulkan driver.
+Rust 1.97 or newer and the headers of `libxkbcommon`, `fontconfig`, `libpulse` and `pam` are needed to build. The GPU driver needs Vulkan, or OpenGL 4.3 or OpenGL ES 3.1: the renderer uses compute shaders.
 
 ```sh
 sudo pacman -S --needed rust pkgconf wayland libxkbcommon fontconfig libpulse pam vulkan-icd-loader
