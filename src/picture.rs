@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use amane::Color;
@@ -209,6 +209,34 @@ fn sample(path: &Path) -> Option<(usize, Vec<Rgb>)> {
     }
 
     (!pixels.is_empty()).then_some((width.div_ceil(step), pixels))
+}
+
+/// How large a picture is, from the first bytes of its file.
+pub fn size(path: &Path) -> Option<(u32, u32)> {
+    let file = File::open(path).ok()?;
+
+    let mut start = Vec::new();
+
+    // the camera may have put a preview before the size
+    file.take(256 * 1024).read_to_end(&mut start).ok()?;
+
+    if start.starts_with(&[0x89, b'P', b'N', b'G']) {
+        let side = |at: usize| Some(u32::from_be_bytes(start.get(at..at + 4)?.try_into().ok()?));
+
+        return Some((side(16)?, side(20)?));
+    }
+
+    if !start.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+
+    let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(start));
+
+    decoder.decode_headers().ok()?;
+
+    let (width, height) = decoder.dimensions()?;
+
+    Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
 }
 
 pub fn decode(path: &Path) -> Option<(usize, usize, usize, Vec<u8>)> {

@@ -16,7 +16,7 @@ use crate::i18n::t;
 use crate::paths;
 use crate::services::held::shared;
 use crate::state::Panels;
-use crate::ui::motion;
+use crate::ui::{icons, motion};
 
 use super::frames::{Area, Frame};
 use super::marks::{Mark, Tool, render};
@@ -329,7 +329,7 @@ fn deliver(picture: &Frame, radius: f32, copy: bool) {
     let title = if copy { t("Screenshot copied", "Снимок скопирован") } else { t("Screenshot saved", "Снимок сохранён") };
 
     if !keep {
-        Note::new(title, "").picture(&path).send();
+        Note::new(title, "").symbol(icons::SCREENSHOT_REGION).picture(&path).send();
 
         return;
     }
@@ -351,6 +351,7 @@ fn about(title: &str, file: &Path) -> Note {
     let file = file.to_path_buf();
 
     Note::new(title, &name)
+        .symbol(icons::SCREENSHOT_REGION)
         .action("default", t("Open", "Открыть"), move || notify::open(&file))
         .action("folder", t("Show in folder", "Показать в папке"), move || notify::open(&folder))
 }
@@ -399,12 +400,13 @@ pub fn take_color(color: Color) {
     Clips::copy_text(&hex);
 
     // the colour itself says more than its name
-    let path = folder().join("color.png");
+    // and every colour has a file of its own, as pictures are not read twice
+    let path = folder().join(format!("color {}.png", hex.trim_start_matches('#')));
 
     let picture = Frame { width: 64, height: 64, pixels: [color.red(), color.green(), color.blue()].repeat(64 * 64) };
 
     if picture.save(&path, true).is_ok() {
-        Note::new(&hex, t("Copied", "Скопировано")).picture(&path).send();
+        Note::new(&hex, t("Copied", "Скопировано")).symbol(icons::COLORIZE).picture(&path).send();
     }
 }
 
@@ -456,7 +458,7 @@ impl Recording {
 
 /// Shows a message as a notification of our own.
 pub fn tell(title: &str, body: &str) {
-    Note::new(title, body).send();
+    Note::new(title, body).symbol(icons::SCREENSHOT_REGION).send();
 }
 
 fn missing(programs: &[&str]) -> bool {

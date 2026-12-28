@@ -71,7 +71,7 @@ pub fn app_icon(apps: &Apps, app_id: &str) -> Option<PathBuf> {
 }
 
 /// What a program calls itself, for the id its windows carry.
-fn app_name(apps: &Apps, app_id: &str) -> Option<String> {
+pub fn app_name(apps: &Apps, app_id: &str) -> Option<String> {
     find_app(apps, app_id).map(|app| String::from(app.name()))
 }
 

@@ -1,195 +1,82 @@
 //! Every notification that has not been dismissed.
 
-use std::time::SystemTime;
-
 use amane::{
-    Center, Column, Image, Notification, Notifications, Parent, Rectangle, Row, ScrollArea, Start, Urgency,
-    Widget, children,
+    Center, Color, Column, Notification, Notifications, Parent, Rectangle, Row, ScrollArea, Stack, Widget,
 };
 
 use crate::config::Settings;
 use crate::i18n::t;
-use crate::services::app_icon;
 use crate::services::clock::Clock;
 use crate::services::held::held;
-use crate::services::web;
 use crate::state::Panels;
-use crate::theme::{Scheme, alpha};
+use crate::theme::Scheme;
 use crate::ui::grip::{self, Release};
-use crate::ui::{self, BODY, Items, Look, SMALL, icons, strong, text};
+use crate::ui::{self, Items, Look, icons, motion};
 
-const INSIDE: f32 = 388.0;
+use super::note::{self, PAD, Place};
 
-/// The text of a notification without its markup.
-pub fn plain(body: &str) -> String {
-    let mut text = String::with_capacity(body.len());
-    let mut rest = body;
+const INSIDE: f32 = 392.0;
 
-    while let Some(at) = rest.find('<') {
-        text.push_str(&rest[..at]);
+/// Between two cards of one program, and between two programs.
+const CLOSE_BY: f32 = 3.0;
+const APART: f32 = 8.0;
 
-        let after = &rest[at + 1..];
+const OUTER: f32 = 22.0;
+const INNER: f32 = 6.0;
 
-        // "a < b" is not a tag, tags start with a letter or a slash
-        let is_tag = after.starts_with(|letter: char| letter.is_ascii_alphabetic() || letter == '/');
+/// Folds everything up again and forgets where the cards were.
+pub fn reset() {
+    note::fold_all("note ");
+    note::fold_all("sent ");
 
-        match after.find('>') {
-            Some(end) if is_tag => rest = &after[end + 1..],
-            _ => {
-                text.push('<');
+    motion::forget_all("place ");
+}
 
-                rest = after;
-            }
+/// What one program sent, the last one first.
+type Sent<'a> = (&'a str, Vec<&'a Notification>);
+
+/// What lies together: the program that sent something last comes first.
+fn senders(notes: &[Notification]) -> Vec<Sent<'_>> {
+    let mut senders: Vec<Sent> = Vec::new();
+
+    for note in notes.iter().rev() {
+        match senders.iter_mut().find(|(sender, _)| *sender == note.app_name() && !sender.is_empty()) {
+            Some((_, notes)) => notes.push(note),
+            None => senders.push((note.app_name(), vec![note])),
         }
     }
 
-    text.push_str(rest);
-
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'").replace("&amp;", "&")
+    senders
 }
 
-/// A title without what cannot be seen at its start and end: terminals and scripts like to put
-/// marks there from fonts that nobody else has.
-pub fn title(text: &str) -> String {
-    let blank = |letter: char| {
-        letter.is_whitespace()
-            || letter.is_control()
-            || matches!(letter,
-                '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}'
-                | '\u{e000}'..='\u{f8ff}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{f0000}'..='\u{10ffff}')
-    };
+/// A card that can be thrown aside, at its place under the others.
+fn card(name: &str, paper: Color, (top, bottom): (f32, f32), (body, height): (Rectangle, f32), ink: Color) -> Rectangle {
+    let height = height + PAD * 2.0;
+    let aside = grip::swiped(name, INSIDE);
 
-    String::from(text.trim_matches(blank))
+    // one that is pulled out of its group is round on its own
+    let free = (aside.abs() / 40.0).min(1.0);
+    let (top, bottom) = (top + (OUTER - top) * free, bottom + (OUTER - bottom) * free);
+
+    let (hovered, over) = (String::from(name), String::from(name));
+
+    let card = ui::fill_width(height)
+        .radius_top_left(top)
+        .radius_top_right(top)
+        .radius_bottom_left(bottom)
+        .radius_bottom_right(bottom)
+        .fill(ui::lit(name, paper, ink))
+        .padding(PAD)
+        .cursor(amane::Pointer)
+        .on_hover(move |inside| motion::set_hovered(&hovered, inside))
+        .opacity((1.0 - aside.abs() / INSIDE).clamp(0.0, 1.0).sqrt())
+        .translate(aside, 0.0)
+        .child(body);
+
+    grip::piece(Rectangle::new().width(INSIDE).height(height), name)
+        .on_hover(move |inside| motion::set_over(&over, inside))
+        .child(card)
 }
-
-fn ago(received: SystemTime) -> String {
-    let minutes = received.elapsed().map_or(0, |time| time.as_secs() / 60);
-
-    match minutes {
-        0 => String::from(t("now", "сейчас")),
-        1..60 => format!("{minutes} {}", t("min", "мин")),
-        60..1440 => format!("{} {}", minutes / 60, t("h", "ч")),
-        _ => format!("{} {}", minutes / 1440, t("d", "дн")),
-    }
-}
-
-/// The contents of one notification and how tall they are at this width.
-pub fn contents(c: &Scheme, note: &Notification, width: f32, place: &str, lines: usize) -> (Column, f32) {
-    const PICTURE: f32 = 40.0;
-
-    let apps = held::<amane::Apps>();
-
-    let path = |name: &str| {
-        let path = web::decode(name.strip_prefix("file://").unwrap_or(name));
-
-        path.starts_with('/').then(|| std::path::PathBuf::from(path))
-    };
-
-    let urgent = note.urgency() == Urgency::Critical;
-
-    // many programs send their own icon as the picture, so it is not cut to a rounder shape
-    let picture: Rectangle = if let Some(path) = path(note.image()) {
-        Rectangle::new().width(PICTURE).height(PICTURE).radius(6.0).border(1.0, alpha(c.outline_variant, 0.6)).fill(Image::cover(path).thumbnail(96, 96))
-    } else if let Some(path) = path(note.icon()).or_else(|| app_icon(&apps, note.icon())).or_else(|| app_icon(&apps, note.app_name())) {
-        Rectangle::new().width(PICTURE).height(PICTURE).fill(Image::contain(path).thumbnail(96, 96))
-    } else {
-        let (fill, ink, symbol) = if urgent {
-            (c.error_container, c.on_error_container, icons::ERROR)
-        } else {
-            (c.secondary_container, c.on_secondary_container, icons::NOTIFICATIONS)
-        };
-
-        Rectangle::new().width(PICTURE).height(PICTURE).radius(12.0).fill(fill).align_child(Center, Center).child(ui::icon(symbol, 22.0, ink))
-    };
-
-    let inside = width - PICTURE - 14.0;
-
-    let when = text(ago(note.received()), SMALL, c.on_surface_variant);
-
-    let heading = Row::new(children![
-        strong(title(note.summary()), BODY, if urgent { c.error } else { c.on_surface }).elide(),
-        when,
-    ])
-    .gap(10.0)
-    .align(Center)
-    .width(Parent);
-
-    let mut height = 20.0;
-
-    let mut words: Items = vec![Box::new(heading)];
-
-    let body = plain(note.body());
-
-    if !body.trim().is_empty() {
-        let paragraph = text(body.trim(), SMALL, c.on_surface_variant).wrap();
-
-        let one = ui::height_of(&text("x", SMALL, c.on_surface));
-
-        let tall = paragraph.height_in(inside).min(one * lines as f32);
-
-        height += tall + 3.0;
-
-        words.push(Box::new(ui::fill_width(tall).child(paragraph.max_lines(lines).elide())));
-    }
-
-    // a title alone sits in the middle of its picture
-    let tall = height.max(PICTURE);
-
-    let words = Rectangle::new().width(inside).height(tall).align_child(Start, Center).child(
-        Rectangle::new().width(inside).height(height).child(Column::new(words).gap(3.0).width(Parent)),
-    );
-
-    let mut column: Items = vec![Box::new(Row::new(children![picture, words]).gap(14.0))];
-
-    let mut total = tall;
-
-    let actions: Vec<_> = note.actions().iter().filter(|action| action.key() != "default" && !action.label().is_empty()).collect();
-
-    if !actions.is_empty() {
-        const TALL: f32 = 36.0;
-
-        // they share the width under the text, joined like any other group of choices
-        let count = actions.len().min(3);
-        let each = ((inside - 3.0 * (count - 1) as f32) / count as f32).floor();
-
-        let mut row: Items = Vec::new();
-
-        for (index, action) in actions.into_iter().take(3).enumerate() {
-            let (id, key) = (note.id(), String::from(action.key()));
-            let name = format!("{place} {id} {key}");
-
-            let (fill, ink) = Look::Tonal.colors(c);
-
-            let button = Rectangle::new()
-                .width(each)
-                .height(TALL)
-                .fill(ui::lit(&name, fill, ink))
-                .padding(amane::Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 10.0 })
-                .align_child(Center, Center);
-
-            let label = strong(action.label(), SMALL + 1.0, ink);
-
-            // one that is cut off takes the whole width, and would not be in the middle
-            let button = button.child(if ui::width_of(&label) > each - 20.0 { label.elide() } else { label });
-
-            let inner = ui::squeezed(&name, 6.0, 12.0);
-
-            row.push(Box::new(ui::tap(
-                ui::joined(button, (index == 0, index + 1 == count), 12.0, inner),
-                &name,
-                move || Notifications::invoke(id, &key),
-            )));
-        }
-
-        column.push(Box::new(Row::new(children![ui::space(PICTURE + 14.0, 1.0), Row::new(row).gap(3.0)])));
-
-        total += TALL + 10.0;
-    }
-
-    (Column::new(column).gap(10.0), total)
-}
-
-const PAD: f32 = 14.0;
 
 pub fn view(c: &Scheme, room: f32) -> Rectangle {
     // read so that "5 min" moves on
@@ -198,60 +85,97 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
     let notifications = held::<Notifications>();
     let quiet = Settings::read().config.notifications.quiet;
 
+    let paper = ui::surface::inner(c.surface_container_high);
+
     let mut blocks: Items = Vec::new();
     let mut tall = 0.0;
 
-    // what one program sent lies together, the program that sent something last comes first
-    let mut senders: Vec<(&str, Vec<&Notification>)> = Vec::new();
+    // everything keeps its place under what is above it, and moves there when that changes
+    let place = |name: &str, y: f32| motion::glide(format!("place {name}"), y, motion::STEADY).round();
 
-    for note in notifications.list().iter().rev() {
-        match senders.iter_mut().find(|(sender, _)| *sender == note.app_name() && !sender.is_empty()) {
-            Some((_, notes)) => notes.push(note),
-            None => senders.push((note.app_name(), vec![note])),
+    let inside = |lines, signed| Place { width: INSIDE - PAD * 2.0, lines, signed, large: false, paper };
+
+    for (sender, notes) in senders(notifications.list()) {
+        if tall > 0.0 {
+            tall += APART;
         }
+
+        if let [note] = notes[..] {
+            let name = note_name(note.id());
+            let body = note::contents(c, note, &name, &inside(3, true));
+
+            let card = card(&name, paper, (OUTER, OUTER), body, c.on_surface);
+            let height = ui::height_of(&card);
+
+            blocks.push(Box::new(ui::at(0.0, place(&name, tall), card)));
+
+            tall += height;
+
+            continue;
+        }
+
+        let key = format!("sent {sender}");
+
+        let mut group: Items = Vec::new();
+        let mut height = 0.0;
+
+        if note::is_open(&key) {
+            let line = note::heading(c, &notes, &key, &key, &inside(1, true));
+
+            let over = key.clone();
+
+            let line = ui::fill_width(note::HEADING + 20.0)
+                .radius_top_left(OUTER)
+                .radius_top_right(OUTER)
+                .radius_bottom_left(INNER)
+                .radius_bottom_right(INNER)
+                .fill(paper)
+                .padding(amane::Padding { top: 10.0, right: PAD, bottom: 10.0, left: PAD })
+                .on_hover(move |inside| motion::set_over(&over, inside))
+                .child(line);
+
+            group.push(Box::new(line));
+
+            height += note::HEADING + 20.0;
+
+            for (index, note) in notes.iter().enumerate() {
+                let name = note_name(note.id());
+                let last = index + 1 == notes.len();
+
+                let body = note::contents(c, note, &name, &inside(3, false));
+
+                let card = card(&name, paper, (INNER, if last { OUTER } else { INNER }), body, c.on_surface);
+
+                height += CLOSE_BY;
+
+                let own = ui::height_of(&card);
+
+                group.push(Box::new(ui::at(0.0, place(&name, height), card)));
+
+                height += own;
+            }
+        } else {
+            let body = note::pile(c, &notes, &key, &key, &inside(1, true));
+            let card = card(&key, paper, (OUTER, OUTER), body, c.on_surface);
+
+            height = ui::height_of(&card);
+
+            group.push(Box::new(card));
+        }
+
+        // it folds and unfolds under its own edge
+        let now = motion::glide(format!("place {key} height"), height, motion::STEADY).round();
+
+        let group = Rectangle::new().width(INSIDE).height(now).child(Stack::new(group).width(INSIDE).height(height));
+        let group = if (now - height).abs() > 0.5 { group.radius(OUTER).clip() } else { group };
+
+        blocks.push(Box::new(ui::at(0.0, place(&key, tall), group)));
+
+        tall += height;
     }
 
-    for (_, notes) in senders {
-        let count = notes.len();
-
-        for (index, note) in notes.into_iter().enumerate() {
-            let name = note_name(note.id());
-
-            let (body, height) = contents(c, note, INSIDE - PAD * 2.0, "panel", 4);
-
-            let height = height + PAD * 2.0;
-
-            let aside = grip::swiped(&name, INSIDE);
-
-            let hovered = name.clone();
-
-            let (first, last) = (index == 0, index + 1 == count);
-
-            // a card that is pulled out of its group rounds off on its own
-            let free = (aside.abs() / 40.0).min(1.0);
-            let (top, bottom) = (if first { 16.0 } else { 4.0 + 12.0 * free }, if last { 16.0 } else { 4.0 + 12.0 * free });
-
-            let card = ui::fill_width(height)
-                .radius_top_left(top)
-                .radius_top_right(top)
-                .radius_bottom_left(bottom)
-                .radius_bottom_right(bottom)
-                .fill(ui::lit(&name, ui::surface::inner(c.surface_container_high), c.on_surface))
-                .padding(PAD)
-                .cursor(amane::Pointer)
-                .on_hover(move |inside| ui::motion::set_hovered(&hovered, inside))
-                .opacity((1.0 - aside.abs() / INSIDE).clamp(0.0, 1.0).sqrt())
-                .translate(aside, 0.0)
-                .child(body);
-
-            blocks.push(Box::new(grip::piece(ui::fill_width(height), &name).child(card)));
-
-            let gap = if last { BETWEEN } else { ui::ROW_GAP };
-
-            blocks.push(Box::new(ui::space(1.0, gap)));
-
-            tall += height + gap;
-        }
+    if tall > 0.0 {
+        tall += APART;
     }
 
     let empty = blocks.is_empty();
@@ -264,7 +188,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
             if notifications.running() { "" } else { t("Handled by another program", "Их показывает другая программа") },
         ))
     } else {
-        Box::new(ScrollArea::new("notifications", Column::new(blocks).width(Parent)))
+        Box::new(ScrollArea::new("notifications", Stack::new(blocks).width(INSIDE).height(tall)))
     };
 
     let toggle = ui::icon_toggle(c, "notifications quiet", icons::DO_NOT_DISTURB_ON, 40.0, quiet, || {
@@ -288,9 +212,6 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
         .child(Column::new(vec![Box::new(list), Box::new(footer)]).gap(10.0).width(Parent).height(Parent))
 }
 
-/// Between what different programs sent.
-const BETWEEN: f32 = 8.0;
-
 fn note_name(id: u32) -> String {
     format!("note {id}")
 }
@@ -302,6 +223,15 @@ fn let_go(release: Release) {
         Release::Click { button, id: name, .. } => {
             // only the left button takes hold of a card, the others go by where the pointer is
             let name = if name.is_empty() { ui::motion::hovered() } else { name };
+
+            if let Some(sender) = name.strip_prefix("sent ") {
+                match button {
+                    amane::Button::Left => note::unfold(&name),
+                    _ => note::sent_by(sender).into_iter().for_each(Notifications::dismiss),
+                }
+
+                return;
+            }
 
             match (button, number(&name)) {
                 (amane::Button::Left, Some(id)) => {
@@ -315,25 +245,11 @@ fn let_go(release: Release) {
         Release::Drop { id: name, from, at, speed, .. } => {
             if let Some(id) = number(&name) {
                 grip::threw(&name, at.x - from.x, speed, INSIDE, move || Notifications::dismiss(id));
+            } else if let Some(sender) = name.strip_prefix("sent ") {
+                let ids = note::sent_by(sender);
+
+                grip::threw(&name, at.x - from.x, speed, INSIDE, move || ids.into_iter().for_each(Notifications::dismiss));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{plain, title};
-
-    #[test]
-    fn titles_start_with_something_visible() {
-        assert_eq!(title("\u{f489} \u{200b}\u{279c} new_bog_telegram "), "\u{279c} new_bog_telegram");
-        assert_eq!(title("Привет"), "Привет");
-    }
-
-    #[test]
-    fn markup_goes_and_text_stays() {
-        assert_eq!(plain("<b>Hi</b> <a href=\"x\">there</a> &amp; 1 < 2"), "Hi there & 1 < 2");
-        assert_eq!(plain("&amp;lt;"), "&lt;");
-        assert_eq!(plain("я <3 тебя"), "я <3 тебя");
     }
 }

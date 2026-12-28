@@ -6,6 +6,7 @@ pub mod control;
 pub mod launcher;
 pub mod media;
 pub mod menus;
+pub mod note;
 pub mod notifications;
 pub mod power;
 pub mod resources;
@@ -52,6 +53,7 @@ pub fn prepare(panel: Panel) {
         Panel::Power => power::reset(),
         Panel::Calendar => calendar::reset(),
         Panel::Clipboard => clipboard::reset(),
+        Panel::Notifications => notifications::reset(),
         Panel::Todo => todo::reset(),
         Panel::Plugin(name) => plugins::send(name, |_| plugins::Event::Opened),
         _ => {}

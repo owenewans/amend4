@@ -84,9 +84,16 @@ impl Spot {
 
 /// Puts the blurred wallpaper and a shadow behind a finished card.
 pub fn mounted(c: &Scheme, card: Rectangle, spot: Spot, radius: f32, shadow: bool) -> Rectangle {
+    mounted_between(c, card, spot, (radius, radius), shadow)
+}
+
+/// The same for a card with other corners at the top than at the bottom.
+pub fn mounted_between(c: &Scheme, card: Rectangle, spot: Spot, (top, bottom): (f32, f32), shadow: bool) -> Rectangle {
     let (width, height) = (width_of(&card), height_of(&card));
 
-    let mut back = Rectangle::new().width(width).height(height).radius(radius);
+    let mut back = Rectangle::new().width(width).height(height);
+
+    back = back.radius_top_left(top).radius_top_right(top).radius_bottom_left(bottom).radius_bottom_right(bottom);
 
     if shadow && SHADOWS.load(Ordering::Relaxed) {
         let depth = if luminance(c.surface) > 0.5 { 0.22 } else { 0.5 };

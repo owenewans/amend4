@@ -367,7 +367,7 @@ pub fn remove(name: &str) {
     let folder = script.file_name().is_some_and(|file| file == "init.lua").then(|| script.parent()).flatten();
 
     if let Err(error) = paths::trash(folder.unwrap_or(&script)) {
-        Note::new(t("The plugin could not be deleted", "Не удалось удалить плагин"), &error.to_string()).send();
+        Note::new(t("The plugin could not be deleted", "Не удалось удалить плагин"), &error.to_string()).symbol(icons::EXTENSION).send();
 
         return;
     }

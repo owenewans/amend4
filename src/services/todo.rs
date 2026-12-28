@@ -12,6 +12,7 @@ use crate::config::write_atomically;
 use crate::i18n::t;
 use crate::paths;
 use crate::services::held::shared;
+use crate::ui::icons;
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -221,6 +222,7 @@ impl Todo {
 
             Note::new(&task.text, &when)
                 .from(t("To-do", "Дела"))
+                .symbol(icons::CHECKLIST)
                 .action("done", t("Done", "Готово"), move || Self::task(id, |task| task.done = true))
                 .action("later", t("In 10 min", "Через 10 мин"), move || Self::later(id, 10))
                 .send();

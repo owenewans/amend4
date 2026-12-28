@@ -24,6 +24,7 @@ use crate::services::windows::Windows;
 use crate::services::{self, quote, window_name};
 use crate::state::{Panel, Panels};
 use crate::theme::Theme;
+use crate::ui::icons;
 
 /// How long one step of a plugin may take. Programs and the network are waited for elsewhere.
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -754,7 +755,7 @@ impl Host {
 
             let title = Some(text("title")).filter(|title| !title.is_empty()).unwrap_or_else(|| host.name.clone());
 
-            Note::new(&title, &text("text")).from(&host.name).send();
+            Note::new(&title, &text("text")).from(&host.name).symbol(icons::EXTENSION).send();
 
             Ok(())
         });

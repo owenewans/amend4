@@ -18,6 +18,7 @@ pub struct Note {
     title: String,
     body: String,
     icon: String,
+    picture: Option<String>,
     actions: Vec<(&'static str, &'static str, Act)>,
 }
 
@@ -35,6 +36,7 @@ impl Note {
             title: String::from(title),
             body: String::from(body),
             icon: String::new(),
+            picture: None,
             actions: Vec::new(),
         }
     }
@@ -45,8 +47,15 @@ impl Note {
         self
     }
 
+    /// The symbol that stands for the sender.
+    pub fn symbol(mut self, symbol: &str) -> Self {
+        self.icon = String::from(symbol);
+
+        self
+    }
+
     pub fn picture(mut self, path: &Path) -> Self {
-        self.icon = path.to_string_lossy().into_owned();
+        self.picture = Some(path.to_string_lossy().into_owned());
 
         self
     }
@@ -63,6 +72,8 @@ impl Note {
         std::thread::spawn(move || {
             let names = self.actions.iter().flat_map(|(name, label, _)| [String::from(*name), String::from(*label)]).collect();
 
+            let hints = self.picture.map(|path| (String::from("image-path"), Argument::Variant(Box::new(Argument::Text(path)))));
+
             let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
 
             let id = Bus::session().call(
@@ -77,7 +88,7 @@ impl Note {
                     Argument::from(self.title.as_str()),
                     Argument::from(self.body.as_str()),
                     Argument::TextList(names),
-                    Argument::Map([].into()),
+                    Argument::Map(hints.into_iter().collect()),
                     Argument::Int(-1),
                 ],
             );

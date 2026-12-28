@@ -9,7 +9,7 @@ use amane::{
 };
 
 use crate::config::{Edge, Settings, Side};
-use crate::panels::notifications::contents;
+use crate::panels::note::{self, PAD, Place};
 use crate::services::held::{held, shared};
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::Theme;
@@ -93,10 +93,12 @@ impl Service for Popups {
     }
 }
 
-const WIDTH: f32 = 380.0;
-const PAD: f32 = 14.0;
-const GAP: f32 = 8.0;
-const RADIUS: f32 = 16.0;
+const WIDTH: f32 = 400.0;
+
+/// They lie close together, and are round where the stack ends.
+const GAP: f32 = 4.0;
+const OUTER: f32 = 28.0;
+const INNER: f32 = 8.0;
 
 /// Room beside the popups to throw them into.
 const ROOM: f32 = 180.0;
@@ -160,27 +162,49 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
 
     let on_screen = |id: u32| popups.shown.contains(&id) || popups.leaving.contains_key(&id);
 
-    for note in notifications.list().iter().rev().filter(|note| on_screen(note.id())).take(5) {
+    let paper = c.surface_container;
+
+    let notes: Vec<_> = notifications.list().iter().rev().filter(|note| on_screen(note.id())).take(5).collect();
+
+    let stays: Vec<u32> = notes.iter().map(|note| note.id()).filter(|id| popups.shown.contains(id)).collect();
+
+    for note in notes {
         let id = note.id();
         let name = popup_name(id);
 
-        let (body, height) = contents(&c, note, WIDTH - PAD * 2.0, "popup", 3);
+        let (body, height) = note::contents(&c, note, &name, &Place { width: WIDTH - PAD * 2.0, lines: 3, signed: true, large: true, paper });
 
         let height = height + PAD * 2.0;
 
-        let stays = popups.shown.contains(&id);
+        let stays_here = popups.shown.contains(&id);
 
-        let come = glide_from(format!("come {name}"), 0.0, if stays { 1.0 } else { 0.0 }, STEADY);
+        let come = glide_from(format!("come {name}"), 0.0, if stays_here { 1.0 } else { 0.0 }, STEADY);
         let down = glide(format!("down {name}"), y, STEADY);
         let aside = grip::swiped(&name, WIDTH);
 
-        let hovered = name.clone();
+        let (first, last) = (stays.first() == Some(&id), stays.last() == Some(&id));
+
+        // one that is pulled out of the stack is round on its own
+        let free = (aside.abs() / 40.0).min(1.0);
+
+        let corner = |side: &str, end: bool| {
+            let radius = glide(format!("{name} {side}"), if end || !stays.contains(&id) { OUTER } else { INNER }, STEADY);
+
+            radius + (OUTER - radius) * free
+        };
+
+        let (round, below) = (corner("top", first), corner("bottom", last));
+
+        let (hovered, over) = (name.clone(), name.clone());
 
         let card = Rectangle::new()
             .width(WIDTH)
             .height(height)
-            .radius(RADIUS)
-            .fill(ui::surface::paint(&c, ui::lit(&name, c.surface_container, c.on_surface)))
+            .radius_top_left(round)
+            .radius_top_right(round)
+            .radius_bottom_left(below)
+            .radius_bottom_right(below)
+            .fill(ui::surface::paint(&c, ui::lit(&name, paper, c.on_surface)))
             .border(1.0, ui::rim(&c))
             .padding(PAD)
             .cursor(amane::Pointer)
@@ -193,16 +217,18 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
 
         let spot = place.moved(aside, down);
 
-        let card = ui::surface::mounted(&c, card, spot, RADIUS, false)
+        let card = ui::surface::mounted_between(&c, card, spot, (round, below), false)
             .opacity(come * (1.0 - aside.abs() / WIDTH).clamp(0.0, 1.0).sqrt())
-            .translate(aside + if stays { from.0 * (1.0 - come) } else { 0.0 }, from.1 * (1.0 - come));
+            .translate(aside + if stays_here { from.0 * (1.0 - come) } else { 0.0 }, from.1 * (1.0 - come));
 
         // stays where it is while the card on it is pulled aside
-        let holder = grip::piece(Rectangle::new().width(WIDTH).height(height), &name).child(card);
+        let holder = grip::piece(Rectangle::new().width(WIDTH).height(height), &name)
+            .on_hover(move |inside| ui::motion::set_over(&over, inside))
+            .child(card);
 
         cards.push(Box::new(ui::at(inset, down, holder)));
 
-        if stays {
+        if stays_here {
             areas.push(InputArea { x: inset as i32, y: down as i32, width: WIDTH as i32, height: height as i32 });
         }
 
