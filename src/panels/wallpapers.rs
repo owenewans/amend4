@@ -11,10 +11,11 @@ use crate::config::{Mode, Settings, Variant};
 use crate::i18n::t;
 use crate::services::held::shared;
 use crate::services::scenery::{is_movie, still};
-use crate::services::wallpapers::{Search, Wallpapers, choose, random, take};
+use crate::services::wallpapers::{Online, Search, TOPICS, Wallpapers, choose, random, take};
 use crate::theme::{Scheme, Theme, alpha, luminance};
 use crate::ui::shapes::{Form, shape};
 use crate::ui::motion::{STEADY, glide};
+use crate::ui::scroll;
 use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, lit, strong, tap, text};
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -181,6 +182,20 @@ pub fn swatches(c: &Scheme, place: &str, most: f32) -> Row {
 
 const PALETTE: f32 = 64.0;
 
+/// The height of the searches to begin with.
+const TOPIC: f32 = 36.0;
+
+/// Between two pictures.
+const GAP: f32 = 12.0;
+
+/// How wide a picture is at least: one of your own, and one of the many to choose from.
+const OWN: f32 = 258.0;
+const FOUND: f32 = 206.0;
+
+/// The names of the search field and of the list below it.
+const INPUT: &str = "wallhaven";
+const LIST: &str = "online wallpapers";
+
 pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
     let settings = Settings::read();
     let source = Picker::read().source;
@@ -189,8 +204,10 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
     let padding = super::inset();
     let inside = width - padding * 2.0;
 
-    let columns = ((inside + 12.0) / 270.0).floor().max(2.0);
-    let tile_width = ((inside - 12.0 * (columns - 1.0)) / columns).floor();
+    let least = if source == Source::Online { FOUND } else { OWN };
+
+    let columns = ((inside + GAP) / (least + GAP)).floor().max(2.0);
+    let tile_width = ((inside - GAP * (columns - 1.0)) / columns).floor();
     let tile_height = (tile_width * 0.5625).floor();
 
     let tabs = ui::segmented(
@@ -211,7 +228,7 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
             Some(icons::SEARCH),
             300.0,
             40.0,
-            TextInput::new("wallhaven")
+            TextInput::new(INPUT)
                 .placeholder(t("Search Wallhaven", "Поиск на Wallhaven"))
                 .on_submit(|query| Search::start(&query)),
         )
@@ -249,19 +266,28 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
 
     let size = (tile_width, tile_height);
 
+    let (query, busy, results) = {
+        let search = Search::read();
+
+        (search.query.clone(), search.busy, search.results.len())
+    };
+
     // what stands around the pictures
-    let around = padding * 2.0 + 40.0 + PALETTE + 32.0;
+    let above = if source == Source::Online { TOPIC + 16.0 } else { 0.0 };
+    let around = padding * 2.0 + 40.0 + above + PALETTE + 32.0;
 
     let shown = match source {
         Source::Folder => Wallpapers::read().list.len(),
         Source::Favourites => favourites.len(),
-        Source::Online => Search::read().results.len(),
+        // there are 24 on a page, and the panel stays as large as it is while they come
+        Source::Online if busy => 24,
+        Source::Online => results,
     };
 
     let lines = (shown as f32 / columns).ceil();
-    let tall = if shown == 0 { 176.0 } else { lines * (tile_height + 12.0) - 12.0 };
+    let tall = if shown == 0 { 176.0 } else { lines * (tile_height + GAP) - GAP };
 
-    let height = (around + tall).min(room.min(700.0));
+    let height = (around + tall).min(room.min(860.0));
 
     let room = (inside, (height - around).max(1.0));
 
@@ -287,18 +313,19 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
                 Box::new(ui::scroll(c, "wallpapers", room, 0.0, grid(tiles, columns as usize)))
             }
         }
-        Source::Online => online(c, size, columns as usize, room),
+        Source::Online => online(c, &current, size, columns as usize, room),
     };
 
-    ui::sheet(c, width, height, padding).clip().child(
-        Column::new(vec![
-            Box::new(ui::spread(tabs, right)),
-            Box::new(Rectangle::new().width(Parent).height(room.1).child(Column::new(vec![body]).width(Parent).height(Parent))),
-            Box::new(palette),
-        ])
-        .gap(16.0)
-        .width(Parent),
-    )
+    let mut parts: Items = vec![Box::new(ui::spread(tabs, right))];
+
+    if source == Source::Online {
+        parts.push(Box::new(topics(c, &query, inside)));
+    }
+
+    parts.push(Box::new(Rectangle::new().width(Parent).height(room.1).child(Column::new(vec![body]).width(Parent).height(Parent))));
+    parts.push(Box::new(palette));
+
+    ui::sheet(c, width, height, padding).clip().child(Column::new(parts).gap(16.0).width(Parent))
 }
 
 fn grid(tiles: Vec<Rectangle>, columns: usize) -> Column {
@@ -308,10 +335,10 @@ fn grid(tiles: Vec<Rectangle>, columns: usize) -> Column {
     while tiles.peek().is_some() {
         let row: Items = tiles.by_ref().take(columns).map(|tile| Box::new(tile) as Box<dyn Widget>).collect();
 
-        rows.push(Box::new(Row::new(row).gap(12.0)));
+        rows.push(Box::new(Row::new(row).gap(GAP)));
     }
 
-    Column::new(rows).gap(12.0).width(Parent)
+    Column::new(rows).gap(GAP).width(Parent)
 }
 
 fn picture(path: &PathBuf, id: &str, (width, height): (f32, f32), selected: bool, c: &Scheme) -> Rectangle {
@@ -385,7 +412,72 @@ fn local(c: &Scheme, path: &PathBuf, current: &str, favourites: &[String], size:
     Rectangle::new().width(size.0).height(size.1).child(Stack::new(children![tile, mark]))
 }
 
-fn online(c: &Scheme, size: (f32, f32), columns: usize, (width, height): (f32, f32)) -> Box<dyn Widget> {
+/// Searches to begin with, as many as fit beside each other.
+fn topics(c: &Scheme, chosen: &str, inside: f32) -> Row {
+    const GAP: f32 = 8.0;
+
+    let mut row: Items = Vec::new();
+    let mut taken = 0.0;
+
+    for (english, russian, query) in TOPICS {
+        let choice = ui::choice(c, &format!("topic {english}"), t(english, russian), chosen == query, move || {
+            TextInput::set_text(INPUT, "");
+
+            Search::start(query);
+        });
+
+        taken += ui::width_of(&choice) + GAP;
+
+        if taken - GAP > inside {
+            break;
+        }
+
+        row.push(Box::new(choice));
+    }
+
+    Row::new(row).gap(GAP).height(TOPIC)
+}
+
+/// A picture that was found. It is only drawn when it is in sight or close to it, what is on no
+/// window takes no memory.
+fn found(c: &Scheme, found: &Online, busy: bool, selected: bool, (width, height): (f32, f32), near: bool) -> Rectangle {
+    let id = format!("online {}", found.id);
+
+    let whole = || Rectangle::new().width(width).height(height).radius(20.0);
+
+    let hovered = ui::motion::hover(&id);
+
+    let mut layers: Items = Vec::new();
+
+    if near && found.ready {
+        layers.push(Box::new(whole().fill(Image::cover(&found.preview))));
+    }
+
+    if selected || hovered > 0.0 {
+        layers.push(Box::new(whole().border(if selected { 3.0 } else { 2.0 * hovered }, alpha(c.primary, if selected { 1.0 } else { hovered }))));
+    }
+
+    // the size matters when choosing, but only for the one being looked at
+    if busy || ui::motion::is_hovered(&id) {
+        let caption = strong(if busy { t("Downloading", "Скачиваю") } else { found.resolution.as_str() }, SMALL, c.on_surface);
+
+        let caption = Rectangle::new()
+            .width(ui::width_of(&caption) + 20.0)
+            .height(26.0)
+            .radius(Full)
+            .fill(alpha(c.surface, 0.88))
+            .align_child(Center, Center)
+            .child(caption);
+
+        layers.push(Box::new(whole().padding(10.0).align_child(Start, amane::End).child(caption)));
+    }
+
+    let found = found.clone();
+
+    tap(whole().fill(c.surface_container_high).child(Stack::new(layers)), &id, move || take(&found))
+}
+
+fn online(c: &Scheme, current: &str, size: (f32, f32), columns: usize, (width, height): (f32, f32)) -> Box<dyn Widget> {
     let search = Search::read();
 
     if search.results.is_empty() {
@@ -396,43 +488,39 @@ fn online(c: &Scheme, size: (f32, f32), columns: usize, (width, height): (f32, f
         });
     }
 
+    const LINE: f32 = 24.0;
+
+    let view = if search.message.is_empty() { height } else { height - LINE - 10.0 };
+
+    let step = size.1 + GAP;
+    let whole = search.results.len().div_ceil(columns) as f32 * step - GAP;
+
+    let offset = scroll::sight(LIST, search.number, view, whole).offset;
+
+    // the next ones are there before anybody has come to the end
+    if offset + view * 2.0 > whole {
+        search.more();
+    }
+
     let tiles = search
         .results
         .iter()
-        .map(|found| {
-            let id = format!("online {}", found.id);
+        .enumerate()
+        .map(|(index, online)| {
+            let top = (index / columns) as f32 * step - offset;
 
-            let busy = search.fetching == found.id;
+            let near = top < view * 2.0 && top + size.1 > -view;
 
-            let label = if busy { t("Downloading", "Скачиваю") } else { found.resolution.as_str() };
+            let selected = current.contains(&format!("/wallhaven-{}.", online.id));
 
-            let caption = strong(label, SMALL, c.on_surface);
-
-            let mut tile = picture(&found.preview, &id, size, false, c).padding(10.0).align_child(Start, amane::End);
-
-            // the size matters when choosing, but only for the one being looked at
-            if busy || ui::motion::is_hovered(&id) {
-                let caption = Rectangle::new()
-                    .width(ui::width_of(&caption) + 20.0)
-                    .height(26.0)
-                    .radius(Full)
-                    .fill(alpha(c.surface, 0.88))
-                    .align_child(Center, Center)
-                    .child(caption);
-
-                tile = tile.child(caption);
-            }
-
-            let found = found.clone();
-
-            tap(tile, &id, move || take(&found))
+            found(c, online, search.fetching == online.id, selected, size, near)
         })
         .collect();
 
-    const LINE: f32 = 24.0;
+    let list = ui::scroll(c, LIST, (width, view), 0.0, grid(tiles, columns));
 
     if search.message.is_empty() {
-        return Box::new(ui::scroll(c, "online wallpapers", (width, height), 0.0, grid(tiles, columns)));
+        return Box::new(list);
     }
 
     Box::new(
@@ -443,7 +531,7 @@ fn online(c: &Scheme, size: (f32, f32), columns: usize, (width, height): (f32, f
                     .align(Center)
                     .height(LINE),
             ),
-            Box::new(ui::scroll(c, "online wallpapers", (width, height - LINE - 10.0), 0.0, grid(tiles, columns))),
+            Box::new(list),
         ])
         .gap(10.0),
     )

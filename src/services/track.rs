@@ -107,7 +107,7 @@ fn fetch_cover(url: &str) -> Option<PathBuf> {
 
     let target = paths::cache("covers").join(format!("{:016x}", hash(url)));
 
-    (target.is_file() || web::download(url, &target)).then_some(target)
+    (target.is_file() || web::download(url, &target, web::SHORT)).then_some(target)
 }
 
 // FNV-1a, which stays the same between runs unlike the standard hasher promises

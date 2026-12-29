@@ -8,9 +8,15 @@ use std::time::Duration;
 use serde_json::Value;
 use ureq::Agent;
 
+/// How long something small may take.
+pub const SHORT: Duration = Duration::from_secs(20);
+
+/// And a picture of twenty megabytes, also over a slow network.
+pub const LONG: Duration = Duration::from_secs(300);
+
 static AGENT: LazyLock<Agent> = LazyLock::new(|| {
     Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
+        .timeout_global(Some(SHORT))
         .https_only(true)
         .user_agent("amend4")
         .build()
@@ -24,8 +30,10 @@ pub fn json(url: &str) -> Option<Value> {
 }
 
 /// Downloads a file, replacing the target only once all of it has arrived.
-pub fn download(url: &str, target: &Path) -> bool {
-    let Ok(mut answer) = AGENT.get(url).call() else {
+pub fn download(url: &str, target: &Path, patience: Duration) -> bool {
+    let request = AGENT.get(url).config().timeout_global(Some(patience)).timeout_connect(Some(SHORT)).build();
+
+    let Ok(mut answer) = request.call() else {
         return false;
     };
 

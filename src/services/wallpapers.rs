@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use amane::Service;
+use serde_json::Value;
 
 use crate::config::Settings;
 use crate::i18n::t;
@@ -13,6 +14,7 @@ use crate::paths;
 use crate::services::held::shared;
 
 use super::scenery::{is_movie, take_still};
+use super::screens::{self, Screens};
 use super::{movie, web};
 
 #[derive(Default)]
@@ -123,12 +125,31 @@ pub fn random() {
     choose(&choices[seed as usize % choices.len()]);
 }
 
-#[derive(Clone, PartialEq)]
+/// What there is to begin with: the name in English and in Russian, and what Wallhaven is asked.
+pub const TOPICS: [(&str, &str, &str); 12] = [
+    ("Top", "Лучшее", ""),
+    ("Nature", "Природа", "nature"),
+    ("Space", "Космос", "space"),
+    ("City", "Город", "city"),
+    ("Anime", "Аниме", "anime"),
+    ("Cyberpunk", "Киберпанк", "cyberpunk"),
+    ("Minimal", "Минимализм", "minimalism"),
+    ("Abstract", "Абстракция", "abstract"),
+    ("Dark", "Тёмные", "dark"),
+    ("Games", "Игры", "video games"),
+    ("Cars", "Машины", "car"),
+    ("Pixel art", "Пиксели", "pixel art"),
+];
+
+#[derive(Clone, PartialEq, Debug)]
 pub struct Online {
     pub id: String,
     pub url: String,
-    pub preview: PathBuf,
     pub resolution: String,
+    small: String,
+    pub preview: PathBuf,
+    /// The preview has arrived.
+    pub ready: bool,
 }
 
 /// The last Wallhaven search.
@@ -140,6 +161,11 @@ pub struct Search {
     pub busy: bool,
     /// The wallpaper being downloaded.
     pub fetching: String,
+    /// Which search this is, counted from the start of the shell.
+    pub number: u64,
+    /// The pages that are here, and how many there are.
+    page: u64,
+    pages: u64,
 }
 
 impl Service for Search {
@@ -152,8 +178,120 @@ impl Service for Search {
 
 static LATEST: Mutex<u64> = Mutex::new(0);
 
+/// The search and the page of it that were asked for last.
+static ASKED: Mutex<(u64, u64)> = Mutex::new((0, 0));
+
 fn is_latest(number: u64) -> bool {
     *LATEST.lock().unwrap_or_else(PoisonError::into_inner) == number
+}
+
+/// Where a page of a search is. Nothing smaller than the screen is wanted.
+fn address(query: &str, page: u64, screens: &Screens) -> String {
+    let long = screens.iter().map(|(_, (width, height))| *width.max(height)).max().unwrap_or(0).clamp(1920, 3840);
+    let short = screens.iter().map(|(_, (width, height))| *width.min(height)).max().unwrap_or(0).clamp(1080, 2160);
+
+    let sorting = match query {
+        "" => "toplist",
+        // the ones a word fits best are seldom the ones people like
+        query if TOPICS.iter().any(|(.., topic)| *topic == query) => "toplist&topRange=1y",
+        _ => "relevance",
+    };
+
+    format!(
+        "https://wallhaven.cc/api/v1/search?categories=110&purity=100&atleast={long}x{short}&ratios=landscape&sorting={sorting}&page={page}&q={}",
+        web::encode(query)
+    )
+}
+
+fn read(answer: &Value) -> Vec<Online> {
+    let field = |value: &Value| String::from(value.as_str().unwrap_or_default());
+
+    answer["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|picture| Online {
+            id: field(&picture["id"]),
+            url: field(&picture["path"]),
+            resolution: field(&picture["resolution"]),
+            small: field(&picture["thumbs"]["large"]),
+            preview: PathBuf::new(),
+            ready: false,
+        })
+        // it becomes the name of a file
+        .filter(|online| !online.id.is_empty() && online.id.chars().all(|letter| letter.is_ascii_alphanumeric()))
+        .map(|online| {
+            let preview = paths::cache("previews").join(format!("{}.jpg", online.id));
+
+            Online { ready: preview.is_file(), preview, ..online }
+        })
+        .collect()
+}
+
+/// Adds a page to the results, and then the previews as they arrive.
+fn load(number: u64, query: &str, page: u64) -> bool {
+    /// How many previews are downloaded at once.
+    const HANDS: usize = 6;
+
+    let Some(answer) = web::json(&address(query, page, &screens::all())) else {
+        return false;
+    };
+
+    let mut found = read(&answer);
+
+    {
+        let mut search = Search::write();
+
+        // a newer search makes the answer to this one useless
+        if !is_latest(number) {
+            return true;
+        }
+
+        // the list may have moved on between two pages
+        found.retain(|new| !search.results.iter().any(|known| known.id == new.id));
+
+        search.busy = false;
+        search.page = page;
+        search.pages = answer["meta"]["last_page"].as_u64().unwrap_or(page);
+        search.results.extend(found.iter().cloned());
+
+        if search.results.is_empty() {
+            search.message = String::from(t("Nothing found", "Ничего не найдено"));
+        }
+    }
+
+    let missing = Mutex::new(found.into_iter().filter(|online| !online.ready));
+
+    let next = || missing.lock().unwrap_or_else(PoisonError::into_inner).next().filter(|_| is_latest(number));
+
+    std::thread::scope(|scope| {
+        for _ in 0..HANDS {
+            scope.spawn(|| {
+                while let Some(online) = next() {
+                    if web::download(&online.small, &online.preview, web::SHORT)
+                        && let Some(known) = Search::write().results.iter_mut().find(|known| known.id == online.id)
+                    {
+                        known.ready = true;
+                    }
+                }
+            });
+        }
+    });
+
+    true
+}
+
+/// Removes the previews nobody will look for again.
+fn tidy() {
+    const KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+    for entry in fs::read_dir(paths::cache("previews")).into_iter().flatten().flatten() {
+        let age = entry.metadata().and_then(|data| data.modified()).ok().and_then(|at| at.elapsed().ok());
+
+        if age.is_some_and(|age| age > KEPT) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 impl Search {
@@ -169,75 +307,62 @@ impl Search {
 
         let mut search = Self::write();
 
-        search.query.clone_from(&query);
-        search.busy = true;
-        search.message.clear();
-        search.results.clear();
+        *search = Self { query: query.clone(), busy: true, fetching: std::mem::take(&mut search.fetching), number, ..Self::default() };
 
         drop(search);
 
         std::thread::spawn(move || {
-            let sorting = if query.is_empty() { "toplist" } else { "relevance" };
-
-            let answer = web::json(&format!(
-                "https://wallhaven.cc/api/v1/search?categories=110&purity=100&atleast=1920x1080&ratios=landscape&sorting={sorting}&q={}",
-                web::encode(&query)
-            ));
-
-            // a newer search makes this one's answer useless
-            if !is_latest(number) {
-                return;
+            if number == 1 {
+                tidy();
             }
 
-            let Some(answer) = answer else {
+            if !load(number, &query, 1) && is_latest(number) {
                 let mut search = Self::write();
 
                 search.busy = false;
                 search.message = String::from(t("Wallhaven did not answer", "Wallhaven не ответил"));
+            }
+        });
+    }
 
-                return;
-            };
+    /// Gets the next page, unless it is on its way or there is none. All of it happens elsewhere, so
+    /// this can be called while drawing.
+    pub fn more(&self) {
+        const REST: Duration = Duration::from_secs(5);
 
-            let found = answer["data"].as_array().cloned().unwrap_or_default();
+        let next = (self.number, self.page + 1);
 
-            if found.is_empty() {
-                let mut search = Self::write();
+        if self.busy || self.page >= self.pages {
+            return;
+        }
 
-                search.busy = false;
-                search.message = String::from(t("Nothing found", "Ничего не найдено"));
+        let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
 
+        if std::mem::replace(&mut *asked, next) == next {
+            return;
+        }
+
+        drop(asked);
+
+        let query = self.query.clone();
+
+        std::thread::spawn(move || {
+            if load(next.0, &query, next.1) {
                 return;
             }
 
-            for picture in found.iter().take(24) {
-                let field = |value: &serde_json::Value| String::from(value.as_str().unwrap_or_default());
+            // Wallhaven answers 45 times a minute, so it is asked again in a while
+            std::thread::sleep(REST);
 
-                let id = field(&picture["id"]);
+            let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
 
-                if id.is_empty() || !id.chars().all(|letter| letter.is_ascii_alphanumeric()) {
-                    continue;
-                }
+            if *asked == next {
+                *asked = (0, 0);
 
-                let preview = paths::cache("previews").join(format!("{id}.jpg"));
+                drop(asked);
 
-                if !preview.is_file() && !web::download(&field(&picture["thumbs"]["large"]), &preview) {
-                    continue;
-                }
-
-                if !is_latest(number) {
-                    return;
-                }
-
-                let mut search = Self::write();
-
-                search.busy = false;
-
-                search.results.push(Online {
-                    id,
-                    url: field(&picture["path"]),
-                    preview,
-                    resolution: field(&picture["resolution"]),
-                });
+                // draws the list again, which is what asks
+                drop(Self::write());
             }
         });
     }
@@ -254,7 +379,7 @@ pub fn take(online: &Online) {
 
         let target = Settings::read().wallpaper_folder().join(format!("wallhaven-{}.{extension}", online.id));
 
-        let ready = target.is_file() || web::download(&online.url, &target);
+        let ready = target.is_file() || web::download(&online.url, &target, web::LONG);
 
         let mut search = Search::write();
 
@@ -270,4 +395,54 @@ pub fn take(online: &Online) {
             choose(&target);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_asked_for_is_as_large_as_the_screen() {
+        let screens = |sizes: &[(u32, u32)]| -> Screens { sizes.iter().map(|size| (String::new(), *size)).collect() };
+
+        let least = |sizes: &[(u32, u32)]| {
+            let address = address("", 1, &screens(sizes));
+
+            address.split("atleast=").nth(1).and_then(|rest| rest.split('&').next().map(String::from)).unwrap()
+        };
+
+        assert_eq!(least(&[]), "1920x1080");
+        assert_eq!(least(&[(1366, 768)]), "1920x1080");
+        assert_eq!(least(&[(2560, 1440), (1080, 1920)]), "2560x1440");
+
+        // there is next to nothing beyond 4K
+        assert_eq!(least(&[(7680, 4320)]), "3840x2160");
+    }
+
+    #[test]
+    fn topics_show_the_best_and_words_what_fits_them() {
+        let screens = Screens::new();
+
+        assert!(address("", 1, &screens).ends_with("sorting=toplist&page=1&q="));
+        assert!(address("pixel art", 3, &screens).ends_with("sorting=toplist&topRange=1y&page=3&q=pixel%20art"));
+        assert!(address("red panda", 2, &screens).ends_with("sorting=relevance&page=2&q=red%20panda"));
+    }
+
+    #[test]
+    fn an_answer_is_read_without_what_could_leave_the_folder() {
+        let picture = |id: &str| {
+            serde_json::json!({
+                "id": id, "path": "https://w.wallhaven.cc/full/a.png", "resolution": "3840x2160",
+                "thumbs": { "large": "https://th.wallhaven.cc/lg/a.jpg" },
+            })
+        };
+
+        let found = read(&serde_json::json!({ "data": [picture("ab12"), picture("../../x"), picture(""), {}] }));
+
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].id.as_str(), found[0].resolution.as_str()), ("ab12", "3840x2160"));
+        assert!(found[0].preview.ends_with("previews/ab12.jpg"));
+
+        assert!(read(&Value::Null).is_empty());
+    }
 }

@@ -57,6 +57,9 @@ Weather, load, calendar, to-do and the player are widgets too, and a grid keeps 
 
 <h3><a name="wallpapers"></a><img src="docs/images/head-wallpapers.svg" alt="Wallpapers that never end" width="100%"></h3>
 
+Every picture is fitted to the pixels of your screen, so 4K and 5K stay sharp<br>
+Wallhaven is built in: pick a topic or search, and keep scrolling
+
 The picture can scroll along with the workspaces
 
 <p><img src="docs/images/endless.webp" alt="The wallpaper scrolling while the workspace changes" width="100%"></p>
