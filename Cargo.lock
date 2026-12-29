@@ -31,7 +31,6 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 [[package]]
 name = "amane"
 version = "0.1.2"
-source = "git+https://github.com/MystiaFin/amane?rev=0f4092a49227ccf64d82f1123ba0bb50effd9d26#0f4092a49227ccf64d82f1123ba0bb50effd9d26"
 dependencies = [
  "fontconfig",
  "inotify",
@@ -56,6 +55,7 @@ dependencies = [
  "amane",
  "chrono",
  "emojis",
+ "flate2",
  "inotify",
  "libc",
  "libpulse-binding",

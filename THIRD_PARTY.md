@@ -8,6 +8,8 @@
 | [iNiR](https://github.com/snowarch/iNiR) by snowarch: the blurred wallpaper behind the overview of niri | the idea, no code | |
 | [Metrolist](https://github.com/MetrolistGroup/Metrolist) by the Metrolist Group: the lyrics that fill as they are sung | the idea, no code | |
 | [m3-Markdown-Badges](https://github.com/ziadOUA/m3-Markdown-Badges) by ziadOUA: badges of the readme, some of them linked, the others drawn after them | `docs/images/` | GPL-3.0 |
+| [Amane](https://github.com/MystiaFin/amane) by MystiaFin: the library that draws the shell, with changes listed in its readme | `vendor/amane/` | [MIT](vendor/amane/LICENSE) |
+| [niri](https://github.com/YaLTeR/niri) by YaLTeR: how its overview zooms and moves | `src/services/niri.rs`, the numbers and formulas | GPL-3.0 |
 | [Google Sans](https://fonts.google.com/specimen/Google+Sans) by Google, renamed and cut to the letters in use | `assets/fonts/Amend4Sans.ttf` | [SIL Open Font License 1.1](assets/fonts/GoogleSans-OFL.txt) |
 | [Google Sans Flex](https://fonts.google.com/specimen/Google+Sans+Flex) by Google, renamed and cut to digits | `assets/fonts/Amend4Clock.ttf` | [SIL Open Font License 1.1](assets/fonts/GoogleSansFlex-OFL.txt) |
 | [Material Symbols](https://github.com/google/material-design-icons) by Google, renamed and cut to what is in use, and the list of their names | `assets/fonts/Amend4Symbols-*.ttf`, `assets/symbols.txt` | [Apache-2.0](assets/fonts/MaterialSymbols-LICENSE.txt) |

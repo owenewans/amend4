@@ -1,0 +1,13 @@
+# amane
+
+[Amane](https://github.com/MystiaFin/amane) by MystiaFin, version 0.1.2 at `0f4092a`, under the [MIT license](LICENSE). Only the library is here, without the command, the examples and the docs
+
+What amend4 changed
+
+- keys repeat while they are held
+- text inputs know a selection, the clipboard, Delete, whole words and a click between two letters, long text goes along with the cursor, and an empty input leaves the arrows and Backspace to its window
+- the scale of the whole shell can be set while it runs, with `set_scale_factor`
+- `on_release` tells when a drag is over
+- a rectangle can have a name, so that the pointer stays with it when the list around it moves
+- `is_open` tells whether a window is there
+- an image can be drawn mirrored, with `flipped`
