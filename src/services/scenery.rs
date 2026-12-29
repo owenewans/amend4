@@ -1,13 +1,14 @@
-//! What wallpapers are made of besides the picture itself: a still of a video, the mirrored copy
-//! an endless one goes on with, and what niri has been told about them.
+//! What wallpapers are made of besides the picture itself: a still of a video, copies as large as
+//! the screens, and what niri has been told about them.
 
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::fit::{self, Raw};
 use crate::paths;
-use crate::picture::decode;
+use crate::picture::{decode, size};
 
 use super::track::hash;
 use super::windows::{Compositor, compositor};
@@ -64,83 +65,123 @@ pub fn take_still(path: &Path) -> PathBuf {
     target
 }
 
-/// A picture that goes on forever by turning into its own reflection and back.
-#[derive(Clone, PartialEq)]
-pub struct Mirror {
+/// A wallpaper made for one monitor, as large as it is there.
+///
+/// The graphics card makes a picture smaller by blending copies that are a half and a quarter as
+/// large. Anything that is not exactly twice as wide as the screen comes out soft that way.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fitted {
     pub path: PathBuf,
-    /// The height of the picture for a width of one.
+    /// The same one turned into its reflection, for a wallpaper that goes on forever.
+    pub mirror: Option<PathBuf>,
+    /// Its height for a width of one.
     pub ratio: f32,
-    /// It lies below the picture instead of beside it.
-    pub upright: bool,
 }
 
-/// Makes the reflection of a picture, unless there is one.
-pub fn mirrored(path: &Path, upright: bool) -> Option<Mirror> {
-    let changed = fs::metadata(path).and_then(|data| data.modified()).ok()?;
+/// Which way a wallpaper goes on, if it does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Along {
+    Across,
+    Down,
+}
 
-    let name = format!("{} {changed:?} {upright}", path.display());
+/// Graphics cards take no picture that is longer than this.
+const LONGEST: f64 = 8192.0;
 
-    let folder = paths::cache("mirrored");
-    let target = folder.join(format!("{:016x}.png", hash(&name)));
+/// How large a picture has to be for a screen. One that goes on is as long as it is along the way,
+/// or as the screen when that is longer.
+fn needed(picture: (usize, usize), screen: (u32, u32), along: Option<Along>) -> (usize, usize) {
+    let (wide, tall) = (f64::from(screen.0), f64::from(screen.1));
 
-    if let Ok(file) = File::open(&target) {
-        let reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().ok()?;
-        let (width, height) = reader.info().size();
+    let ratio = picture.1 as f64 / picture.0 as f64;
 
-        return Some(Mirror { path: target, ratio: height as f32 / width as f32, upright });
+    let (width, height) = match along {
+        None => (wide, tall),
+        Some(Along::Down) => (wide, (wide * ratio).max(tall)),
+        Some(Along::Across) => ((tall / ratio).max(wide), tall),
+    };
+
+    let less = (LONGEST / width.max(height)).min(1.0);
+
+    ((width * less).round().max(1.0) as usize, (height * less).round().max(1.0) as usize)
+}
+
+/// Where the copy for a screen is, if it was made before.
+pub fn fitted(still: &Path, screen: (u32, u32), along: Option<Along>) -> Option<Fitted> {
+    let (path, mirror) = places(still, screen, along)?;
+
+    let (width, height) = size(&path)?;
+
+    if mirror.as_ref().is_some_and(|mirror| !mirror.is_file()) {
+        return None;
     }
 
-    let (width, height, channels, mut pixels) = decode(path)?;
+    Some(Fitted { path, mirror, ratio: height as f32 / width as f32 })
+}
 
-    let row = width * channels;
+fn places(still: &Path, (width, height): (u32, u32), along: Option<Along>) -> Option<(PathBuf, Option<PathBuf>)> {
+    let changed = fs::metadata(still).and_then(|data| data.modified()).ok()?;
 
-    if upright {
-        let (mut first, mut last) = (0, height.checked_sub(1)?);
+    let name = hash(&format!("{} {changed:?} {width}x{height} {along:?}", still.display()));
 
-        while first < last {
-            let (above, below) = pixels.split_at_mut(last * row);
+    let folder = paths::cache("fitted");
 
-            above[first * row..(first + 1) * row].swap_with_slice(&mut below[..row]);
+    Some((folder.join(format!("{name:016x}.png")), along.map(|_| folder.join(format!("{name:016x}-mirrored.png")))))
+}
 
-            (first, last) = (first + 1, last - 1);
-        }
-    } else {
-        for line in pixels.chunks_exact_mut(row) {
-            let (mut first, mut last) = (0, width.checked_sub(1)?);
+/// Makes the copy for a screen. Takes a moment, so never while drawing.
+pub fn fit(still: &Path, screen: (u32, u32), along: Option<Along>) -> Option<Fitted> {
+    let (path, mirror) = places(still, screen, along)?;
 
-            while first < last {
-                for channel in 0..channels {
-                    line.swap(first * channels + channel, last * channels + channel);
-                }
+    let (width, height, channels, pixels) = decode(still).filter(|(width, height, ..)| width * height > 0)?;
 
-                (first, last) = (first + 1, last - 1);
-            }
-        }
+    let (wide, tall) = needed((width, height), screen, along);
+
+    let (channels, mut pixels) = fit::cover(&Raw { width, height, channels, pixels: &pixels }, wide, tall);
+
+    save(&path, (wide, tall), channels, &pixels)?;
+
+    if let Some(mirror) = mirror {
+        fit::mirror(&mut pixels, wide, channels, along == Some(Along::Down));
+
+        save(&mirror, (wide, tall), channels, &pixels)?;
     }
 
-    // one is enough, they are as large as the picture
-    let _ = fs::remove_dir_all(&folder);
+    fitted(still, screen, along)
+}
 
-    fs::create_dir_all(&folder).ok()?;
+fn save(path: &Path, (width, height): (usize, usize), channels: usize, pixels: &[u8]) -> Option<()> {
+    fs::create_dir_all(path.parent()?).ok()?;
 
-    let part = target.with_extension("part");
+    // the finished one is there at once, or not at all
+    let part = path.with_extension("part");
 
     let mut encoder = png::Encoder::new(BufWriter::new(File::create(&part).ok()?), width as u32, height as u32);
 
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
-    encoder.set_color(match channels {
-        1 => png::ColorType::Grayscale,
-        2 => png::ColorType::GrayscaleAlpha,
-        3 => png::ColorType::Rgb,
-        _ => png::ColorType::Rgba,
-    });
+    encoder.set_color(if channels == 4 { png::ColorType::Rgba } else { png::ColorType::Rgb });
 
-    encoder.write_header().ok()?.write_image_data(&pixels).ok()?;
+    let mut writer = encoder.write_header().ok()?;
 
-    fs::rename(&part, &target).ok()?;
+    writer.write_image_data(pixels).ok()?;
+    writer.finish().ok()?;
 
-    Some(Mirror { path: target, ratio: height as f32 / width as f32, upright })
+    fs::rename(&part, path).ok()
+}
+
+/// Removes the copies of wallpapers that are no longer on screen.
+pub fn keep(used: &[Fitted]) {
+    let used: Vec<&Path> = used.iter().flat_map(|copy| [Some(&copy.path), copy.mirror.as_ref()]).flatten().map(PathBuf::as_path).collect();
+
+    for entry in fs::read_dir(paths::cache("fitted")).into_iter().flatten().flatten() {
+        if !used.contains(&entry.path().as_path()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+
+    // from before there were copies for each screen
+    let _ = fs::remove_dir_all(paths::cache("mirrored"));
 }
 
 /// The program for the scenes on disk, which is where amane reads them from.
@@ -247,6 +288,23 @@ fn read_rules(text: &str) -> Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_as_large_as_the_screen_or_as_long_as_it_goes_on() {
+        let (screen, wide, long) = ((1920, 1080), (5760, 3240), (6000, 4000));
+
+        assert_eq!(needed(wide, screen, None), (1920, 1080));
+        assert_eq!(needed(long, screen, None), (1920, 1080));
+        assert_eq!(needed((800, 600), screen, None), (1920, 1080));
+
+        assert_eq!(needed(long, screen, Some(Along::Down)), (1920, 1280));
+        assert_eq!(needed(long, screen, Some(Along::Across)), (1920, 1080));
+        assert_eq!(needed((8000, 2000), screen, Some(Along::Across)), (4320, 1080));
+        assert_eq!(needed((8000, 2000), screen, Some(Along::Down)), (1920, 1080));
+
+        // and never longer than a graphics card can take
+        assert_eq!(needed((30_000, 2000), screen, Some(Along::Across)), (8192, 546));
+    }
 
     #[test]
     fn rules_are_found_unless_they_are_commented_out() {

@@ -25,6 +25,7 @@ pub mod pointer;
 pub mod processes;
 pub mod root;
 pub mod scenery;
+pub mod screens;
 pub mod session;
 pub mod snapshots;
 pub mod sound;

@@ -2,6 +2,7 @@
 
 mod commands;
 mod config;
+mod fit;
 mod fonts;
 mod i18n;
 mod panels;

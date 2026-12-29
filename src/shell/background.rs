@@ -13,7 +13,8 @@ use amane::{
 use crate::config::{Scene, Settings, Transition, Wallpaper, Way};
 use crate::paths;
 use crate::services::held::shared;
-use crate::services::scenery::{self, Mirror, Rules};
+use crate::services::scenery::{self, Along, Fitted, Rules};
+use crate::services::screens::{self, Screens};
 use crate::services::windows::{Compositor, compositor};
 use crate::services::workspaces;
 use crate::theme::{Scheme, Theme, alpha, luminance, mix};
@@ -26,7 +27,26 @@ struct Shown {
     file: PathBuf,
     /// The picture, or the still of the video.
     still: PathBuf,
-    mirror: Option<Mirror>,
+    along: Option<Along>,
+    /// The monitors there are copies for, and those copies. There are none of what cannot be read,
+    /// and none before they are made. Until then it is the picture itself that is shown.
+    screens: Screens,
+    copies: Vec<Fitted>,
+}
+
+impl Shown {
+    fn new(file: PathBuf, still: PathBuf, along: Option<Along>, screens: Screens, copy: impl Fn((u32, u32)) -> Option<Fitted>) -> Self {
+        let copies = screens.iter().map(|(_, size)| copy(*size)).collect::<Option<_>>().unwrap_or_default();
+
+        Self { file, still, along, screens, copies }
+    }
+
+    /// The copy for a monitor, and how many pixels that one is wide.
+    fn on(&self, monitor: &str) -> Option<(&Fitted, f32)> {
+        let (copy, (_, (width, _))) = self.copies.iter().zip(&self.screens).find(|(_, (name, _))| name == monitor)?;
+
+        Some((copy, *width as f32))
+    }
 }
 
 /// The picture on screen, the one it replaces, and how far along that is. The options are kept
@@ -48,7 +68,7 @@ impl Backdrop {
 
     /// Whether the picture is what is seen, and not a scene.
     pub fn is_picture(&self) -> bool {
-        self.options.draw && self.options.scene == Scene::Picture
+        seen(&self.options)
     }
 
     pub fn rules(&self) -> Rules {
@@ -89,6 +109,20 @@ fn upright(options: &Wallpaper) -> bool {
     }
 }
 
+fn along(options: &Wallpaper) -> Option<Along> {
+    options.endless.then(|| if upright(options) { Along::Down } else { Along::Across })
+}
+
+/// Whether the picture is what is seen, and not a scene.
+fn seen(options: &Wallpaper) -> bool {
+    options.draw && options.scene == Scene::Picture
+}
+
+/// The monitors that need copies of the picture.
+fn wanted(options: &Wallpaper, screens: &Screens) -> Screens {
+    if seen(options) { screens.clone() } else { Screens::new() }
+}
+
 fn options() -> (Wallpaper, bool) {
     let settings = Settings::read();
 
@@ -104,23 +138,46 @@ impl Service for Backdrop {
 
         let file = paths::expand(&options.path);
 
-        let current = Shown { still: scenery::still(&file), file, mirror: None };
+        let (still, along) = (scenery::still(&file), along(&options));
+
+        // most of the time they are there from the last time
+        let copy = |size| scenery::fitted(&still, size, along);
+
+        let mut current = Shown::new(file, still.clone(), along, wanted(&options, &screens::all()), copy);
+
+        // otherwise no monitor has one yet, and that is what gets them made
+        if current.copies.is_empty() {
+            current.screens.clear();
+        }
 
         Self { previous: current.clone(), current, progress: Animation::new(1.0), options, moving, rules: Rules::default() }
     }
 
     fn listen() {
-        const RULES: Duration = Duration::from_secs(3);
+        const LOOKS: Duration = Duration::from_secs(3);
 
         let mut looked: Option<Instant> = None;
+        let mut monitors = Vec::new();
+        let mut screens = Self::read().current.screens.clone();
 
         scenery::write_scenes();
 
         loop {
             let (options, moving) = options();
 
+            let known = crate::shell::monitors();
+
             // somebody may be writing them right now, so this goes on for as long as the shell runs
-            if looked.is_none_or(|at| at.elapsed() > RULES) {
+            if looked.is_none_or(|at| at.elapsed() > LOOKS) || monitors != known {
+                monitors = known;
+
+                let found = screens::all();
+
+                // with none of them on there is nobody to see it
+                if !found.is_empty() {
+                    screens = found;
+                }
+
                 let rules = scenery::rules();
 
                 if Self::read().rules != rules {
@@ -140,11 +197,10 @@ impl Service for Backdrop {
 
             let known = Self::read().current.clone();
 
-            // the reflection is another one
-            let turned = known.mirror.as_ref().is_some_and(|mirror| mirror.upright != upright(&options));
+            let wanted = wanted(&options, &screens);
 
-            if file != known.file || options.endless != known.mirror.is_some() || turned || !known.still.is_file() {
-                Self::turn(file, &options, moving);
+            if (&file, along(&options), &wanted) != (&known.file, known.along, &known.screens) || !known.still.is_file() {
+                Self::turn(file, &options, moving, wanted);
             }
 
             std::thread::sleep(Duration::from_millis(60));
@@ -154,41 +210,66 @@ impl Service for Backdrop {
 
 impl Backdrop {
     /// Gets a wallpaper ready and shows it. The slow part is done before anybody has to wait.
-    fn turn(file: PathBuf, options: &Wallpaper, moving: bool) {
+    fn turn(file: PathBuf, options: &Wallpaper, moving: bool, screens: Screens) {
+        thread_local! {
+            /// The last one that could not be read, which is not tried again and again.
+            static HOPELESS: RefCell<PathBuf> = RefCell::default();
+        }
+
         let still = scenery::take_still(&file);
+        let along = along(options);
 
-        // the change starts once the picture is ready, not while it is still being decoded
-        if still.is_file() && !Image::loaded(&still) {
+        let next = Shown::new(file, still.clone(), along, screens, |size| {
+            if let Some(copy) = scenery::fitted(&still, size, along) {
+                return Some(copy);
+            }
+
+            if HOPELESS.with_borrow(|hopeless| *hopeless == still) {
+                return None;
+            }
+
+            let copy = scenery::fit(&still, size, along);
+
+            HOPELESS.set(if copy.is_none() && still.is_file() { still.clone() } else { PathBuf::new() });
+
+            copy
+        });
+
+        // the change starts once the pictures are ready, not while they are still being decoded
+        let loaded = |path: &PathBuf| !path.is_file() || Image::loaded(path);
+
+        let shown: Vec<&PathBuf> = match next.copies.as_slice() {
+            [] => Vec::from([&next.still]),
+            copies => copies.iter().flat_map(|copy| [Some(&copy.path), copy.mirror.as_ref()]).flatten().collect(),
+        };
+
+        // all of them are asked, so that all of them are on their way
+        if seen(options) && shown.into_iter().filter(|path| !loaded(path)).count() > 0 {
             return;
         }
-
-        let mirror = if options.endless { scenery::mirrored(&still, upright(options)) } else { None };
-
-        if let Some(mirror) = &mirror
-            && !Image::loaded(&mirror.path)
-        {
-            return;
-        }
-
-        let next = Shown { file, still, mirror };
 
         let mut backdrop = Self::write();
 
         if next.still == backdrop.current.still {
-            // a picture that cannot be read stays what it is, instead of being tried forever
-            if next != backdrop.current {
-                backdrop.current = next;
+            if next == backdrop.current {
+                return;
             }
 
-            return;
+            backdrop.current = next;
+        } else {
+            backdrop.previous = std::mem::replace(&mut backdrop.current, next);
+
+            let still = !moving || options.transition == Transition::None;
+
+            backdrop.progress = progress(if still { 0 } else { 700 });
+            backdrop.progress.to(1.0);
         }
 
-        backdrop.previous = std::mem::replace(&mut backdrop.current, next);
+        let used = [&backdrop.previous, &backdrop.current].map(|shown| shown.copies.clone()).concat();
 
-        let still = !moving || options.transition == Transition::None;
+        drop(backdrop);
 
-        backdrop.progress = progress(if still { 0 } else { 700 });
-        backdrop.progress.to(1.0);
+        scenery::keep(&used);
     }
 }
 
@@ -287,26 +368,34 @@ pub fn sample(c: &Scheme, kind: Scene, size: (f32, f32)) -> Rectangle {
 }
 
 /// The picture over the whole screen. An endless one is a strip of the picture and its reflection
-/// in turns, seen through the screen.
-fn picture(shown: &Shown, (width, height): (f32, f32), travelled: f32) -> Rectangle {
-    let whole = Rectangle::new().width(width).height(height);
+/// in turns, seen through the screen. The size of a monitor is rounded, and a picture that is a part
+/// of a pixel off is a blur, so it only counts while the picture has to be moved.
+fn picture(shown: &Shown, monitor: &str, (width, height): (f32, f32), travelled: f32, rests: bool) -> Rectangle {
+    let whole = if rests {
+        Rectangle::new().width(Parent).height(Parent)
+    } else {
+        Rectangle::new().width(width).height(height)
+    };
 
-    let Some(mirror) = &shown.mirror else {
+    let Some((copy, pixels)) = shown.on(monitor) else {
         return whole.fill(Image::cover(&shown.still));
     };
 
-    let upright = mirror.upright;
+    let Some(mirror) = &copy.mirror else {
+        return whole.fill(Image::cover(&copy.path));
+    };
 
-    // along the way it is as long as the picture, or as the screen when that is longer
-    let (screen, long) =
-        if upright { (height, (width * mirror.ratio).max(height)) } else { (width, (height / mirror.ratio).max(width)) };
+    let upright = shown.along == Some(Along::Down);
 
-    let long = long.round();
-    let from = (travelled * screen).round();
+    let (screen, long) = if upright { (height, width * copy.ratio) } else { (width, height / copy.ratio) };
+
+    // it goes by whole pixels, between them it would be a blur
+    let dense = pixels / width;
+    let from = (travelled * screen * dense).round() / dense;
 
     // a picture that is on no window for one frame is dropped and has to be decoded again, which
     // leaves a hole on the way, so both of them stay in a corner under the rest
-    let mut pieces: Vec<Box<dyn Widget>> = [&shown.still, &mirror.path]
+    let mut pieces: Vec<Box<dyn Widget>> = [&copy.path, mirror]
         .into_iter()
         .map(|path| -> Box<dyn Widget> {
             Box::new(Rectangle::new().width(1.0).height(1.0).fill(Image::cover(path)))
@@ -316,7 +405,7 @@ fn picture(shown: &Shown, (width, height): (f32, f32), travelled: f32) -> Rectan
     let mut index = (from / long).floor();
 
     while index * long < from + screen {
-        let path = if index.rem_euclid(2.0) < 0.5 { &shown.still } else { &mirror.path };
+        let path = if index.rem_euclid(2.0) < 0.5 { &copy.path } else { mirror };
 
         let away = index * long - from;
 
@@ -351,10 +440,10 @@ fn drawn(c: &Scheme, backdrop: &Backdrop, monitor: &Monitor, moving: bool) -> Ve
     let progress = backdrop.progress.value();
 
     if progress < 1.0 {
-        layers.push(Box::new(picture(&backdrop.previous, size, travelled)));
+        layers.push(Box::new(picture(&backdrop.previous, &monitor.name, size, travelled, true)));
     }
 
-    let current = picture(&backdrop.current, size, travelled);
+    let current = picture(&backdrop.current, &monitor.name, size, travelled, progress >= 1.0);
 
     if progress >= 1.0 {
         layers.push(Box::new(current));
@@ -457,7 +546,9 @@ pub fn behind(monitor: &Monitor) -> LayerWindow {
     let size = (monitor.width as f32, monitor.height as f32);
 
     let copy = if options.scene == Scene::Picture {
-        Rectangle::new().width(size.0).height(size.1).fill(softened(Image::cover(&backdrop.current.still), options.blur))
+        let path = backdrop.current.on(&monitor.name).map_or(&backdrop.current.still, |(copy, _)| &copy.path);
+
+        Rectangle::new().width(size.0).height(size.1).fill(softened(Image::cover(path), options.blur))
     } else {
         scene(&c, options, size, 0.0, 0.0)
     };
