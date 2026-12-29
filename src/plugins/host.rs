@@ -1088,6 +1088,18 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_there_is_left_out() {
+        let host = host();
+        let lua = lua(&host, "");
+
+        let code = "local no, nothing = false; return amend4.ui.row { no and 'a', 'b', no and 'c', nothing and 'd', 'e' }";
+
+        let node = node::read(&lua.load(code).eval().unwrap(), Path::new("/"), &mut Vec::new()).unwrap();
+
+        assert_eq!(node.children.iter().map(|child| child.text.as_str()).collect::<Vec<_>>(), ["b", "e"]);
+    }
+
+    #[test]
     fn mistakes_are_told_in_one_line() {
         let host = host();
         let lua = lua(&host, "");

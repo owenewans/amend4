@@ -1,5 +1,6 @@
 //! What a plugin puts into its panel, taken out of the Lua tables it is written as.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mlua::{Error, Function, Table, Value};
@@ -165,13 +166,19 @@ fn piece(value: &Value, folder: &Path, actions: &mut Vec<Function>, depth: usize
         }
     }
 
-    // `cond and piece` leaves a false behind, which is simply not there
-    for index in 1..=table.raw_len() {
-        let child: Value = table.raw_get(index)?;
+    // `cond and piece` leaves a false behind, or a nil, where the length of the table may end
+    let mut children = BTreeMap::new();
 
-        if !matches!(child, Value::Nil | Value::Boolean(_)) {
-            node.children.push(piece(&child, folder, actions, depth + 1, left)?);
+    for pair in table.pairs::<Value, Value>() {
+        if let (Value::Integer(index), child) = pair?
+            && !matches!(child, Value::Boolean(_))
+        {
+            children.insert(index, child);
         }
+    }
+
+    for child in children.values() {
+        node.children.push(piece(child, folder, actions, depth + 1, left)?);
     }
 
     Ok(node)

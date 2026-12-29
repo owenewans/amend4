@@ -1,5 +1,7 @@
 //! Settings. Every change shows and is saved at once.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use amane::{
@@ -92,6 +94,11 @@ pub struct Shown {
 
 shared!(Shown);
 
+thread_local! {
+    /// The fields of plugins that hold their value already. A plugin can come while the window is open.
+    static FILLED: RefCell<HashSet<&'static str>> = RefCell::default();
+}
+
 impl Service for Shown {
     fn new() -> Self {
         Self { page: Page::Style, query: String::new(), corner: 0, leaving: String::new(), fonts: "" }
@@ -122,11 +129,7 @@ pub fn open() {
         TextInput::set_text(field, &value);
     }
 
-    for plugin in &Plugins::read().list {
-        for option in plugin.options.iter().filter(|option| option.kind == ChoiceKind::Text) {
-            TextInput::set_text(option_field(&plugin.name, &option.id), plugins::option(&plugin.name, option).as_str().unwrap_or(""));
-        }
-    }
+    FILLED.with_borrow_mut(HashSet::clear);
 
     let mut shown = Shown::write();
 
@@ -2173,7 +2176,13 @@ fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Vec<Part> 
             })
         }
         ChoiceKind::Text => {
-            pen.line("", &option.name, pen.input(option_field(plugin, &option.id), "", pen.beside(), move |text| set(json!(text))))
+            let field = option_field(plugin, &option.id);
+
+            if FILLED.with_borrow_mut(|filled| filled.insert(field)) {
+                TextInput::set_text(field, value.as_str().unwrap_or(""));
+            }
+
+            pen.line("", &option.name, pen.input(field, "", pen.beside(), move |text| set(json!(text))))
         }
         ChoiceKind::List(list) => {
             let list: Vec<(&'static str, &str)> = list.iter().map(|(value, label)| (keep(value), label.as_str())).collect();
