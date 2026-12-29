@@ -123,7 +123,7 @@ pub fn view(c: &Scheme) -> Rectangle {
 
     let padding = super::inset();
 
-    let tasks = ui::button(c, "resources tasks", None, t("Task manager", "Диспетчер задач"), Look::Tonal, || {
+    let tasks = ui::button_in(c, "resources tasks", None, t("Task manager", "Диспетчер задач"), Look::Tonal, INSIDE, || {
         crate::state::Panels::close();
         windows::tasks::open();
     });

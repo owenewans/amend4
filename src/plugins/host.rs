@@ -853,7 +853,15 @@ impl Host {
 
             let title = Some(text("title")).filter(|title| !title.is_empty()).unwrap_or_else(|| host.name.clone());
 
-            Note::new(&title, &text("text")).from(&host.name).symbol(icons::EXTENSION).aloud().send();
+            // it comes with the name and the sign the settings show for the plugin
+            let known = Plugins::read().list.iter().find(|plugin| plugin.name == host.name).map(|plugin| (plugin.title.clone(), plugin.icon.clone()));
+
+            let (from, sign) = known.unwrap_or_default();
+
+            let from = if from.is_empty() { host.name.clone() } else { from };
+            let sign = if let node::Icon::Symbol(symbol) = sign { symbol } else { String::from(icons::EXTENSION) };
+
+            Note::new(&title, &text("text")).from(&from).symbol(&sign).aloud().send();
 
             Ok(())
         });
@@ -862,6 +870,18 @@ impl Host {
             services::clipboard::Clips::copy_text(&text);
 
             Ok(())
+        });
+
+        give!("clipboard", |_host, _lua, _args: ()| {
+            Ok(held::<services::clipboard::Clips>().list.first().map(|clip| clip.text.clone()).filter(|text| !text.is_empty()))
+        });
+
+        give!("base64", |_host, lua, text: String| {
+            services::packed::base64(&text).map(|bytes| lua.create_string(bytes)).transpose()
+        });
+
+        give!("inflate", |_host, lua, bytes: mlua::String| {
+            services::packed::inflate(&bytes.as_bytes(), LONGEST).map(|bytes| lua.create_string(bytes)).transpose()
         });
 
         give!("quote", |_host, _lua, text: String| Ok(quote(&text)));
@@ -1135,6 +1155,12 @@ mod tests {
         let text: String = lua.load("return amend4.json.encode(amend4.json.decode('{\"list\":[1,2]}'))").eval().unwrap();
 
         assert_eq!(text, r#"{"list":[1,2]}"#);
+
+        // {"a":1} as the link of an app would hold it
+        let packed = "amend4.json.decode(amend4.inflate(amend4.base64('AAAAB3icq1ZKVLIyrAUACCoCCQ'):sub(5))).a";
+
+        assert_eq!(lua.load(format!("return {packed}")).eval::<i64>().unwrap(), 1);
+        assert!(lua.load("return amend4.base64('no *') == nil and amend4.inflate('nothing') == nil").eval::<bool>().unwrap());
 
         let nothing: bool = lua.load("return amend4.json.decode('{\"a\":null}').a == nil").eval().unwrap();
 

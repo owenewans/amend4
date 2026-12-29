@@ -507,6 +507,11 @@ pub fn set_dragged(id: &str, value: f32) {
     DRAGGED.set(Some((String::from(id), value, Instant::now())));
 }
 
+/// The value that was asked for is there already.
+pub fn let_go() {
+    DRAGGED.set(None);
+}
+
 pub fn dragged(id: &str) -> Option<f32> {
     DRAGGED.with_borrow(|dragged| {
         let (name, value, at) = dragged.as_ref()?;

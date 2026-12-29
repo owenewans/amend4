@@ -85,7 +85,7 @@ pub fn variant_name(variant: Variant) -> &'static str {
 
 /// The colours found in the wallpaper, to build the palette from one of them.
 pub fn seeds(place: &str) -> Option<Row> {
-    const SIZE: f32 = 40.0;
+    const SIZE: f32 = 36.0;
 
     let theme = Theme::read();
     let chosen = Settings::read().config.theme.clone();
@@ -106,7 +106,7 @@ pub fn seeds(place: &str) -> Option<Row> {
 
         let form = if selected { Form::Cookie(9) } else { Form::Circle };
 
-        let size = 30.0 + 8.0 * part + 2.0 * ui::motion::hover(&id);
+        let size = 28.0 + 6.0 * part + 2.0 * ui::motion::hover(&id);
 
         let ink = if luminance(color) > 0.35 { Color::BLACK } else { Color::WHITE };
 
@@ -141,7 +141,7 @@ pub fn swatches(c: &Scheme, place: &str, most: f32) -> Row {
 
     // smaller in a narrow window, so that none of them is cut off
     let whole = (most / count).clamp(24.0, 40.0);
-    let gap = ((most - count * whole) / (count - 1.0)).clamp(0.0, 8.0);
+    let gap = ((most - count * whole) / (count - 1.0)).clamp(0.0, 4.0);
 
     let mut row: Items = Vec::new();
 
@@ -196,18 +196,32 @@ const FOUND: f32 = 206.0;
 const INPUT: &str = "wallhaven";
 const LIST: &str = "online wallpapers";
 
+/// How many pictures of at least this width stand beside each other.
+fn columns(inside: f32, least: f32) -> f32 {
+    ((inside + GAP) / (least + GAP)).floor().max(2.0)
+}
+
+/// The largest width up to this that both kinds of pictures fill to the last pixel.
+fn across(most: f32) -> f32 {
+    let mut inside = most.floor();
+
+    while inside > 100.0 && [OWN, FOUND].iter().any(|least| (inside + GAP) % columns(inside, *least) != 0.0) {
+        inside -= 1.0;
+    }
+
+    inside
+}
+
 pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
     let settings = Settings::read();
     let source = Picker::read().source;
 
-    let width = (screen - 80.0).min(1160.0);
     let padding = super::inset();
-    let inside = width - padding * 2.0;
+    let inside = across((screen - 80.0).min(1160.0) - padding * 2.0);
+    let width = inside + padding * 2.0;
 
-    let least = if source == Source::Online { FOUND } else { OWN };
-
-    let columns = ((inside + GAP) / (least + GAP)).floor().max(2.0);
-    let tile_width = ((inside - GAP * (columns - 1.0)) / columns).floor();
+    let columns = columns(inside, if source == Source::Online { FOUND } else { OWN });
+    let tile_width = (inside + GAP) / columns - GAP;
     let tile_height = (tile_width * 0.5625).floor();
 
     let tabs = ui::segmented(
@@ -414,28 +428,44 @@ fn local(c: &Scheme, path: &PathBuf, current: &str, favourites: &[String], size:
 
 /// Searches to begin with, as many as fit beside each other.
 fn topics(c: &Scheme, chosen: &str, inside: f32) -> Row {
-    const GAP: f32 = 8.0;
+    const GAP: f32 = 2.0;
+    const SIDE: f32 = 12.0;
 
-    let mut row: Items = Vec::new();
-    let mut taken = 0.0;
+    let wide = |(english, russian, _): &(&'static str, &'static str, &'static str)| ui::width_of(&strong(t(english, russian), BODY, c.on_surface)) + SIDE * 2.0;
 
-    for (english, russian, query) in TOPICS {
-        let choice = ui::choice(c, &format!("topic {english}"), t(english, russian), chosen == query, move || {
+    // as many as fit
+    let mut taken = -GAP;
+
+    let topics: Vec<_> = TOPICS
+        .iter()
+        .take_while(|topic| {
+            taken += wide(topic) + GAP;
+
+            taken <= inside
+        })
+        .collect();
+
+    // and they go from one side to the other, like the pictures under them
+    let used: f32 = topics.iter().map(|topic| wide(topic) + GAP).sum::<f32>() - GAP;
+    let more = ((inside - used) / topics.len().max(1) as f32).max(0.0);
+
+    let last = topics.len().saturating_sub(1);
+
+    let row = topics.into_iter().enumerate().map(|(index, topic)| {
+        let (english, russian, query) = *topic;
+
+        let ends = (index == 0, index == last);
+
+        let choice = ui::choice_in(c, &format!("topic {english}"), t(english, russian), chosen == query, wide(topic) + more, ends, move || {
             TextInput::set_text(INPUT, "");
 
             Search::start(query);
         });
 
-        taken += ui::width_of(&choice) + GAP;
+        Box::new(choice) as Box<dyn Widget>
+    });
 
-        if taken - GAP > inside {
-            break;
-        }
-
-        row.push(Box::new(choice));
-    }
-
-    Row::new(row).gap(GAP).height(TOPIC)
+    Row::new(row.collect()).gap(GAP).height(TOPIC)
 }
 
 /// A picture that was found. It is only drawn when it is in sight or close to it, what is on no
@@ -535,4 +565,19 @@ fn online(c: &Scheme, current: &str, size: (f32, f32), columns: usize, (width, h
         ])
         .gap(10.0),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_end_where_the_panel_does() {
+        for most in [1136.0, 856.4, 700.0, 1016.0] {
+            let inside = across(most);
+
+            assert!(inside <= most && inside > most - 40.0, "{most}: {inside}");
+            assert!([OWN, FOUND].iter().all(|least| ((inside + GAP) / columns(inside, *least)).fract() == 0.0));
+        }
+    }
 }

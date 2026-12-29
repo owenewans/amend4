@@ -13,11 +13,15 @@ pub mod files;
 pub mod held;
 pub mod frames;
 pub mod glyph;
+pub mod kdl;
 pub mod layout;
 pub mod marks;
 pub mod movie;
 pub mod network;
+pub mod niri;
 pub mod notify;
+pub mod overview;
+pub mod packed;
 pub mod password;
 pub mod places;
 pub mod player;
@@ -43,6 +47,7 @@ pub mod web;
 pub mod windows;
 pub mod workspaces;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
 use std::os::unix::process::CommandExt;
@@ -150,7 +155,57 @@ pub fn window_name(apps: &Apps, app_id: &str, title: &str) -> String {
     app_name(apps, app_id).unwrap_or_else(|| String::from(app_id))
 }
 
-fn find_app<'a>(apps: &'a Apps, app_id: &str) -> Option<&'a amane::DesktopApp> {
+/// The words every installed program answers to, and what was found with them. The dock and the
+/// task manager ask for the same few names again in every frame.
+struct Index {
+    /// Where the list was that this was made from. A new list is somewhere else.
+    list: (*const DesktopApp, usize),
+    since: Instant,
+    /// The place in the list, and in small letters the icon, the program and the name.
+    words: Vec<(usize, [String; 3])>,
+    found: HashMap<String, Option<usize>>,
+}
+
+impl Index {
+    /// An icon can also turn up later, so nothing is believed for longer than this.
+    const LASTS: Duration = Duration::from_secs(60);
+
+    fn new(apps: &[DesktopApp]) -> Self {
+        let program = |exec: &str| {
+            let first = exec.split_whitespace().next().unwrap_or("");
+
+            first.rsplit('/').next().unwrap_or("").to_lowercase()
+        };
+
+        let words = apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| icon_of(app).is_some())
+            .map(|(index, app)| (index, [app.icon().unwrap_or("").to_lowercase(), program(app.exec()), app.name().to_lowercase()]))
+            .collect();
+
+        Self { list: (apps.as_ptr(), apps.len()), since: Instant::now(), words, found: HashMap::new() }
+    }
+
+    fn fits(&self, apps: &[DesktopApp]) -> bool {
+        self.list == (apps.as_ptr(), apps.len()) && self.since.elapsed() < Self::LASTS
+    }
+
+    fn find(&mut self, app_id: &str) -> Option<usize> {
+        if let Some(known) = self.found.get(app_id) {
+            return *known;
+        }
+
+        let found = best(&self.words, app_id);
+
+        self.found.insert(String::from(app_id), found);
+
+        found
+    }
+}
+
+/// The program that answers best to a name.
+fn best(words: &[(usize, [String; 3])], app_id: &str) -> Option<usize> {
     let wanted = app_id.to_lowercase();
 
     if wanted.is_empty() {
@@ -160,34 +215,40 @@ fn find_app<'a>(apps: &'a Apps, app_id: &str) -> Option<&'a amane::DesktopApp> {
     // com.example.Editor also answers to "editor"
     let short = wanted.rsplit('.').next().unwrap_or(&wanted);
 
-    let program = |exec: &str| {
-        let first = exec.split_whitespace().next().unwrap_or("");
-
-        first.rsplit('/').next().unwrap_or("").to_lowercase()
+    let rank = |[icon, program, name]: &[String; 3]| match () {
+        () if *icon == wanted => 5,
+        () if *program == wanted => 4,
+        () if *name == wanted => 3,
+        () if icon == short || program == short => 2,
+        () if name == short => 1,
+        () => 0,
     };
 
-    let rank = |app: &amane::DesktopApp| {
-        let icon = app.icon().unwrap_or("").to_lowercase();
-        let name = app.name().to_lowercase();
-
-        match () {
-            () if icon == wanted => 5,
-            () if program(app.exec()) == wanted => 4,
-            () if name == wanted => 3,
-            () if icon == short || program(app.exec()) == short => 2,
-            () if name == short => 1,
-            () => 0,
-        }
-    };
-
-    apps.list()
+    words
         .iter()
-        .filter(|app| icon_of(app).is_some())
-        .map(|app| (rank(app), app))
-        .filter(|(rank, _)| *rank > 0)
+        .map(|(index, words)| (rank(words), words[2].len(), *index))
+        .filter(|(rank, ..)| *rank > 0)
         // foot and "Foot Server" run the same program; the plain one has the shorter name
-        .max_by_key(|(rank, app)| (*rank, std::cmp::Reverse(app.name().len())))
-        .map(|(_, app)| app)
+        .max_by_key(|(rank, long, _)| (*rank, std::cmp::Reverse(*long)))
+        .map(|(.., index)| index)
+}
+
+fn find_app<'a>(apps: &'a Apps, app_id: &str) -> Option<&'a DesktopApp> {
+    thread_local! {
+        static INDEX: RefCell<Option<Index>> = const { RefCell::new(None) };
+    }
+
+    let list = apps.list();
+
+    let place = INDEX.with_borrow_mut(|index| {
+        if !index.as_ref().is_some_and(|index| index.fits(list)) {
+            *index = Some(Index::new(list));
+        }
+
+        index.as_mut()?.find(app_id)
+    });
+
+    list.get(place?)
 }
 
 /// Starts a program that lives on by itself. What it prints stays out of the terminal the shell was
@@ -253,6 +314,22 @@ pub fn describe_notifications() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_window_finds_its_program() {
+        let words = |icon: &str, program: &str, name: &str| [icon, program, name].map(String::from);
+
+        let known = [
+            (0, words("foot", "footclient", "foot client")),
+            (2, words("foot", "foot", "foot")),
+            (3, words("org.example.editor", "gedit", "text editor")),
+            (7, words("browser", "chrome", "web")),
+        ];
+
+        let found = ["foot", "Foot", "org.example.Editor", "com.other.gedit", "Web", "nothing", ""].map(|name| super::best(&known, name));
+
+        assert_eq!(found, [Some(2), Some(2), Some(3), Some(3), Some(7), None, None]);
+    }
+
     #[test]
     fn quoting_survives_quotes() {
         assert_eq!(super::quote("it's $HOME"), r"'it'\''s $HOME'");

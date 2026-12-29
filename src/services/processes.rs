@@ -38,6 +38,8 @@ pub struct Card {
 #[derive(Default)]
 pub struct Processes {
     pub list: Vec<Process>,
+    /// Which reading this is, so what is worked out from the list is only worked out once.
+    pub round: u64,
     pub card: Option<Card>,
     pub card_history: VecDeque<f32>,
 }
@@ -94,6 +96,8 @@ impl Service for Processes {
                 }
 
                 (processes.list, processes.card) = (list, card);
+
+                processes.round += 1;
             }
 
             std::thread::sleep(Duration::from_millis(1500));

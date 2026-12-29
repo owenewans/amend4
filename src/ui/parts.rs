@@ -106,6 +106,7 @@ pub fn tap_with(rectangle: Rectangle, id: &str, action: impl Fn(Button) + 'stati
     let (hovered, held) = (String::from(id), String::from(id));
 
     rectangle
+        .name(id)
         .cursor(Pointer)
         .on_hover(move |inside| motion::set_hovered(&hovered, inside))
         .on_drag(move |_| motion::press(&held))
@@ -130,8 +131,8 @@ pub fn joined(rectangle: Rectangle, (first, last): (bool, bool), outer: f32, inn
 
 /// Rows that belong together: a small gap between them, and round corners only around the group.
 pub fn rows(list: Vec<Rectangle>) -> Column {
-    const OUTER: f32 = 20.0;
-    const INNER: f32 = 6.0;
+    const OUTER: f32 = ROUND.0;
+    const INNER: f32 = ROUND.1;
 
     let last = list.len().saturating_sub(1);
 
@@ -147,6 +148,9 @@ pub fn rows(list: Vec<Rectangle>) -> Column {
 }
 
 pub const ROW_GAP: f32 = 3.0;
+
+/// The corners at the ends of a group of rows, and between them.
+pub const ROUND: (f32, f32) = (20.0, 6.0);
 
 /// A list whose rows move to their new places when it changes, and fade in when they are new.
 pub struct Sliding {
@@ -280,6 +284,19 @@ pub fn button(
     look: Look,
     action: impl Fn() + 'static,
 ) -> Rectangle {
+    button_in(c, id, name, label, look, 0.0, action)
+}
+
+/// The same, and at least this wide.
+pub fn button_in(
+    c: &Scheme,
+    id: &str,
+    name: Option<&str>,
+    label: impl Into<String>,
+    look: Look,
+    least: f32,
+    action: impl Fn() + 'static,
+) -> Rectangle {
     let (fill, ink) = look.colors(c);
 
     let label = strong(label, BODY, ink);
@@ -297,7 +314,7 @@ pub fn button(
     row.push(Box::new(label));
 
     let button = Rectangle::new()
-        .width(width)
+        .width(width.max(least))
         .height(BUTTON)
         .radius(squeezed(id, BUTTON / 2.0, 10.0))
         .fill(lit(id, fill, ink))
@@ -309,19 +326,38 @@ pub fn button(
 
 /// One of several choices that do not fit on a line together.
 pub fn choice(c: &Scheme, id: &str, label: &str, chosen: bool, action: impl Fn() + 'static) -> Rectangle {
+    let wide = width_of(&strong(label, BODY, c.on_surface)) + 32.0;
+
+    choice_in(c, id, label, chosen, wide, (true, true), action)
+}
+
+/// The same in a row where they are one piece, told whether it is the first and the last there.
+pub fn choice_in(
+    c: &Scheme,
+    id: &str,
+    label: &str,
+    chosen: bool,
+    width: f32,
+    ends: (bool, bool),
+    action: impl Fn() + 'static,
+) -> Rectangle {
     let square = motion::spring(format!("choice {id}"), if chosen { 1.0 } else { 0.0 });
 
     let (fill, ink) = if chosen { (c.primary, c.on_primary) } else { (c.surface_container_highest, c.on_surface_variant) };
 
-    let label = strong(label, BODY, ink);
-
     let button = Rectangle::new()
-        .width(width_of(&label) + 32.0)
+        .width(width)
         .height(36.0)
-        .radius(squeezed(id, 18.0 - 7.0 * square, 8.0))
         .fill(lit(id, fill, ink))
         .align_child(Center, Center)
-        .child(label);
+        .child(strong(label, BODY, ink));
+
+    // on its own the chosen one is less round than the others, and in a row it is the round one
+    let button = if ends == (true, true) {
+        button.radius(squeezed(id, 18.0 - 7.0 * square, 8.0))
+    } else {
+        joined(button, ends, 18.0, squeezed(id, 6.0 + 12.0 * square, 4.0))
+    };
 
     tap(button, id, action)
 }
@@ -642,20 +678,25 @@ pub fn spread(left: impl Widget + 'static, right: impl Widget + 'static) -> Row 
 }
 
 pub fn field(c: &Scheme, name: Option<&str>, width: impl Into<Size>, height: f32, input: TextInput) -> Rectangle {
+    const PAD: f32 = 18.0;
+
     let mut row: Items = Vec::new();
 
     if let Some(name) = name {
         row.push(Box::new(icon(name, 22.0, c.on_surface_variant)));
     }
 
-    row.push(Box::new(input.size(BODY).color(c.on_surface)));
+    // all of the box can be pressed, and not only the line of letters in it
+    let input = input.size(BODY).color(c.on_surface).reach(PAD, ((height - BODY * 1.3) / 2.0).max(0.0).floor());
+
+    row.push(Box::new(input));
 
     Rectangle::new()
         .width(width)
         .height(height)
         .radius(Full)
         .fill(c.surface_container_highest)
-        .padding(Padding { top: 0.0, right: 18.0, bottom: 0.0, left: 18.0 })
+        .padding(Padding { top: 0.0, right: PAD, bottom: 0.0, left: PAD })
         .align_child(Start, Center)
         .child(Row::new(row).width(Parent).gap(12.0).align(Center))
 }

@@ -1,6 +1,6 @@
 //! Settings. Every change shows and is saved at once.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -11,8 +11,8 @@ use amane::{
 use serde_json::json;
 
 use crate::config::{
-    BarStyle, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, LauncherLook, LayoutSign, LevelLook, LoadStyle, Mode,
-    Numerals, Pace, Scene, Settings, Side, Sound, Transition, Wall, Wallpaper, Way, keep,
+    BarStyle, Behind, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, LauncherLook, LayoutSign, LevelLook, LoadStyle, Mode,
+    Numerals, Pace, SCALES, Scene, Settings, Side, Sound, Transition, Wall, Wallpaper, Way, keep, scale, set_scale,
 };
 use crate::fonts::EmojiFont;
 use crate::i18n::t;
@@ -23,13 +23,13 @@ use crate::services::clipboard::Clips;
 use crate::services::held::shared;
 use crate::services::notify::Note;
 use crate::services::wallpapers::random;
-use crate::services::windows::{Compositor, compositor};
-use crate::services::{emoji, quote, scenery, sound, start};
+use crate::services::windows::{self, Compositor, compositor};
+use crate::services::{emoji, niri, quote, scenery, sound, start};
 use crate::shell::background::{self, Backdrop};
 use crate::shell::{arrange, bar, desktop, frame, level};
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::{SCHEMES, Scheme, Theme, alpha, mix, parse_hex, ready_made};
-use crate::ui::motion::{QUICK, glide, spring};
+use crate::ui::motion::{self, QUICK, glide, spring};
 use crate::ui::{
     self, BODY, Items, Look, SMALL, digits, icon, icons, line_icon, lit, segmented, squeezed, strong, surface, switch, tap, text,
     width_of,
@@ -88,6 +88,8 @@ pub struct Shown {
     corner: usize,
     /// The plugin that is about to be deleted.
     leaving: String,
+    /// Why niri could not be told about the wallpaper.
+    trouble: String,
     /// The setting whose list of fonts is open.
     fonts: &'static str,
 }
@@ -97,17 +99,24 @@ shared!(Shown);
 thread_local! {
     /// The fields of plugins that hold their value already. A plugin can come while the window is open.
     static FILLED: RefCell<HashSet<&'static str>> = RefCell::default();
+
+    /// The size of everything that is being chosen, until it is let go.
+    static SIZE: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 impl Service for Shown {
     fn new() -> Self {
-        Self { page: Page::Style, query: String::new(), corner: 0, leaving: String::new(), fonts: "" }
+        Self { page: Page::Style, query: String::new(), corner: 0, leaving: String::new(), trouble: String::new(), fonts: "" }
     }
 
     fn listen() {}
 }
 
 pub fn open() {
+    if windows::raise(NAME, "amend4-settings") {
+        return;
+    }
+
     let settings = Settings::read();
     let config = &settings.config;
 
@@ -135,6 +144,7 @@ pub fn open() {
 
     shown.query.clear();
     shown.leaving.clear();
+    shown.trouble.clear();
 
     drop(shown);
 
@@ -635,7 +645,7 @@ fn modes(pen: Pen, mode: Mode) -> Part {
 
     let c = pen.c;
 
-    let each = ((pen.width - PAD * 2.0 - 8.0) / 2.0).floor();
+    let each = ((pen.width - PAD * 2.0 - 3.0) / 2.0).floor();
 
     let buttons = [(Mode::Light, icons::LIGHT_MODE, t("Light", "Светлая")), (Mode::Dark, icons::DARK_MODE, t("Dark", "Тёмная"))].map(
         |(known, symbol, name)| {
@@ -649,10 +659,12 @@ fn modes(pen: Pen, mode: Mode) -> Part {
             let button = Rectangle::new()
                 .width(each)
                 .height(TALL)
-                .radius(squeezed(&id, 16.0 + 20.0 * shape, 12.0))
                 .fill(lit(&id, mix(c.surface_container_highest, c.primary, part), ink))
                 .align_child(Center, Center)
                 .child(Row::new(children![icon(symbol, 26.0, ink), strong(name, BODY, ink)]).gap(12.0).align(Center));
+
+            let ends = (known == Mode::Light, known == Mode::Dark);
+            let button = ui::joined(button, ends, 36.0, squeezed(&id, 8.0 + 28.0 * shape, 8.0));
 
             Box::new(tap(button, &id, move || Settings::change(|config| config.theme.mode = known))) as Box<dyn Widget>
         },
@@ -660,8 +672,78 @@ fn modes(pen: Pen, mode: Mode) -> Part {
 
     Part {
         words: String::from(t("Theme dark light", "Тема тёмная светлая")),
-        body: pen.cell(TALL + PAD * 2.0).child(Row::new(Vec::from(buttons)).gap(8.0)),
+        body: pen.cell(TALL + PAD * 2.0).child(Row::new(Vec::from(buttons)).gap(3.0)),
     }
+}
+
+/// How large everything is. What is moved would grow and shrink under the pointer, so it only does
+/// once the handle is let go.
+fn size(pen: Pen) -> Part {
+    const NUMBER: f32 = 58.0;
+    const BUTTON: f32 = 36.0;
+    const STEP: f32 = 0.05;
+
+    let c = pen.c;
+
+    // more would hardly leave room for the settings
+    let (least, most) = (SCALES.0, 2.0);
+
+    let now = scale();
+    let shown = SIZE.get().unwrap_or(now);
+
+    let step = |id: &str, symbol: &str, by: f32| {
+        ui::icon_button(c, id, symbol, BUTTON, Look::Tonal, move || {
+            // to the next whole step, wherever it was
+            let steps = scale() / STEP;
+            let next = if by > 0.0 { (steps + 0.01).floor() + 1.0 } else { (steps - 0.01).ceil() - 1.0 };
+
+            set_scale((next * STEP).clamp(least, most));
+        })
+    };
+
+    let long = ((pen.width - PAD * 2.0) * 0.4).clamp(120.0, 260.0);
+
+    let track = ui::Track {
+        height: 16.0,
+        front: c.primary,
+        back: c.surface_container_highest,
+        symbol: None,
+        wave: None,
+        wheel: false,
+    };
+
+    let slider = ui::slider_with("scale", (shown - least) / (most - least), long, track, move |part| {
+        SIZE.set(Some(((least + part * (most - least)) / STEP).round() * STEP));
+    })
+    .on_release(|| {
+        if let Some(scale) = SIZE.take() {
+            motion::let_go();
+
+            set_scale(scale);
+        }
+    });
+
+    let number = Rectangle::new().width(NUMBER).height(20.0).align_child(End, Center).child(strong(
+        format!("{:.0}%", shown * 100.0),
+        BODY,
+        c.on_surface_variant,
+    ));
+
+    let control = Rectangle::new().width(BUTTON * 2.0 + long + NUMBER + 20.0).height(40.0).align_child(Start, Center).child(
+        Row::new(children![
+            step("scale less", icons::REMOVE, -STEP),
+            ui::space(10.0, 1.0),
+            slider,
+            ui::space(10.0, 1.0),
+            step("scale more", icons::ADD, STEP),
+            number
+        ])
+        .align(Center),
+    );
+
+    let part = pen.line(icons::FORMAT_SIZE, t("Interface", "Интерфейс"), control);
+
+    Part { words: String::from(t("Interface size scale zoom", "Размер интерфейса масштаб")), ..part }
 }
 
 fn style(pen: Pen) -> Vec<Section> {
@@ -772,6 +854,7 @@ fn style(pen: Pen) -> Vec<Section> {
 
     let mut sections = vec![
         section("", vec![picture(pen, &wallpaper.path), scenes]),
+        section(t("Size", "Размер"), vec![size(pen)]),
         section(t("Colors", "Цвета"), colors),
         section(t("Wallpaper", "Обои"), vec![
             pen.line(
@@ -824,21 +907,29 @@ fn style(pen: Pen) -> Vec<Section> {
     ];
 
     if compositor() == Compositor::Niri {
-        sections.insert(4, section(t("niri overview", "Обзор niri"), overview(pen, wallpaper)));
+        sections.insert(5, section(t("niri overview", "Обзор niri"), overview(pen, wallpaper)));
     }
 
     sections
 }
 
-/// The blurred copy behind the workspaces, and the lines the configuration of niri needs for it.
+/// What the wallpaper does in the overview, and what niri has to know about that.
 fn overview(pen: Pen, wallpaper: &Wallpaper) -> Vec<Part> {
-    let rules = Backdrop::read().rules();
+    let kinds = [
+        (Some(Behind::Still), t("Still", "Стоят")),
+        (Some(Behind::Zooms), t("Zooms", "Отдаляются")),
+        (Some(Behind::Blurred), t("Blurred", "Размыты")),
+        (None, t("Off", "Нет")),
+    ];
 
-    let mut rows = vec![pen.toggle("backdrop", icons::WALLPAPER, t("Wallpaper behind the workspaces", "Обои за столами"), wallpaper.backdrop, |config, on| {
-        config.wallpaper.backdrop = on;
+    let chosen = wallpaper.backdrop.then_some(wallpaper.behind);
+
+    let mut rows = vec![pen.pick("behind", icons::WALLPAPER, t("Wallpaper behind the workspaces", "Обои за столами"), &kinds, chosen, |config, behind| {
+        config.wallpaper.backdrop = behind.is_some();
+        config.wallpaper.behind = behind.unwrap_or(config.wallpaper.behind);
     })];
 
-    if wallpaper.backdrop {
+    if chosen == Some(Behind::Blurred) {
         rows.push(pen.percent("backdrop blur", icons::BLUR_ON, t("Blur", "Размытие"), wallpaper.blur.min(100), 0, |config, blur| {
             config.wallpaper.blur = blur;
         }));
@@ -848,27 +939,35 @@ fn overview(pen: Pen, wallpaper: &Wallpaper) -> Vec<Part> {
         }));
     }
 
-    let mut copied = |id: &'static str, symbol: &str, name: &str, place: &str, there: bool, lines: &'static str| {
-        let control = if there {
-            ui::boxed(40.0, 40.0, icon(icons::CHECK_CIRCLE, 24.0, pen.c.primary))
-        } else {
-            ui::button(pen.c, id, Some(icons::CONTENT_COPY), t("Copy", "Копировать"), Look::Tonal, move || Clips::copy_text(lines))
-        };
+    if chosen.is_none() && !wallpaper.endless {
+        return rows;
+    }
 
-        rows.push(pen.detailed(symbol, name, place, control));
+    let trouble = Shown::read().trouble.clone();
+
+    let (detail, control) = if Backdrop::read().rules().suit(wallpaper) {
+        (String::from("amend4.kdl"), ui::boxed(40.0, 40.0, icon(icons::CHECK_CIRCLE, 24.0, pen.c.primary)))
+    } else if trouble.is_empty() {
+        (String::from("amend4.kdl"), ui::button(pen.c, "niri set up", Some(icons::CONSTRUCTION), t("Set up", "Настроить"), Look::Tonal, tell_niri))
+    } else {
+        // then somebody has to do it by hand
+        let lines = niri::lines(wallpaper);
+
+        (trouble, ui::button(pen.c, "niri copy", Some(icons::CONTENT_COPY), t("Copy", "Копировать"), Look::Tonal, move || Clips::copy_text(&lines)))
     };
 
-    if wallpaper.backdrop {
-        copied("copy rule", icons::TERMINAL, t("Rule for the backdrop", "Правило для подложки"), "config.kdl", rules.backdrop, scenery::RULE);
-    }
-
-    if wallpaper.endless {
-        let name = t("Transparent workspaces", "Прозрачные столы");
-
-        copied("copy clear", icons::OPACITY, name, "config.kdl, layout { }", rules.clear, scenery::CLEAR);
-    }
+    rows.push(pen.detailed(icons::TERMINAL, t("niri config", "Конфиг niri"), &detail, control));
 
     rows
+}
+
+/// niri is asked whether it takes our lines, which can take a moment.
+fn tell_niri() {
+    std::thread::spawn(|| {
+        let trouble = Backdrop::set_up().err().unwrap_or_default();
+
+        Shown::write().trouble = trouble;
+    });
 }
 
 /// A scheme with its three colours in front of its name.
@@ -2210,8 +2309,6 @@ fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Vec<Part> 
 fn general(pen: Pen) -> Vec<Section> {
     use crate::services::weather::{State, Weather};
 
-    let c = pen.c;
-
     let settings = Settings::read();
     let config = &settings.config;
 
@@ -2305,18 +2402,6 @@ fn general(pen: Pen) -> Vec<Section> {
             ),
         ]),
         section(t("System", "Система"), vec![
-            pen.detailed(
-                icons::FORMAT_SIZE,
-                t("Size", "Размер"),
-                t("After a restart", "После перезапуска"),
-                segmented(
-                    c,
-                    "scale",
-                    &[(0.9, "90%"), (1.0, "100%"), (1.15, "115%"), (1.3, "130%")].map(|(scale, name)| (scale, String::from(name))),
-                    config.scale,
-                    |scale: f32| Settings::change(|config| config.scale = scale),
-                ),
-            ),
             pen.fact(icons::INFO, "amend4", env!("CARGO_PKG_VERSION")),
         ]),
     ]

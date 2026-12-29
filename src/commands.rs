@@ -2,7 +2,7 @@
 
 use amane::{App, Audio, Brightness, Notifications};
 
-use crate::config::{Mode, Settings};
+use crate::config::{self, Mode, Settings};
 use crate::panels::{control, launcher, switcher};
 use crate::plugins;
 use crate::restart;
@@ -346,6 +346,28 @@ pub const COMMANDS: &[Command] = &[
                 ok()
             }
             name => plugins::command(name, &words[1..]),
+        },
+    },
+    Command {
+        name: "scale",
+        usage: "scale [120|+10|-10]",
+        does: "print or set how large everything is, in percent",
+        run: |words| {
+            let now = (config::scale() * 100.0).round();
+
+            let word = first(words);
+
+            if word.is_empty() {
+                return now.to_string();
+            }
+
+            let Ok(number) = word.trim_start_matches('+').parse::<f32>() else {
+                return String::from("usage: scale [120|+10|-10]");
+            };
+
+            config::set_scale(if word.starts_with(['+', '-']) { now + number } else { number } / 100.0);
+
+            ok()
         },
     },
     Command {

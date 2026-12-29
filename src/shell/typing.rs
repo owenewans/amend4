@@ -3,40 +3,13 @@
 //! No window has the keyboard there, so a pixel that nobody can see takes it. The keys niri itself
 //! uses in the overview are handed back to it.
 
-use amane::{Key, Keyboard, Layer, LayerWindow, Monitor, Rectangle, Service, Zone};
+use amane::{Key, Keyboard, Layer, LayerWindow, Monitor, Rectangle, Zone};
 
 use crate::config::Settings;
 use crate::panels::launcher;
-use crate::services::held::shared;
+use crate::services::overview::Overview;
 use crate::services::windows::{Compositor, compositor};
 use crate::state::{Panel, Panels, focused_output};
-
-#[derive(Default)]
-pub struct Overview {
-    open: bool,
-}
-
-shared!(Overview);
-
-impl Service for Overview {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn listen() {
-        if compositor() != Compositor::Niri {
-            return;
-        }
-
-        for event in amane::lines("niri msg -j event-stream") {
-            if event.starts_with("{\"OverviewOpenedOrClosed\"") {
-                Self::write().open = event.contains("true");
-            }
-        }
-
-        panic!("the compositor's event stream ended");
-    }
-}
 
 /// Leaves the overview, once something has been chosen that opens in front of it.
 pub fn leave_overview() {

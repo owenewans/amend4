@@ -11,6 +11,7 @@ use super::{Event, Plugins, send};
 use crate::config::keep;
 use crate::panels::inset;
 use crate::theme::{Scheme, parse_hex};
+use crate::ui::motion::{self, STEADY, glide};
 use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icon, icons, lit, shapes, squeezed, strong, surface, tap, text, width_of};
 
 const GAP: f32 = 10.0;
@@ -384,7 +385,29 @@ fn entry(place: Place, node: &Node) -> Rectangle {
         room -= 24.0 + 12.0;
     }
 
-    let ends: Items = node.children.iter().map(|child| draw(place.within(room / 2.0), child)).collect();
+    let id = place.id(node);
+    let over = format!("{id} over");
+
+    let near = glide(format!("{id} near"), if motion::is_over(&over) { 1.0 } else { 0.0 }, STEADY);
+
+    // what comes with the pointer pushes the words aside
+    let ends: Items = node
+        .children
+        .iter()
+        .filter(|child| !child.hover || near > 0.0)
+        .map(|child| {
+            let end = draw(place.within(room / 2.0), child);
+
+            if !child.hover {
+                return end;
+            }
+
+            let (wide, tall) = (width_of(&*end), ui::height_of(&*end));
+
+            Box::new(Rectangle::new().width((wide * near).round()).height(tall).clip().opacity(near).child(Row::new(vec![end])))
+        })
+        .collect();
+
     let taken: f32 = ends.iter().map(|end| width_of(&**end) + 12.0).sum();
 
     row.push(Box::new(
@@ -396,8 +419,6 @@ fn entry(place: Place, node: &Node) -> Rectangle {
     ));
 
     row.extend(ends);
-
-    let id = place.id(node);
 
     let base = surface::inner(c.surface_container_high);
 
@@ -414,7 +435,14 @@ fn entry(place: Place, node: &Node) -> Rectangle {
 
     let act = act(place, node);
 
-    tap(line.radius(squeezed(&id, 14.0, 9.0)).fill(lit(&id, base, c.on_surface)), &id, move || act(json!(null)))
+    let line = tap(line.radius(squeezed(&id, 14.0, 9.0)).fill(lit(&id, base, c.on_surface)), &id, move || act(json!(null)));
+
+    if !node.children.iter().any(|child| child.hover) {
+        return line;
+    }
+
+    // a button on it takes the hover from the entry, but not from this
+    Rectangle::new().width(width).height(height).name(&over).on_hover(move |inside| motion::set_over(&over, inside)).child(line)
 }
 
 /// The icon of an item in the bar, inside the ring of its progress when it has one.

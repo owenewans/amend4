@@ -7,16 +7,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use amane::{
-    Button, Center, Color, Column, Full, Gradient, Image, Key, Padding, Parent, Point, Pointer, Rectangle, Row, Service, Stack, Start,
-    TextInput, children,
+    Button, Center, Color, Column, Full, Image, Key, Padding, Parent, Point, Pointer, Rectangle, Row, Service, Stack, Start, TextInput,
+    Widget, children,
 };
 
 use crate::i18n::t;
 use crate::services::clipboard::{Clip, Clips};
 use crate::services::held::shared;
 use crate::state::Panels;
-use crate::theme::{Scheme, alpha};
-use crate::ui::motion::{self, QUICK, STEADY, glide};
+use crate::theme::{Scheme, mix};
+use crate::ui::motion::{self, STEADY, glide};
 use crate::ui::scroll::{self, Sight};
 use crate::ui::{self, BODY, Items, Look, icon, icons, text};
 
@@ -32,9 +32,6 @@ const NEAR: f32 = 400.0;
 
 /// How far out of sight a picture is loaded, to be there when the list gets to it.
 const FAR: f32 = 2400.0;
-
-/// Letters under the buttons fade out over this much.
-const FADE: f32 = 28.0;
 
 /// The height of a copied picture in the list.
 const PICTURE: f32 = 116.0;
@@ -184,12 +181,12 @@ fn hit(rows: &[Placed], inside: f32, offset: f32, lit: Option<u64>, at: Point) -
     let row = rows.iter().find(|row| (row.top - gap..row.top + row.height + gap).contains(&y))?;
 
     // a little more than what is seen of them, or whoever just misses the bin pastes instead
-    let level = (y - row.top - row.height / 2.0).abs() <= BUTTON / 2.0 + 6.0;
+    let level = (y - row.top - row.height / 2.0).abs() <= TALL / 2.0 + 6.0;
 
     let part = match inside - row.edge - at.x {
         from if !level || from < 0.0 => Part::Row,
         from if from < BUTTON && (row.pinned || lit == Some(row.id)) => Part::Pin,
-        from if (BUTTON..BUTTON * 2.0).contains(&from) && lit == Some(row.id) => Part::Delete,
+        from if (BUTTON..BUTTON * 2.0 + APART).contains(&from) && lit == Some(row.id) => Part::Delete,
         _ => Part::Row,
     };
 
@@ -458,6 +455,7 @@ fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
         .placeholder(t("Clipboard", "Буфер обмена"))
         .size(BODY)
         .color(c.on_surface)
+        .reach(18.0, 14.0)
         .on_change(|query| *Shown::write() = Shown::of(query))
         .on_submit(|_| choose_selected());
 
@@ -479,7 +477,12 @@ fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
 }
 
 const SIGN: f32 = 36.0;
-const BUTTON: f32 = 32.0;
+
+/// The two buttons of an entry, which are one piece with a line between them.
+const BUTTON: f32 = 42.0;
+const TALL: f32 = 36.0;
+const APART: f32 = 2.0;
+const INNER: f32 = 6.0;
 
 /// Between the buttons and the end of an entry.
 const EDGE: f32 = 8.0;
@@ -490,8 +493,14 @@ fn edge(clip: &Clip) -> f32 {
 }
 
 /// The width of the text between the sign and this many buttons.
-fn words_width(inside: f32, buttons: f32) -> f32 {
-    inside - 10.0 - SIGN - 12.0 - EDGE - (BUTTON * buttons + 8.0 * buttons.min(1.0))
+fn words_width(inside: f32, buttons: u8) -> f32 {
+    let taken = match buttons {
+        0 => 4.0,
+        1 => BUTTON + 10.0,
+        _ => BUTTON * 2.0 + APART + 10.0,
+    };
+
+    inside - 10.0 - SIGN - 12.0 - EDGE - taken
 }
 
 /// Parts a word that is wider than a line, like the address of a page, or it would run out of the
@@ -526,22 +535,49 @@ fn parted(words: &str, fits: impl Fn(&str) -> bool) -> String {
     parted
 }
 
-/// How the text of an entry fits into the list. The place for the buttons is not taken from it: lines
-/// that break elsewhere whenever the pointer comes by are nothing to read.
+/// How the text of an entry fits into the list.
 struct Fit {
-    words: String,
-    lines: usize,
+    lines: Vec<String>,
     tall: f32,
 }
 
 fn fit(c: &Scheme, clip: &Clip, inside: f32, one: f32) -> Fit {
-    let wide = words_width(inside, f32::from(u8::from(clip.pinned)));
+    let wide = words_width(inside, u8::from(clip.pinned));
 
-    let words = parted(&preview(&clip.text), |word| ui::width_of(&text(word, BODY, c.on_surface)) <= wide);
+    let lines = broken(&preview(&clip.text), |words| ui::width_of(&text(words, BODY, c.on_surface)) <= wide);
 
-    let tall = text(words.as_str(), BODY, c.on_surface).wrap().height_in(wide).clamp(one, one * 3.0);
+    Fit { tall: one * lines.len() as f32, lines }
+}
 
-    Fit { words, lines: (tall / one).round() as usize, tall }
+/// The lines a text has when each takes as many words as fit. The third holds all that is left.
+fn broken(words: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
+    const MOST: usize = 3;
+
+    let mut lines: Vec<String> = Vec::new();
+
+    for part in parted(words, &fits).split('\n') {
+        let mut line = String::new();
+
+        for word in part.split(' ') {
+            let longer = if line.is_empty() { String::from(word) } else { format!("{line} {word}") };
+
+            if line.is_empty() || fits(&longer) {
+                line = longer;
+            } else {
+                lines.push(std::mem::replace(&mut line, String::from(word)));
+            }
+        }
+
+        lines.push(line);
+    }
+
+    if lines.len() > MOST {
+        let rest = lines.split_off(MOST - 1).join(" ");
+
+        lines.push(rest);
+    }
+
+    lines
 }
 
 fn line(c: &Scheme) -> f32 {
@@ -617,9 +653,8 @@ fn row(c: &Scheme, clip: &Clip, id: &str, height: f32, selected: bool, on: bool,
     let fill = motion::color(&format!("{id} fill"), if selected { c.secondary_container } else { ui::surface::inner(c.surface_container_high) });
     let ink = if selected { c.on_secondary_container } else { c.on_surface };
 
-    let ground = ui::lit(id, fill, ink);
-
-    let on = glide(format!("{id} on"), if on { 1.0 } else { 0.0 }, QUICK);
+    // the buttons come in from the end, and the words make room for them as they do
+    let on = glide(format!("{id} on"), if on { 1.0 } else { 0.0 }, STEADY);
 
     let mut layers: Items = Vec::new();
 
@@ -633,61 +668,56 @@ fn row(c: &Scheme, clip: &Clip, id: &str, height: f32, selected: bool, on: bool,
     } else {
         layers.push(Box::new(ui::at(10.0, (height - SIGN) / 2.0, sign(c, clip, selected))));
 
-        let kept = f32::from(u8::from(clip.pinned));
+        let (wide, narrow) = (words_width(inside, u8::from(clip.pinned)), words_width(inside, 2));
 
-        let (wide, narrow) = (words_width(inside, kept), words_width(inside, 2.0));
-
-        let left = wide + (narrow - wide) * on;
+        let left = (wide + (narrow - wide) * on).round();
 
         if let Some(fit) = fit_of(c, clip, inside, line(c), true) {
-            let words = text(fit.words.as_str(), BODY, ink).wrap().max_lines(fit.lines).elide();
+            // lines that broke elsewhere whenever the pointer comes by would be nothing to read, so
+            // each of them only ends earlier
+            let words = fit.lines.iter().map(|line| Box::new(text(line.as_str(), BODY, ink).elide()) as Box<dyn Widget>);
 
-            let words = Rectangle::new().width(wide).height(fit.tall).child(words);
-
-            // the letters stay where they are, and what is under the buttons goes out of sight
-            let words = if on > 0.0 { under(words, ground, left, fit.tall) } else { words };
+            let words = Rectangle::new().width(left).height(fit.tall).child(Column::new(words.collect()).width(Parent));
 
             layers.push(Box::new(ui::at(10.0 + SIGN + 12.0, ((height - fit.tall) / 2.0).round(), words)));
         }
     }
 
-    let face = |part: &str, symbol: &str, look: Look| ui::icon_face(c, &format!("{id} {part}"), symbol, BUTTON, look);
-
-    // on a picture they need a ground of their own
-    let plain = if clip.picture.is_empty() { Look::Plain } else { Look::Tonal };
-
-    let up = (height - BUTTON) / 2.0;
+    let up = ((height - TALL) / 2.0).round();
     let end = inside - edge(clip);
 
-    if clip.pinned || on > 0.0 {
-        let pin = face("pin", icons::KEEP, if clip.pinned { Look::Tonal } else { plain });
+    let quiet = if selected { mix(c.secondary_container, c.on_secondary_container, 0.18) } else { c.secondary_container };
 
-        layers.push(Box::new(ui::at(end - BUTTON, up, pin.opacity(if clip.pinned { 1.0 } else { on }))));
-    }
+    let button = |part: &str, symbol: &str, (fill, ink): (Color, Color), place: f32, ends: (bool, bool)| {
+        let id = format!("{id} {part}");
+
+        let face = Rectangle::new().width(BUTTON).height(TALL).fill(ui::lit(&id, fill, ink)).align_child(Center, Center);
+
+        let face = face.child(icon(symbol, 20.0, ink));
+
+        Box::new(ui::at(place, up, ui::joined(face, ends, ui::squeezed(&id, TALL / 2.0, 10.0), INNER))) as Box<dyn Widget>
+    };
+
+    // a pinned one shows its pin at all times, and the bin comes out from under it
+    let gone = (1.0 - on) * if clip.pinned { BUTTON + APART } else { (BUTTON + APART) * 2.0 + EDGE };
 
     if on > 0.0 {
-        layers.push(Box::new(ui::at(end - BUTTON * 2.0, up, face("delete", icons::DELETE, plain).opacity(on))));
+        let place = end - BUTTON * 2.0 - APART + gone;
+
+        layers.push(button("delete", icons::DELETE, (quiet, c.on_secondary_container), place.round(), (true, false)));
     }
 
-    Rectangle::new().width(inside).height(height).fill(ground).child(Stack::new(layers))
+    if clip.pinned {
+        layers.push(button("pin", icons::KEEP, (c.primary, c.on_primary), end - BUTTON, (on == 0.0, true)));
+    } else if on > 0.0 {
+        layers.push(button("pin", icons::KEEP, (quiet, c.on_secondary_container), (end - BUTTON + gone).round(), (false, true)));
+    }
+
+    Rectangle::new().width(inside).height(height).fill(ui::lit(id, fill, ink)).clip().child(Stack::new(layers))
 }
 
 fn picture_of(path: std::path::PathBuf, wide: f32) -> Rectangle {
     Rectangle::new().width(wide).height(PICTURE).radius(12.0).fill(Image::cover(path).thumbnail(640, 240))
-}
-
-/// The words with everything after `left` hidden.
-fn under(words: Rectangle, ground: Color, left: f32, tall: f32) -> Rectangle {
-    let shown = Rectangle::new().width(left).height(tall).clip().child(words);
-
-    // on a card that can be seen through this would only be a spot
-    if ground.alpha() < 255 {
-        return shown;
-    }
-
-    let fade = Rectangle::new().width(FADE).height(tall).fill(Gradient::linear(90.0, [(0.0, alpha(ground, 0.0)), (1.0, ground)]));
-
-    Rectangle::new().width(left).height(tall).child(Stack::new(children![shown, ui::at(left - FADE, 0.0, fade)]))
 }
 
 /// What an entry is, at its beginning.
@@ -786,6 +816,18 @@ mod tests {
     }
 
     #[test]
+    fn lines_take_the_words_that_fit() {
+        let fits = |words: &str| words.len() <= 10;
+
+        assert_eq!(broken("one", fits), ["one"]);
+        assert_eq!(broken("one two three\nfour", fits), ["one two", "three", "four"]);
+
+        // what does not get a line of its own stands in the last one, which ends in three points
+        assert_eq!(broken("one two three four five six", fits), ["one two", "three four", "five six"]);
+        assert_eq!(broken("one two\nthree\nfour\nfive six", fits), ["one two", "three", "four five six"]);
+    }
+
+    #[test]
     fn a_preview_starts_with_the_first_words() {
         assert_eq!(preview("\n\n    fn main() {\n        run();\n    }\n\n    more"), "fn main() {\n    run();\n}");
         assert_eq!(preview("one line"), "one line");
@@ -827,7 +869,7 @@ mod tests {
         assert_eq!(at(380.0, 81.0, 0.0, None), Some((2, Part::Row)));
         assert_eq!(at(380.0, 81.0, 0.0, Some(2)), Some((2, Part::Pin)));
         assert_eq!(at(345.0, 81.0, 0.0, Some(2)), Some((2, Part::Delete)));
-        assert_eq!(at(345.0, 57.0, 0.0, Some(2)), Some((2, Part::Row)));
+        assert_eq!(at(345.0, 56.0, 0.0, Some(2)), Some((2, Part::Row)));
 
         // the pin of a pinned one always is, and stays where it is
         assert_eq!(at(380.0, 26.0, 0.0, None), Some((1, Part::Pin)));

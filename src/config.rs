@@ -410,6 +410,19 @@ pub enum Way {
     Down,
 }
 
+/// What the wallpaper does behind the workspaces in the overview of niri.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Behind {
+    /// Stays as it is.
+    #[default]
+    Still,
+    /// Gets smaller with the workspaces and goes on around them, so nothing shows where they end.
+    Zooms,
+    /// A blurred and darker copy.
+    Blurred,
+}
+
 /// The side of the screen something is at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -606,8 +619,9 @@ pub struct Wallpaper {
     pub way: Way,
     /// Scenes and videos move, unless windows cover them.
     pub play: bool,
-    /// A blurred copy lies behind the workspaces of niri.
+    /// The wallpaper lies behind the workspaces in the overview of niri as well.
     pub backdrop: bool,
+    pub behind: Behind,
     /// How much of the light the copy loses, in percent.
     pub dim: u8,
     /// How blurred it is, in percent, 0 for a sharp one.
@@ -847,6 +861,7 @@ impl Default for Wallpaper {
             way: Way::Auto,
             play: true,
             backdrop: true,
+            behind: Behind::Still,
             dim: 25,
             blur: 50,
         }
@@ -1146,6 +1161,7 @@ impl Settings {
         crate::ui::tint::set_on(self.config.tint_icons);
         crate::ui::surface::set(&self.config.surface);
         crate::services::clipboard::set(&self.config.clipboard);
+        amane::set_scale_factor(usable(self.config.scale));
     }
 
     pub fn wallpaper_folder(&self) -> PathBuf {
@@ -1155,9 +1171,19 @@ impl Settings {
 
 /// How much larger than usual everything is drawn.
 pub fn scale() -> f32 {
-    let scale = Settings::read().config.scale;
+    usable(Settings::read().config.scale)
+}
 
-    if scale.is_finite() { scale.clamp(0.5, 3.0) } else { 1.0 }
+/// The smallest and the largest scale at which the settings can still be used to leave it again.
+pub const SCALES: (f32, f32) = (0.5, 2.5);
+
+fn usable(scale: f32) -> f32 {
+    if scale.is_finite() { scale.clamp(SCALES.0, SCALES.1) } else { 1.0 }
+}
+
+/// Makes everything larger or smaller, in steps that can be read as whole percents.
+pub fn set_scale(scale: f32) {
+    Settings::change(|config| config.scale = usable((scale * 100.0).round() / 100.0));
 }
 
 // a broken file keeps the settings already in use instead of resetting them

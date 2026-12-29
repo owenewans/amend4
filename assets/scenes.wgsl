@@ -2,7 +2,8 @@
 // direction. Everything is measured in heights of the screen.
 //
 // values[0]  which scene, seconds, and how far the scene has been moved across and down
-// values[1..] the colours, from the ground up
+// values[1..] the colours, from the ground up. The last parts of the first three say how large the
+//             scene is drawn, and where on the screen its corner is then
 
 const TAU: f32 = 6.2831853;
 
@@ -129,7 +130,9 @@ fn contours(p: vec2<f32>, seconds: f32) -> vec3<f32> {
 
 @fragment
 fn main(corner: Corner) -> @location(0) vec4<f32> {
-    let p = (corner.uv * size) / size.y + values[0].zw;
+    let corner_at = vec2<f32>(values[2].w, values[3].w);
+
+    let p = ((corner.uv * size) / size.y - corner_at) / values[1].w + values[0].zw;
 
     let seconds = values[0].y;
 

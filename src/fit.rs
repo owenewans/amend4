@@ -178,31 +178,6 @@ pub fn cover(raw: &Raw, wide: usize, tall: usize) -> (usize, Vec<u8>) {
     (channels, pixels)
 }
 
-/// Turns a picture into its reflection, below it or beside it.
-pub fn mirror(pixels: &mut [u8], width: usize, channels: usize, upright: bool) {
-    let row = width * channels;
-
-    if !upright {
-        for line in pixels.chunks_exact_mut(row) {
-            for at in 0..width / 2 {
-                for channel in 0..channels {
-                    line.swap(at * channels + channel, (width - 1 - at) * channels + channel);
-                }
-            }
-        }
-
-        return;
-    }
-
-    let height = pixels.len() / row;
-
-    for at in 0..height / 2 {
-        let (above, below) = pixels.split_at_mut((height - 1 - at) * row);
-
-        above[at * row..(at + 1) * row].swap_with_slice(&mut below[..row]);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,22 +250,6 @@ mod tests {
         assert_eq!(cover(&raw(2, 4, &[9; 3].iter().copied().chain([255]).collect::<Vec<_>>().repeat(4)), 2, 2).0, 3);
     }
 
-    #[test]
-    fn a_reflection_goes_the_right_way() {
-        let mut beside = vec![1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6];
-
-        mirror(&mut beside, 3, 2, false);
-
-        assert_eq!(beside, [3, 3, 2, 2, 1, 1, 6, 6, 5, 5, 4, 4]);
-
-        let mut below = vec![1, 2, 3, 4, 5, 6];
-
-        mirror(&mut below, 2, 1, true);
-
-        assert_eq!(below, [5, 6, 3, 4, 1, 2]);
-    }
-
-    /// How long a large picture takes: `cargo test --release how_long -- --ignored --nocapture`
     #[test]
     #[ignore = "only says how long it takes"]
     fn how_long_it_takes() {

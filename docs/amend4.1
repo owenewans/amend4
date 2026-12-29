@@ -118,11 +118,15 @@ Arrange the desktop widgets.
 .BR bar " [" edit | done ]
 Arrange what is on the bar by dragging it.
 .TP
+.BR scale " [\fIpercent\fR|" +10 | \-10 ]
+Print the size of the whole interface, or change it. It goes from 50 to 250 and shows right away.
+.TP
 .BR plugin " [" reload " | \fIname command\fR ...]"
 List the plugins, load them again, or run a command of one of them.
 .TP
 .BR settings ", " tools ", " tasks
 Open the settings, the tools or the task manager.
+A window that is open already gets the focus.
 .TP
 .B lock
 Lock the screen.
@@ -151,29 +155,44 @@ Super+L	amend4 lock
 .fi
 .RE
 .SH NIRI
-Two things on niri need lines in its own configuration.
-The settings window copies them and shows whether they are there.
+In the overview the wallpaper stays as it is behind the workspaces, or gets smaller with them and goes on around them, or a blurred copy lies there.
+niri has to be told about it, and
+.B Set up
+in the wallpaper settings does that: it writes
+.I amend4.kdl
+next to
+.I config.kdl
+and adds a line there that includes it, once
+.B niri validate
+has accepted the result.
+The file is written again when these settings change.
+Including files takes niri 25.11 or newer.
 .PP
-The wallpaper behind the workspaces of the overview, blurred as much as the settings say:
+The same by hand:
 .PP
 .RS
 .nf
-layer-rule {
-    match namespace="^amend4\-backdrop$"
+layer\-rule {
+    match namespace="^amend4\-(backdrop|movie)$"
     place\-within\-backdrop true
+}
+
+layout {
+    background\-color "transparent"
+}
+
+overview {
+    workspace\-shadow {
+        off
+    }
 }
 .fi
 .RE
 .PP
-A wallpaper that goes along with the workspaces, inside the
-.B layout
-section that is already there:
+A blurred copy only needs the first of them, and there without
+.BR movie .
 .PP
-.RS
-.nf
-background\-color "transparent"
-.fi
-.RE
+The zoom and the speed of the overview are read from the configuration of niri.
 .PP
 Typing in the overview opens the launcher with what was typed, which the settings can turn off.
 .SH JAY

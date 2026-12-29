@@ -68,12 +68,14 @@ fn card(name: &str, paper: Color, (top, bottom): (f32, f32), (body, height): (Re
         .fill(ui::lit(name, paper, ink))
         .padding(PAD)
         .cursor(amane::Pointer)
+        .name(name)
         .on_hover(move |inside| motion::set_hovered(&hovered, inside))
         .opacity((1.0 - aside.abs() / INSIDE).clamp(0.0, 1.0).sqrt())
         .translate(aside, 0.0)
         .child(body);
 
     grip::piece(Rectangle::new().width(INSIDE).height(height), name)
+        .name(&format!("{name} place"))
         .on_hover(move |inside| motion::set_over(&over, inside))
         .child(card)
 }

@@ -56,6 +56,8 @@ pub struct Node {
     pub align: String,
     pub bold: bool,
     pub on: bool,
+    /// Only there while the pointer is on the entry it stands in.
+    pub hover: bool,
     pub value: f32,
     pub values: Vec<f32>,
     pub gap: Option<f32>,
@@ -139,6 +141,7 @@ fn piece(value: &Value, folder: &Path, actions: &mut Vec<Function>, depth: usize
     node.align = text("align")?;
     node.bold = table.get::<Option<bool>>("bold")?.unwrap_or(false);
     node.on = table.get::<Option<bool>>("on")?.unwrap_or(false);
+    node.hover = table.get::<Option<bool>>("hover")?.unwrap_or(false);
     node.value = number("value")?.unwrap_or(0.0).clamp(0.0, 1.0);
     node.gap = number("gap")?.map(|gap| gap.clamp(0.0, 100.0));
     node.width = number("width")?.map(|width| width.clamp(0.0, 2000.0));
@@ -224,6 +227,7 @@ fn blank(kind: Kind) -> Node {
         align: String::new(),
         bold: false,
         on: false,
+        hover: false,
         value: 0.0,
         values: Vec::new(),
         gap: None,

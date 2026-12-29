@@ -157,6 +157,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let (panel, spot) = sized(current, || panels::build(&c, monitor, current));
 
+    let panel = if let Spot::Grown(_) = spot { panel } else { fitted(monitor, panel) };
+
     let (x, y) = panels::place(monitor, &panel, &spot);
 
     // things in the middle of the screen take all the attention, things under the bar do not
@@ -233,6 +235,34 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             .on_click(|_| Panels::close()),
         at(x, y, panel),
     ]))
+}
+
+/// A panel that is larger than the screen leaves room for is drawn smaller, so all of it is seen.
+fn fitted(monitor: &Monitor, panel: Rectangle) -> Rectangle {
+    let (around, gap) = (bar::around(), panels::distance() * 2.0);
+
+    let room = (
+        monitor.width as f32 - around.left - around.right - gap,
+        monitor.height as f32 - around.top - around.bottom - gap,
+    );
+
+    let (width, height) = (width_of(&panel), height_of(&panel));
+
+    let part = (room.0 / width).min(room.1 / height);
+
+    if part >= 1.0 {
+        return panel;
+    }
+
+    // in steps: every letter is kept at every size it was drawn in, and a panel can grow slowly
+    let part = ((part * 40.0).floor() / 40.0).max(0.4);
+
+    let small = ((width * part).round(), (height * part).round());
+
+    // it gets smaller around its middle
+    let panel = panel.scale(part);
+
+    Rectangle::new().width(small.0).height(small.1).child(at((small.0 - width) / 2.0, (small.1 - height) / 2.0, panel))
 }
 
 /// A panel that is one piece with what is at the lower edge: it comes up out of it, and the edge

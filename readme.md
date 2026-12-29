@@ -69,10 +69,10 @@ All of them stop while windows cover them
 
 <p><img src="docs/images/scenes.webp" alt="The scenes: waves, contours and shapes" width="100%"></p>
 
-On niri a blurred copy lies behind the workspaces of the overview<br>
-The settings copy the lines that niri needs for it
+In the overview of niri the wallpaper stays where it is, goes on past the workspaces or lies there blurred<br>
+One button tells niri about it
 
-<p><img src="docs/images/overview.webp" alt="The overview of niri with the blurred wallpaper" width="100%"></p>
+<p><img src="docs/images/overview.webp" alt="The overview of niri over the wallpaper" width="100%"></p>
 
 <h3><a name="notifications"></a><img src="docs/images/head-notifications.svg" alt="Notifications that stay tidy" width="100%"></h3>
 
@@ -97,7 +97,8 @@ The same frame reads QR codes and records video
 
 <h3><a name="settings"></a><img src="docs/images/head-settings.svg" alt="Settings without a restart" width="100%"></h3>
 
-Every change shows right away and is kept in one JSON file
+Every change shows right away and is kept in one JSON file<br>
+One slider makes the whole interface larger or smaller
 
 <p><img src="docs/images/settings.webp" alt="The settings window" width="100%"></p>
 

@@ -274,6 +274,30 @@ pub fn focus(id: &str) {
     }
 }
 
+/// Goes to a window of the shell itself that is open already, and says whether there is one.
+pub fn raise(name: &str, app: &'static str) -> bool {
+    if !amane::is_open(name) {
+        return false;
+    }
+
+    // the compositor may have to be asked, and nothing waits for its answer
+    std::thread::spawn(move || {
+        let known = || Windows::read().list.iter().find(|window| window.app == app).map(|window| window.id.clone());
+
+        let id = known().or_else(|| {
+            Windows::refresh();
+
+            known()
+        });
+
+        if let Some(id) = id {
+            focus(&id);
+        }
+    });
+
+    true
+}
+
 pub fn close(id: &str) {
     match compositor() {
         Compositor::Niri => amane::spawn(&format!("niri msg action close-window --id {}", quote(id))),

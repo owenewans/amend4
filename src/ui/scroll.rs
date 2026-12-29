@@ -44,6 +44,12 @@ struct Place {
     turn: u64,
 }
 
+impl Place {
+    fn rests(&self) -> bool {
+        self.stirred.is_none_or(|since| since.elapsed() > if self.led { RESTS.1 } else { RESTS.0 })
+    }
+}
+
 thread_local! {
     static PLACES: RefCell<HashMap<&'static str, Place>> = RefCell::default();
 }
@@ -73,13 +79,7 @@ pub fn sight(id: &'static str, turn: u64, height: f32, whole: f32) -> Sight {
 
     change(id, |place| place.height = height);
 
-    let Place { led, stirred, .. } = place(id);
-
-    let rests = stirred.is_none_or(|since| since.elapsed() > if led { RESTS.1 } else { RESTS.0 });
-
-    if !rests {
-        motion::once_more();
-    }
+    let rests = place(id).rests();
 
     Sight { offset: offset(id, (whole - height).max(0.0)), rests }
 }
@@ -150,6 +150,11 @@ pub fn rounded(
 
     let held = place(id).held;
 
+    // what the pointer is on in the end is only known in a frame after the last one that moved
+    if place(id).stirred.is_some_and(|since| since.elapsed() < RESTS.0) {
+        motion::once_more();
+    }
+
     let offset = offset(id, last);
 
     // moved by its place and not by a shift: amane forgets the pointer on what was shifted
@@ -157,7 +162,7 @@ pub fn rounded(
 
     let over = name.clone();
 
-    let ground = Rectangle::new().width(width).height(height).on_hover(move |inside| motion::set_over(&over, inside)).on_scroll(move |scroll: Scroll| {
+    let ground = Rectangle::new().width(width).height(height).name(&name).on_hover(move |inside| motion::set_over(&over, inside)).on_scroll(move |scroll: Scroll| {
         let (way, led) = way(scroll.y);
 
         change(id, |place| {
@@ -209,11 +214,14 @@ pub fn rounded(
 
     let rail = Rectangle::new().width(thick).height(track).radius(Full).fill(c.surface_container_high).child(drawn);
 
+    let over_bar = own.clone();
+
     let bar = Rectangle::new()
         .width(strip)
         .height(height)
         .align_child(Center, Center)
-        .on_hover(move |inside| motion::set_over(&own, inside))
+        .name(&own)
+        .on_hover(move |inside| motion::set_over(&over_bar, inside))
         .on_drag(move |point| {
             change(id, |place| {
                 let y = point.y - strip;

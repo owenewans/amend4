@@ -207,6 +207,7 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
             .border(1.0, ui::rim(&c))
             .padding(PAD)
             .cursor(amane::Pointer)
+            .name(&name)
             .on_hover(move |inside| {
                 ui::motion::set_hovered(&hovered, inside);
 
@@ -222,6 +223,7 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
 
         // stays where it is while the card on it is pulled aside
         let holder = grip::piece(Rectangle::new().width(WIDTH).height(height), &name)
+            .name(&format!("{name} place"))
             .on_hover(move |inside| ui::motion::set_over(&over, inside))
             .child(card);
 

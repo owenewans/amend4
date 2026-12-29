@@ -9,6 +9,7 @@ use amane::{
 
 use crate::i18n::t;
 use crate::panels::todo;
+use crate::services::windows;
 use crate::services::calc::{Kind, UNITS, convert, evaluate, shown_number};
 use crate::services::clipboard::Clips;
 use crate::services::held::shared;
@@ -68,6 +69,10 @@ impl Service for Tools {
 }
 
 pub fn open() {
+    if windows::raise(NAME, "amend4-tools") {
+        return;
+    }
+
     TextInput::set_text("units amount", &Tools::read().amount);
 
     open_window(NAME, || settled(NAME, view));

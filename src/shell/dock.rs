@@ -458,7 +458,7 @@ fn launcher(c: &Scheme, size: f32, cell: f32, open: bool) -> Rectangle {
 fn piece(id: &str, cell: f32) -> Rectangle {
     let hovered = String::from(id);
 
-    let piece = Rectangle::new().width(cell).height(cell + 4.0).cursor(amane::Pointer).on_hover(move |inside| motion::set_hovered(&hovered, inside));
+    let piece = Rectangle::new().width(cell).height(cell + 4.0).cursor(amane::Pointer).name(id).on_hover(move |inside| motion::set_hovered(&hovered, inside));
 
     grip::piece(piece, id)
 }

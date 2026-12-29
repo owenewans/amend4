@@ -55,7 +55,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .child(
             Row::new(children![
                 mark,
-                TextInput::new(INPUT).placeholder(hint).password().focused().size(17.0).color(c.on_surface).on_submit(
+                TextInput::new(INPUT).placeholder(hint).password().focused().size(17.0).color(c.on_surface).reach(20.0, 16.0).on_submit(
                     |password| {
                         Lock::unlock(&password);
 

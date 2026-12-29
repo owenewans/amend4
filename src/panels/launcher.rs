@@ -535,10 +535,8 @@ pub fn key(key: Key) {
     let query = Launcher::read().query.clone();
 
     match key {
-        // there is a field that takes these, except in the row of icons
-        Key::Character(letter) if is_row(&query) => return show(&format!("{query}{letter}")),
-        Key::Space if is_row(&query) => return,
-        Key::Backspace if is_row(&query) || split(&query).1.is_empty() => {
+        // the field only leaves it to us when there is nothing in it, and then it takes back the mode
+        Key::Backspace => {
             let mut query = query;
 
             query.pop();
@@ -729,15 +727,11 @@ fn field(c: &Scheme, query: &str, named: Option<&str>, width: f32) -> Rectangle 
     // beside the cursor, not under it
     let hint = Rectangle::new().width(width - 80.0).height(tall).translate(5.0, 0.0).child(hint.elide());
 
-    let input = || super::typed_into(TextInput::new(INPUT)).size(SIZE).color(c.on_surface).on_change(changed).on_submit(|_| submit());
+    let input = || super::typed_into(TextInput::new(INPUT)).size(SIZE).color(c.on_surface).reach(SIDE, 10.0).on_change(changed).on_submit(|_| submit());
 
     let line = Rectangle::new().width(Parent).height(tall);
 
-    let line = if is_row(query) {
-        let cursor = Rectangle::new().width(1.5).height(tall).fill(c.on_surface);
-
-        line.child(Stack::new(children![hint, cursor]))
-    } else if typed.is_empty() {
+    let line = if typed.is_empty() {
         line.child(Stack::new(children![hint, input()]))
     } else {
         line.child(input())
@@ -887,6 +881,11 @@ fn changed(typed: String) {
     let query = Launcher::read().query.clone();
 
     let (mode, _) = split(&query);
+
+    // the icons do not go away for a space
+    if is_row(&query) && typed.trim().is_empty() {
+        return TextInput::set_text(INPUT, "");
+    }
 
     // the first character of a mode is taken out of the field once it has done its work
     if mode.is_empty() && !split(&typed).0.is_empty() {

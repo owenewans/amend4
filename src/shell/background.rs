@@ -10,10 +10,12 @@ use amane::{
     Zone,
 };
 
-use crate::config::{Scene, Settings, Transition, Wallpaper, Way};
+use crate::config::{Behind, Scene, Settings, Transition, Wallpaper, Way};
 use crate::paths;
 use crate::services::held::shared;
-use crate::services::scenery::{self, Along, Fitted, Rules};
+use crate::services::niri::{self, Rules};
+use crate::services::overview::Overview;
+use crate::services::scenery::{self, Along, Fitted};
 use crate::services::screens::{self, Screens};
 use crate::services::windows::{Compositor, compositor};
 use crate::services::workspaces;
@@ -85,14 +87,14 @@ impl Backdrop {
     /// Whether the wallpaper goes along with the workspaces.
     fn endless(&self) -> bool {
         // niri carries the usual wallpaper away with the workspace, and only what is behind them all stays
-        let stays = compositor() != Compositor::Niri || (self.rules.backdrop && self.rules.clear);
-
-        self.options.endless && stays
+        self.options.endless && (compositor() != Compositor::Niri || self.behind())
     }
 
     /// Whether the wallpaper is behind the workspaces of niri, instead of on each of them.
     fn behind(&self) -> bool {
-        compositor() == Compositor::Niri && self.endless()
+        let there = self.options.backdrop && self.options.behind != Behind::Blurred;
+
+        compositor() == Compositor::Niri && self.rules.backdrop && self.rules.clear && (self.options.endless || there)
     }
 }
 
@@ -178,7 +180,11 @@ impl Service for Backdrop {
                     screens = found;
                 }
 
-                let rules = scenery::rules();
+                if niri::outdated(&options) {
+                    Self::renew(&options);
+                }
+
+                let rules = niri::rules();
 
                 if Self::read().rules != rules {
                     Self::write().rules = rules;
@@ -209,6 +215,38 @@ impl Service for Backdrop {
 }
 
 impl Backdrop {
+    /// niri looks at its files twice a second.
+    const TAKES: Duration = Duration::from_millis(600);
+
+    /// Tells niri what the wallpaper needs since its settings have changed. There is always one on
+    /// the workspaces for as long as nobody can see through them.
+    fn renew(options: &Wallpaper) {
+        let known = Self::read().rules;
+
+        if known.clear {
+            Self::write().rules.clear = false;
+
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        niri::renew(options);
+
+        if niri::rules().clear {
+            std::thread::sleep(Self::TAKES);
+        }
+    }
+
+    /// Adds what the wallpaper needs to the configuration of niri.
+    pub fn set_up() -> Result<(), String> {
+        niri::set_up(&options().0)?;
+
+        std::thread::sleep(Self::TAKES);
+
+        Self::write().rules = niri::rules();
+
+        Ok(())
+    }
+
     /// Gets a wallpaper ready and shows it. The slow part is done before anybody has to wait.
     fn turn(file: PathBuf, options: &Wallpaper, moving: bool, screens: Screens) {
         thread_local! {
@@ -240,7 +278,7 @@ impl Backdrop {
 
         let shown: Vec<&PathBuf> = match next.copies.as_slice() {
             [] => Vec::from([&next.still]),
-            copies => copies.iter().flat_map(|copy| [Some(&copy.path), copy.mirror.as_ref()]).flatten().collect(),
+            copies => copies.iter().map(|copy| &copy.path).collect(),
         };
 
         // all of them are asked, so that all of them are on their way
@@ -342,7 +380,7 @@ fn tones(c: &Scheme) -> [Color; 7] {
     ]
 }
 
-fn scene(c: &Scheme, options: &Wallpaper, (width, height): (f32, f32), seconds: f32, travelled: f32) -> Rectangle {
+fn scene(c: &Scheme, options: &Wallpaper, (width, height): (f32, f32), seconds: f32, travelled: f32, zoom: f32) -> Rectangle {
     let kind = match options.scene {
         Scene::Picture | Scene::Waves => 0.0,
         Scene::Shapes => 1.0,
@@ -353,10 +391,13 @@ fn scene(c: &Scheme, options: &Wallpaper, (width, height): (f32, f32), seconds: 
 
     let mut values = vec![[kind, seconds, across, down]];
 
-    values.extend(tones(c).map(|tone| {
+    // how large it is, and where the corner of a screen is that has become smaller
+    let place = [zoom, (1.0 - zoom) / 2.0 * width / height, (1.0 - zoom) / 2.0];
+
+    values.extend(tones(c).into_iter().zip(place.into_iter().chain(std::iter::repeat(0.0))).map(|(tone, more)| {
         let part = |value: u8| f32::from(value) / 255.0;
 
-        [part(tone.red()), part(tone.green()), part(tone.blue()), 1.0]
+        [part(tone.red()), part(tone.green()), part(tone.blue()), more]
     }));
 
     Rectangle::new().width(width).height(height).fill(tones(c)[0]).shader(scenery::scenes()).shader_values(values)
@@ -364,75 +405,102 @@ fn scene(c: &Scheme, options: &Wallpaper, (width, height): (f32, f32), seconds: 
 
 /// A scene as it looks in small, standing still.
 pub fn sample(c: &Scheme, kind: Scene, size: (f32, f32)) -> Rectangle {
-    scene(c, &Wallpaper { scene: kind, ..Default::default() }, size, 40.0, 0.0)
+    scene(c, &Wallpaper { scene: kind, ..Default::default() }, size, 40.0, 0.0, 1.0)
 }
 
-/// The picture over the whole screen. An endless one is a strip of the picture and its reflection
-/// in turns, seen through the screen. The size of a monitor is rounded, and a picture that is a part
-/// of a pixel off is a blur, so it only counts while the picture has to be moved.
-fn picture(shown: &Shown, monitor: &str, (width, height): (f32, f32), travelled: f32, rests: bool) -> Rectangle {
-    let whole = if rests {
+/// How the picture is looked at.
+struct Camera {
+    /// How far an endless one has gone, in screens.
+    travelled: f32,
+    /// How large it is. The rest of the screen shows what goes on around it.
+    zoom: f32,
+    /// Nothing else moves it.
+    rests: bool,
+}
+
+/// The picture over the whole screen. Where it ends it goes on with its own reflection, and that
+/// with the picture again. The size of a monitor is rounded, and a picture that is a part of a
+/// pixel off is a blur, so it only counts while the picture has to be moved.
+fn picture(shown: &Shown, monitor: &str, (width, height): (f32, f32), camera: Camera) -> Rectangle {
+    let whole = if camera.rests {
         Rectangle::new().width(Parent).height(Parent)
     } else {
         Rectangle::new().width(width).height(height)
     };
 
-    let Some((copy, pixels)) = shown.on(monitor) else {
-        return whole.fill(Image::cover(&shown.still));
+    let copy = shown.on(monitor);
+
+    let path = copy.map_or(&shown.still, |(copy, _)| &copy.path);
+
+    if camera.zoom >= 1.0 && (shown.along.is_none() || copy.is_none()) {
+        return whole.fill(Image::cover(path));
+    }
+
+    let dense = copy.map_or(1.0, |(_, pixels)| pixels / width);
+
+    // whole pixels, between them it would be a blur
+    let round = |length: f32| (length * dense).round() / dense;
+
+    let (wide, tall) = match (copy, shown.along) {
+        (Some((copy, _)), Some(Along::Down)) => (width, width * copy.ratio),
+        (Some((copy, _)), Some(Along::Across)) => (height / copy.ratio, height),
+        _ => (width, height),
     };
 
-    let Some(mirror) = &copy.mirror else {
-        return whole.fill(Image::cover(&copy.path));
+    let (across, down) = match shown.along {
+        Some(Along::Down) => (0.0, round(camera.travelled * height)),
+        Some(Along::Across) => (round(camera.travelled * width), 0.0),
+        None => (0.0, 0.0),
     };
 
-    let upright = shown.along == Some(Along::Down);
+    let across = pieces(width, wide, across, camera.zoom, dense);
+    let down = pieces(height, tall, down, camera.zoom, dense);
 
-    let (screen, long) = if upright { (height, width * copy.ratio) } else { (width, height / copy.ratio) };
+    let mut tiles: Vec<Box<dyn Widget>> = Vec::new();
 
-    // it goes by whole pixels, between them it would be a blur
-    let dense = pixels / width;
-    let from = (travelled * screen * dense).round() / dense;
+    for &(x, wide, beside) in &across {
+        for &(y, tall, below) in &down {
+            let tile = Rectangle::new().width(wide).height(tall).translate(x, y);
 
-    // a picture that is on no window for one frame is dropped and has to be decoded again, which
-    // leaves a hole on the way, so both of them stay in a corner under the rest
-    let mut pieces: Vec<Box<dyn Widget>> = [&copy.path, mirror]
-        .into_iter()
-        .map(|path| -> Box<dyn Widget> {
-            Box::new(Rectangle::new().width(1.0).height(1.0).fill(Image::cover(path)))
-        })
-        .collect();
+            // a copy has the right shape already
+            let image = if copy.is_some() { Image::stretch(path) } else { Image::cover(path) };
 
-    let mut index = (from / long).floor();
-
-    while index * long < from + screen {
-        let path = if index.rem_euclid(2.0) < 0.5 { &copy.path } else { mirror };
-
-        let away = index * long - from;
-
-        let (wide, tall, x, y) = if upright { (width, long, 0.0, away) } else { (long, height, away, 0.0) };
-
-        pieces.push(Box::new(Rectangle::new().width(wide).height(tall).translate(x, y).fill(Image::cover(path))));
-
-        index += 1.0;
+            tiles.push(Box::new(tile.fill(image.flipped(beside, below))));
+        }
     }
 
     // the screen itself cuts off what stands out
-    whole.child(Stack::new(pieces).width(width).height(height))
+    whole.child(Stack::new(tiles).width(width).height(height))
+}
+
+/// The pieces of an endless strip that a screen shows: where each begins, how long it is, and
+/// whether it is a reflection. niri puts a workspace of the overview in the middle, on whole pixels,
+/// and all edges are on those as well: two of them that share a pixel would let through what is behind.
+fn pieces(screen: f32, long: f32, from: f32, zoom: f32, dense: f32) -> Vec<(f32, f32, bool)> {
+    let round = |length: f32| (length * dense).round() / dense;
+
+    let start = if zoom < 1.0 { round((screen - (screen * zoom * dense).ceil() / dense) / 2.0) } else { 0.0 };
+
+    let at = |index: i32| round(start + (index as f32 * long - from) * zoom);
+
+    let first = ((from - start / zoom) / long).floor() as i32;
+
+    (first..).take_while(|index| at(*index) < screen).map(|index| (at(index), at(index + 1) - at(index), index.rem_euclid(2) == 1)).collect()
 }
 
 /// Everything there is to see, on whichever window it belongs.
-fn drawn(c: &Scheme, backdrop: &Backdrop, monitor: &Monitor, moving: bool) -> Vec<Box<dyn Widget>> {
+fn drawn(c: &Scheme, backdrop: &Backdrop, monitor: &Monitor, zoom: f32) -> Vec<Box<dyn Widget>> {
     let size = (monitor.width as f32, monitor.height as f32);
     let (width, height) = size;
 
     let travelled = if backdrop.endless() { travelled(&monitor.name, backdrop.options.step) } else { 0.0 };
 
     if backdrop.options.scene != Scene::Picture {
-        let moving = moving && backdrop.options.play && super::desktop::in_sight(&monitor.name);
+        let moving = backdrop.moving && backdrop.options.play && super::desktop::in_sight(&monitor.name);
 
         let seconds = passed(&monitor.name, moving);
 
-        return vec![Box::new(scene(c, &backdrop.options, size, seconds, travelled))];
+        return vec![Box::new(scene(c, &backdrop.options, size, seconds, travelled, zoom))];
     }
 
     let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(Rectangle::new().width(Parent).height(Parent).fill(c.surface_dim))];
@@ -440,10 +508,10 @@ fn drawn(c: &Scheme, backdrop: &Backdrop, monitor: &Monitor, moving: bool) -> Ve
     let progress = backdrop.progress.value();
 
     if progress < 1.0 {
-        layers.push(Box::new(picture(&backdrop.previous, &monitor.name, size, travelled, true)));
+        layers.push(Box::new(picture(&backdrop.previous, &monitor.name, size, Camera { travelled, zoom, rests: true })));
     }
 
-    let current = picture(&backdrop.current, &monitor.name, size, travelled, progress >= 1.0);
+    let current = picture(&backdrop.current, &monitor.name, size, Camera { travelled, zoom, rests: progress >= 1.0 });
 
     if progress >= 1.0 {
         layers.push(Box::new(current));
@@ -492,7 +560,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         return super::away("amend4-wallpaper", Layer::Background);
     }
 
-    let mut layers = if backdrop.behind() { Vec::new() } else { drawn(&Theme::colors(), &backdrop, monitor, backdrop.moving) };
+    let mut layers = if backdrop.behind() { Vec::new() } else { drawn(&Theme::colors(), &backdrop, monitor, 1.0) };
 
     // the desktop itself ends where the dock begins, and beside the dock there is only this
     layers.push(Box::new(super::desktop::ground(&monitor.name)));
@@ -521,8 +589,8 @@ fn softened(picture: Image, blur: u8) -> Image {
     picture.thumbnail(1920 / parts, 1080 / parts).blurred((reach / parts as f32).round() as u32)
 }
 
-/// What is behind the workspaces of niri: a blurred copy of the wallpaper, or the wallpaper itself
-/// when it stays in its place while they go by.
+/// What is behind the workspaces of niri: the wallpaper itself, when they are see-through, or what
+/// goes on around them in the overview.
 pub fn behind(monitor: &Monitor) -> LayerWindow {
     const NAME: &str = "amend4-backdrop";
 
@@ -539,8 +607,18 @@ pub fn behind(monitor: &Monitor) -> LayerWindow {
 
     let c = Theme::colors();
 
-    if backdrop.behind() {
-        return window(NAME, drawn(&c, &backdrop, monitor, backdrop.moving));
+    // a wallpaper that stays as it is can only be seen through the workspaces. without that, one
+    // that gets smaller with them is as close as it gets
+    let zooms = match options.behind {
+        Behind::Zooms => options.backdrop,
+        Behind::Still => !backdrop.behind(),
+        Behind::Blurred => false,
+    };
+
+    if zooms || backdrop.behind() {
+        let zoom = if zooms { Overview::read().zoom(&backdrop.rules) } else { 1.0 };
+
+        return window(NAME, drawn(&c, &backdrop, monitor, zoom));
     }
 
     let size = (monitor.width as f32, monitor.height as f32);
@@ -550,10 +628,42 @@ pub fn behind(monitor: &Monitor) -> LayerWindow {
 
         Rectangle::new().width(size.0).height(size.1).fill(softened(Image::cover(path), options.blur))
     } else {
-        scene(&c, options, size, 0.0, 0.0)
+        scene(&c, options, size, 0.0, 0.0, 1.0)
     };
 
     let veil = Rectangle::new().width(size.0).height(size.1).fill(alpha(Color::BLACK, f32::from(options.dim.min(90)) / 100.0));
 
     window(NAME, vec![Box::new(copy), Box::new(veil)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_goes_on_where_a_small_workspace_ends() {
+        // the workspace of the overview is in the middle, with a reflection on either side
+        assert_eq!(pieces(1920.0, 1920.0, 0.0, 0.5, 1.0), [(-480.0, 960.0, true), (480.0, 960.0, false), (1440.0, 960.0, true)]);
+
+        // as it is, there is only the picture
+        assert_eq!(pieces(1080.0, 1080.0, 0.0, 1.0, 1.0), [(0.0, 1080.0, false)]);
+
+        // niri rounds the size up and the place to the nearest pixel
+        assert_eq!(pieces(1366.0, 1366.0, 0.0, 0.35, 1.0)[1].0, 444.0);
+
+        // one that has gone on by three quarters of a screen
+        assert_eq!(pieces(1000.0, 1500.0, 750.0, 1.0, 1.0), [(-750.0, 1500.0, false), (750.0, 1500.0, true)]);
+
+        // and it leaves nothing free, however small it gets
+        for zoom in [0.05, 0.2, 0.33, 0.74, 0.99, 1.0] {
+            for from in [0.0, 300.0, 5000.0] {
+                let row = pieces(1080.0, 1300.0, from, zoom, 1.25);
+
+                let (last, long, _) = *row.last().unwrap();
+
+                assert!(row[0].0 <= 0.0 && last + long >= 1080.0, "{zoom} {from}");
+                assert!(row.windows(2).all(|two| (two[0].0 + two[0].1 - two[1].0).abs() < 0.001 && (two[1].0 * 1.25).fract().abs() < 0.001));
+            }
+        }
+    }
 }

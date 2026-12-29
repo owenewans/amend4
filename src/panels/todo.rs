@@ -111,6 +111,7 @@ fn field(c: &Scheme, place: &'static str, focused: bool) -> Rectangle {
         .placeholder(t("New task", "Новое дело"))
         .size(BODY)
         .color(c.on_surface)
+        .reach(18.0, 12.0)
         .on_change(move |typed| drop(Typing::write().typed.insert(place, typed)))
         .on_submit(move |typed| add(&typed));
 
@@ -361,6 +362,7 @@ fn row(c: &Scheme, place: &'static str, task: &Task, part: Part, width: f32) -> 
         .fill(mix(ui::surface::inner(c.surface_container_high), c.on_surface, 0.06 * near))
         .padding(Padding { left: SIDE + 2.0, right: SIDE, ..Default::default() })
         .align_child(Start, Center)
+        .name(&id)
         .on_hover(move |inside| motion::set_over(&hovered, inside))
         .child(Row::new(children![mark, ui::space(12.0, 1.0), words, ui::space(8.0, 1.0), delete.opacity(near)]).align(Center).width(Parent));
 

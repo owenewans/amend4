@@ -169,8 +169,8 @@ pub fn contents(c: &Scheme, note: &Notification, name: &str, place: &Place) -> (
     // a card with little on it is still as tall as the picture beside the words
     y = y.max(FACE);
 
-    if let Some((buttons, at)) = buttons(c, note, name, place.width) {
-        put(at, y + 12.0, buttons);
+    if let Some(buttons) = buttons(c, note, name, place.width) {
+        put(0.0, y + 12.0, buttons);
 
         y += BUTTON + 12.0;
     }
@@ -352,9 +352,10 @@ pub fn sent_by(name: &str) -> Vec<u32> {
     held::<Notifications>().list().iter().filter(|note| note.app_name() == name).map(Notification::id).collect()
 }
 
-/// The buttons under the text, as wide as what is on them, and where they start.
-fn buttons(c: &Scheme, note: &Notification, name: &str, width: f32) -> Option<(Rectangle, f32)> {
-    const GAP: f32 = 8.0;
+/// The buttons under everything else, from one side of the card to the other like a picture: one
+/// piece with lines between them. A single one is only as wide as what is on it.
+fn buttons(c: &Scheme, note: &Notification, name: &str, width: f32) -> Option<Rectangle> {
+    const GAP: f32 = 2.0;
     const SIDE: f32 = 16.0;
 
     let actions: Vec<_> =
@@ -368,44 +369,59 @@ fn buttons(c: &Scheme, note: &Notification, name: &str, width: f32) -> Option<(R
 
     let label = |words: &str| strong(words.trim(), SMALL, ink);
 
-    let wide: Vec<f32> = actions.iter().map(|action| ui::width_of(&label(action.label())) + SIDE * 2.0).collect();
+    let wanted: Vec<f32> = actions.iter().map(|action| ui::width_of(&label(action.label())) + SIDE * 2.0).collect();
+    let given = shared_out(&wanted, width - GAP * (actions.len() - 1) as f32);
 
-    let gaps = GAP * (actions.len() - 1) as f32;
-
-    // where they do not fit beside the picture they start under it
-    let left = if wide.iter().sum::<f32>() + gaps > width - FACE - BESIDE { 0.0 } else { FACE + BESIDE };
-    let inside = width - left;
-
-    // and then the longest ones give way first
-    let mut most = inside;
-
-    while wide.iter().map(|wide| wide.min(most)).sum::<f32>() + gaps > inside {
-        most -= 2.0;
-    }
+    let last = actions.len() - 1;
 
     let mut row: Items = Vec::new();
 
-    for (action, wide) in actions.into_iter().zip(wide) {
+    for (index, (action, (wanted, given))) in actions.into_iter().zip(wanted.into_iter().zip(given)).enumerate() {
         let (id, key) = (note.id(), String::from(action.key()));
         let name = format!("{name} {key}");
 
         let button = Rectangle::new()
-            .width(wide.min(most))
+            .width(given)
             .height(BUTTON)
-            .radius(ui::squeezed(&name, BUTTON / 2.0, 10.0))
             .fill(ui::lit(&name, fill, ink))
             .padding(amane::Padding { top: 0.0, right: SIDE - 1.0, bottom: 0.0, left: SIDE - 1.0 })
             .align_child(Center, Center);
 
+        let button = ui::joined(button, (index == 0, index == last), ui::squeezed(&name, BUTTON / 2.0, 10.0), 6.0);
+
         let words = label(action.label());
 
         // one that is cut off takes the whole width, and would not be in the middle
-        let button = button.child(if wide > most { words.elide() } else { words });
+        let button = button.child(if wanted > given { words.elide() } else { words });
 
         row.push(Box::new(ui::tap(button, &name, move || Notifications::invoke(id, &key))));
     }
 
-    Some((Rectangle::new().width(inside).height(BUTTON).child(Row::new(row).gap(GAP)), left))
+    Some(Rectangle::new().width(width).height(BUTTON).child(Row::new(row).gap(GAP)))
+}
+
+/// How wide each button gets: what is left over goes to all of them alike, and where there is too
+/// little the widest ones give way first.
+fn shared_out(wanted: &[f32], room: f32) -> Vec<f32> {
+    if let [one] = wanted {
+        return vec![one.min(room)];
+    }
+
+    let left = room - wanted.iter().sum::<f32>();
+
+    if left >= 0.0 {
+        let more = left / wanted.len() as f32;
+
+        return wanted.iter().map(|wide| (wide + more).floor()).collect();
+    }
+
+    let mut most = room;
+
+    while wanted.iter().map(|wide| wide.min(most)).sum::<f32>() > room {
+        most -= 1.0;
+    }
+
+    wanted.iter().map(|wide| wide.min(most)).collect()
 }
 
 /// The round picture at the left: a person with the program in the corner, or the program alone.

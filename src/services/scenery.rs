@@ -1,5 +1,5 @@
-//! What wallpapers are made of besides the picture itself: a still of a video, copies as large as
-//! the screens, and what niri has been told about them.
+//! What wallpapers are made of besides the picture itself: a still of a video, and copies as large
+//! as the screens.
 
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -11,7 +11,6 @@ use crate::paths;
 use crate::picture::{decode, size};
 
 use super::track::hash;
-use super::windows::{Compositor, compositor};
 
 /// The scenes, as a program for the graphics card.
 const SCENES: &str = include_str!("../../assets/scenes.wgsl");
@@ -72,8 +71,6 @@ pub fn take_still(path: &Path) -> PathBuf {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Fitted {
     pub path: PathBuf,
-    /// The same one turned into its reflection, for a wallpaper that goes on forever.
-    pub mirror: Option<PathBuf>,
     /// Its height for a width of one.
     pub ratio: f32,
 }
@@ -108,44 +105,32 @@ fn needed(picture: (usize, usize), screen: (u32, u32), along: Option<Along>) -> 
 
 /// Where the copy for a screen is, if it was made before.
 pub fn fitted(still: &Path, screen: (u32, u32), along: Option<Along>) -> Option<Fitted> {
-    let (path, mirror) = places(still, screen, along)?;
+    let path = place(still, screen, along)?;
 
     let (width, height) = size(&path)?;
 
-    if mirror.as_ref().is_some_and(|mirror| !mirror.is_file()) {
-        return None;
-    }
-
-    Some(Fitted { path, mirror, ratio: height as f32 / width as f32 })
+    Some(Fitted { path, ratio: height as f32 / width as f32 })
 }
 
-fn places(still: &Path, (width, height): (u32, u32), along: Option<Along>) -> Option<(PathBuf, Option<PathBuf>)> {
+fn place(still: &Path, (width, height): (u32, u32), along: Option<Along>) -> Option<PathBuf> {
     let changed = fs::metadata(still).and_then(|data| data.modified()).ok()?;
 
     let name = hash(&format!("{} {changed:?} {width}x{height} {along:?}", still.display()));
 
-    let folder = paths::cache("fitted");
-
-    Some((folder.join(format!("{name:016x}.png")), along.map(|_| folder.join(format!("{name:016x}-mirrored.png")))))
+    Some(paths::cache("fitted").join(format!("{name:016x}.png")))
 }
 
 /// Makes the copy for a screen. Takes a moment, so never while drawing.
 pub fn fit(still: &Path, screen: (u32, u32), along: Option<Along>) -> Option<Fitted> {
-    let (path, mirror) = places(still, screen, along)?;
+    let path = place(still, screen, along)?;
 
     let (width, height, channels, pixels) = decode(still).filter(|(width, height, ..)| width * height > 0)?;
 
     let (wide, tall) = needed((width, height), screen, along);
 
-    let (channels, mut pixels) = fit::cover(&Raw { width, height, channels, pixels: &pixels }, wide, tall);
+    let (channels, pixels) = fit::cover(&Raw { width, height, channels, pixels: &pixels }, wide, tall);
 
     save(&path, (wide, tall), channels, &pixels)?;
-
-    if let Some(mirror) = mirror {
-        fit::mirror(&mut pixels, wide, channels, along == Some(Along::Down));
-
-        save(&mirror, (wide, tall), channels, &pixels)?;
-    }
 
     fitted(still, screen, along)
 }
@@ -172,7 +157,7 @@ fn save(path: &Path, (width, height): (usize, usize), channels: usize, pixels: &
 
 /// Removes the copies of wallpapers that are no longer on screen.
 pub fn keep(used: &[Fitted]) {
-    let used: Vec<&Path> = used.iter().flat_map(|copy| [Some(&copy.path), copy.mirror.as_ref()]).flatten().map(PathBuf::as_path).collect();
+    let used: Vec<&Path> = used.iter().map(|copy| copy.path.as_path()).collect();
 
     for entry in fs::read_dir(paths::cache("fitted")).into_iter().flatten().flatten() {
         if !used.contains(&entry.path().as_path()) {
@@ -205,86 +190,6 @@ pub fn write_scenes() {
     }
 }
 
-/// What the configuration of niri says about the wallpaper.
-#[derive(Clone, Copy, PartialEq, Default, Debug)]
-pub struct Rules {
-    /// The blurred copy lies behind the workspaces.
-    pub backdrop: bool,
-    /// The workspaces let it shine through.
-    pub clear: bool,
-}
-
-/// What has to be in the configuration of niri for the copy behind the workspaces.
-pub const RULE: &str = r#"layer-rule {
-    match namespace="^amend4-backdrop$"
-    place-within-backdrop true
-}
-"#;
-
-/// And for a wallpaper that stays in its place while the workspaces go by. It belongs in the
-/// `layout` that is there already, niri does not take a second one.
-pub const CLEAR: &str = "background-color \"transparent\"\n";
-
-pub fn rules() -> Rules {
-    if compositor() != Compositor::Niri {
-        return Rules::default();
-    }
-
-    let main = std::env::var_os("NIRI_CONFIG").map(PathBuf::from);
-
-    let folder = main
-        .as_deref()
-        .and_then(Path::parent)
-        .map_or_else(|| paths::config_file().ancestors().nth(2).unwrap_or(Path::new("/")).join("niri"), Path::to_path_buf);
-
-    let mut texts = Vec::new();
-
-    if let Some(text) = main.and_then(|main| fs::read_to_string(main).ok()) {
-        texts.push(text);
-    }
-
-    collect(&folder, 0, &mut texts);
-
-    read_rules(&texts.join("\n"))
-}
-
-fn collect(folder: &Path, depth: usize, texts: &mut Vec<String>) {
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path();
-
-        if path.is_dir() && depth < 3 {
-            collect(&path, depth + 1, texts);
-        } else if path.extension().is_some_and(|extension| extension == "kdl")
-            && let Ok(text) = fs::read_to_string(&path)
-        {
-            texts.push(text);
-        }
-    }
-}
-
-/// Only looks for the words, without the comments.
-fn read_rules(text: &str) -> Rules {
-    let mut rules = Rules::default();
-
-    // whether the rule that is being read is about our window
-    let mut ours = false;
-
-    for line in text.lines() {
-        let line = line.split("//").next().unwrap_or("").trim();
-
-        if line.starts_with("layer-rule") {
-            ours = false;
-        }
-
-        ours |= line.contains("amend4-backdrop");
-
-        rules.backdrop |= ours && line.contains("place-within-backdrop true");
-        rules.clear |= line.contains("background-color \"transparent\"");
-    }
-
-    rules
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,19 +209,5 @@ mod tests {
 
         // and never longer than a graphics card can take
         assert_eq!(needed((30_000, 2000), screen, Some(Along::Across)), (8192, 546));
-    }
-
-    #[test]
-    fn rules_are_found_unless_they_are_commented_out() {
-        assert_eq!(read_rules(&format!("{RULE}{CLEAR}")), Rules { backdrop: true, clear: true });
-
-        let off: String = RULE.lines().map(|line| format!("// {line}\n")).collect();
-
-        assert_eq!(read_rules(&off), Rules::default());
-
-        // somebody else's rule is not ours
-        let other = "layer-rule {\n match namespace=\"^swaybg$\"\n place-within-backdrop true\n}\nlayer-rule {\n match namespace=\"^amend4-backdrop$\"\n}";
-
-        assert_eq!(read_rules(other), Rules::default());
     }
 }

@@ -2,8 +2,10 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use amane::{
@@ -16,13 +18,16 @@ use crate::panels::resources::of;
 use crate::services::held::{held, shared};
 use crate::services::processes::{Process, Processes, end, keep_watching};
 use crate::services::stats::{HISTORY, Stats, size_text};
-use crate::services::{app_icon, window_name};
+use crate::services::{app_icon, window_name, windows};
 use crate::theme::{Scheme, Theme, alpha, mix};
-use crate::ui::motion::{self, QUICK, STEADY, glide};
+use crate::ui::motion::{self, QUICK, STEADY, glide, glide_from};
+use crate::ui::scroll;
 use crate::ui::shapes::{Form, graph};
 use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, lit, meter, segmented, strong, surface, text, width_of};
 
 const NAME: &str = "tasks";
+
+const LIST: &str = "processes";
 
 const EDGE: f32 = 20.0;
 const GAP: f32 = 8.0;
@@ -31,8 +36,14 @@ const GAP: f32 = 8.0;
 const CARD: f32 = 136.0;
 const ROW: f32 = 58.0;
 
-/// The columns with numbers.
+/// What a row leaves free at its sides, its icon, and where the words begin after that.
+const PAD: f32 = 14.0;
+const PICTURE: f32 = 32.0;
+const INDENT: f32 = PICTURE + 14.0;
+
+/// The columns with numbers, and the one with the button after them.
 const NUMBER: f32 = 112.0;
+const LAST: f32 = 52.0;
 
 /// A process of an opened program.
 const PART: f32 = 34.0;
@@ -66,12 +77,37 @@ impl Service for Tasks {
     fn listen() {}
 }
 
+/// What the list was made for. It stays the same for as long as none of this changes.
+#[derive(Clone, PartialEq)]
+struct Asked {
+    round: u64,
+    apps: (usize, usize),
+    all: bool,
+    order: Order,
+    query: String,
+    /// Nothing jumps away from under the pointer.
+    steady: bool,
+    russian: bool,
+}
+
+#[derive(Default)]
+struct Listed {
+    asked: Option<Asked>,
+    /// In the order they are drawn in.
+    programs: Rc<Vec<Program>>,
+    /// Those that are opened up, or were a moment ago.
+    unfolded: Vec<String>,
+}
+
 thread_local! {
-    /// The programs in the order they were last drawn in.
-    static ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static LISTED: RefCell<Listed> = RefCell::default();
 }
 
 pub fn open() {
+    if windows::raise(NAME, "amend4-tasks") {
+        return;
+    }
+
     TextInput::set_text("tasks search", "");
 
     let mut tasks = Tasks::write();
@@ -360,20 +396,49 @@ fn grouped(list: &[Process]) -> Vec<Program> {
     groups
 }
 
-fn programs(c: &Scheme, width: f32, height: f32) -> Rectangle {
-    let tasks = Tasks::read();
-    let processes = Processes::read();
+/// Everything the list shows now. There can be hundreds of programs and frames follow each other
+/// quickly, so this is only worked out when something has changed.
+fn listed(tasks: &Tasks, processes: &Processes) -> Rc<Vec<Program>> {
     let apps = held::<Apps>();
 
-    let cores = Stats::read().cores.len().max(1) as f32;
+    let asked = Asked {
+        round: processes.round,
+        apps: (apps.list().as_ptr() as usize, apps.list().len()),
+        all: tasks.all,
+        order: tasks.order,
+        query: tasks.query.clone(),
+        steady: motion::hovered().starts_with("process "),
+        russian: russian(),
+    };
 
+    LISTED.with_borrow_mut(|listed| {
+        if listed.asked.as_ref() != Some(&asked) {
+            let before: HashMap<&str, usize> = listed.programs.iter().enumerate().map(|(place, group)| (group.key.as_str(), place)).collect();
+
+            let mut fresh = sorted(tasks, processes, &apps);
+
+            if asked.steady {
+                fresh.sort_by_key(|group| before.get(group.key.as_str()).copied().unwrap_or(usize::MAX));
+            }
+
+            drop(before);
+
+            listed.programs = Rc::new(fresh);
+            listed.asked = Some(asked);
+        }
+
+        Rc::clone(&listed.programs)
+    })
+}
+
+fn sorted(tasks: &Tasks, processes: &Processes, apps: &Apps) -> Vec<Program> {
     let mut groups = grouped(&processes.list);
 
     for group in &mut groups {
-        group.icon = app_icon(&apps, &group.key);
+        group.icon = app_icon(apps, &group.key);
 
         if group.icon.is_some() {
-            group.name = window_name(&apps, &group.key, "");
+            group.name = window_name(apps, &group.key, "");
         }
 
         group.parts.sort_by(|one, other| {
@@ -405,18 +470,37 @@ fn programs(c: &Scheme, width: f32, height: f32) -> Rectangle {
         order.then_with(|| one.name.to_lowercase().cmp(&other.name.to_lowercase()))
     });
 
-    // nothing jumps away from under the pointer
-    let steady = motion::hovered().starts_with("process ");
+    groups
+}
 
-    ORDER.with_borrow_mut(|order| {
-        if steady {
-            let place = |group: &Program| order.iter().position(|key| *key == group.key).unwrap_or(usize::MAX);
+/// How much is seen below a program that is opened up, or about to be.
+fn below(group: &Program, opened: bool) -> f32 {
+    let known = LISTED.with_borrow(|listed| listed.unfolded.contains(&group.key));
 
-            groups.sort_by_key(place);
-        } else {
-            *order = groups.iter().map(|group| group.key.clone()).collect();
-        }
+    if !opened && !known {
+        return 0.0;
+    }
+
+    let whole = if opened { group.parts.len().min(PARTS) as f32 * PART + 10.0 } else { 0.0 };
+
+    let below = glide_from(format!("process {} height", group.key), 0.0, whole, STEADY).round();
+
+    LISTED.with_borrow_mut(|listed| match opened || below > 0.0 {
+        true if !known => listed.unfolded.push(group.key.clone()),
+        false => listed.unfolded.retain(|key| *key != group.key),
+        true => {}
     });
+
+    below
+}
+
+fn programs(c: &Scheme, width: f32, height: f32) -> Rectangle {
+    let tasks = Tasks::read();
+    let processes = Processes::read();
+
+    let cores = Stats::read().cores.len().max(1) as f32;
+
+    let groups = listed(&tasks, &processes);
 
     if groups.is_empty() {
         // the first look takes a moment, and then there is always something
@@ -431,14 +515,44 @@ fn programs(c: &Scheme, width: f32, height: f32) -> Rectangle {
 
     let most = groups.iter().map(|group| group.memory).max().unwrap_or(1).max(1) as f32;
 
-    let rows: Vec<Rectangle> =
-        groups.iter().take(150).map(|group| program(c, group, width, (cores, most), tasks.opened == group.key, &tasks.asked)).collect();
+    let mut whole = 0.0;
 
-    let mut list: Items = vec![Box::new(ui::rows(rows))];
+    let places: Vec<(f32, f32)> = groups
+        .iter()
+        .map(|group| {
+            let (top, below) = (whole, below(group, tasks.opened == group.key));
 
-    list.push(Box::new(ui::space(1.0, EDGE)));
+            whole += ROW + below + ui::ROW_GAP;
 
-    ui::scroll(c, "processes", (width + EDGE, height), EDGE, Column::new(list).width(width))
+            (top, below)
+        })
+        .collect();
+
+    whole += EDGE - ui::ROW_GAP;
+
+    // another list starts at its top
+    let mut turn = DefaultHasher::new();
+
+    (tasks.all, &tasks.query).hash(&mut turn);
+
+    let offset = scroll::sight(LIST, turn.finish(), height, whole).offset;
+
+    // only what is in sight is made
+    let rows = groups.iter().zip(places).enumerate().filter(|(_, (_, (top, below)))| *top < offset + height && top + ROW + below > offset);
+
+    let rows: Items = rows
+        .map(|(index, (group, (top, below)))| {
+            let row = program(c, group, (width, below), (cores, most), tasks.opened == group.key, &tasks.asked);
+
+            let (first, last) = (if index == 0 { ui::ROUND.0 } else { ui::ROUND.1 }, if index + 1 == groups.len() { ui::ROUND.0 } else { ui::ROUND.1 });
+
+            let row = row.radius_top_left(first).radius_top_right(first).radius_bottom_left(last).radius_bottom_right(last);
+
+            Box::new(ui::below(top, row)) as Box<dyn Widget>
+        })
+        .collect();
+
+    ui::scroll(c, LIST, (width + EDGE, height), EDGE, Rectangle::new().width(width).height(whole).child(Stack::new(rows)))
 }
 
 /// A share with one digit after the point, or the comma.
@@ -457,14 +571,11 @@ fn count_text(count: usize) -> String {
 fn program(
     c: &Scheme,
     group: &Program,
-    width: f32,
+    (width, below): (f32, f32),
     (cores, most): (f32, f32),
     opened: bool,
     asked: &Option<(String, Instant)>,
 ) -> Rectangle {
-    const PAD: f32 = 14.0;
-    const PICTURE: f32 = 32.0;
-
     let id = format!("process {}", group.key);
 
     let picture = match &group.icon {
@@ -489,7 +600,7 @@ fn program(
 
     let share = group.cpu / cores;
 
-    let room = width - PAD * 2.0 - PICTURE - 14.0 - NUMBER * 2.0 - 40.0 - 8.0;
+    let room = width - PAD * 2.0 - INDENT - NUMBER * 2.0 - LAST;
 
     let count = if group.parts.len() > 1 { count_text(group.parts.len()) } else { String::new() };
 
@@ -510,25 +621,22 @@ fn program(
 
     let line = Row::new(children![
         picture,
-        ui::space(14.0, 1.0),
+        ui::space(INDENT - PICTURE, 1.0),
         Rectangle::new().width(room).height(ROW).align_child(Start, Center).child(ui::two_lines(c, &group.name, &count)),
         number(decimal(share * 100.0), share, if share > 0.5 { c.error } else { c.primary }),
         number(size_text(group.memory as f64), group.memory as f32 / most, c.tertiary),
-        Rectangle::new().width(40.0).height(36.0).align_child(End, Center).opacity(amount).child(finish),
+        Rectangle::new().width(LAST).height(36.0).align_child(Center, Center).opacity(amount).child(finish),
     ])
     .align(Center);
 
     let line = Rectangle::new().width(width - PAD * 2.0).height(ROW).align_child(Start, Center).child(line);
 
-    let shown = group.parts.iter().take(PARTS);
-
-    let below = if opened { shown.len() as f32 * PART + 10.0 } else { 0.0 };
-    let height = ROW + glide(format!("{id} height"), below, STEADY);
+    let height = ROW + below;
 
     let mut layers: Items = vec![Box::new(line)];
 
-    if height > ROW {
-        let parts = shown.map(|process| Box::new(part(c, process, width - PAD * 2.0, cores)) as Box<dyn Widget>);
+    if below > 0.0 {
+        let parts = group.parts.iter().take(PARTS).map(|process| Box::new(part(c, process, width - PAD * 2.0, cores)) as Box<dyn Widget>);
 
         layers.push(Box::new(Column::new(parts.collect())));
     }
@@ -538,7 +646,9 @@ fn program(
     let base = surface::inner(if opened { c.surface_container_high } else { c.surface_container });
 
     ui::tap(
-        ui::fill_width(height)
+        Rectangle::new()
+            .width(width)
+            .height(height)
             .clip()
             .fill(lit(&id, base, c.on_surface))
             .padding(Padding { left: PAD, right: PAD, ..Default::default() })
@@ -555,7 +665,7 @@ fn program(
 
 /// One process of a program that was opened up.
 fn part(c: &Scheme, process: &Process, width: f32, cores: f32) -> Rectangle {
-    const PID: f32 = 70.0;
+    const PID: f32 = 72.0;
 
     let id = format!("process part {}", process.pid);
     let pid = process.pid;
@@ -578,15 +688,16 @@ fn part(c: &Scheme, process: &Process, width: f32, cores: f32) -> Rectangle {
 
     Rectangle::new().width(width).height(PART).align_child(Start, Center).child(
         Row::new(children![
+            ui::space(INDENT, 1.0),
             Rectangle::new().width(PID).height(PART).align_child(Start, Center).child(text(pid.to_string(), SMALL, c.on_surface_variant)),
             Rectangle::new()
-                .width(width - PID - NUMBER * 2.0 - 40.0)
+                .width(width - INDENT - PID - NUMBER * 2.0 - LAST)
                 .height(PART)
                 .align_child(Start, Center)
                 .child(text(said, SMALL, c.on_surface).elide()),
             number(decimal(process.cpu / cores * 100.0)),
             number(size_text(process.memory as f64)),
-            Rectangle::new().width(36.0).height(PART).align_child(End, Center).child(finish),
+            Rectangle::new().width(LAST).height(PART).align_child(Center, Center).child(finish),
         ])
         .align(Center),
     )
