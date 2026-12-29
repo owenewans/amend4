@@ -74,8 +74,11 @@ local access
 -- when it was listed, in seconds since the start of the machine
 local listed = -1000
 
--- files that could be added, while they are being chosen from
+-- files and links that could be added, while they are being chosen from
 local offers
+
+-- the tunnel that somebody is asked about before it is deleted
+local leaving
 
 local item
 
@@ -206,7 +209,9 @@ end
 local function state(name)
     local link = links[name]
 
-    if busy[name] then
+    if busy[name] == "gone" then
+        return t("Deleting", "Удаляется")
+    elseif busy[name] then
         return busy[name] == "up" and t("Starting", "Включается") or t("Stopping", "Отключается")
     elseif not link then
         return t("Off", "Отключён")
@@ -432,7 +437,14 @@ local function as_root(commands, done, index)
         if status == 0 then
             as_root(commands, done, index + 1)
         elseif needs_password(output) then
-            in_terminal(root .. table.concat(commands, " && " .. root, index), function(_, status)
+            local rest = table.concat(commands, " && ", index)
+
+            -- doas may ask for every command, so several of them go as one
+            if index < #commands then
+                rest = "sh -c " .. amend4.quote(rest)
+            end
+
+            in_terminal(root .. rest, function(_, status)
                 done(status == 0)
             end)
         else
@@ -492,14 +504,59 @@ end
 
 -- the kernel allows 15 letters, and awg-quick not all of them
 local function name_for(path)
-    local name = (path:match("([^/]+)$") or ""):gsub("%.conf$", ""):gsub("[^%w_=+.-]+", "-"):sub(1, 15)
+    local name = (path:match("([^/]+)$") or ""):gsub("%.conf$", ""):gsub("%.vpn$", ""):gsub("[^%w_=+.-]+", "-")
 
-    return (name:gsub("^%-+", ""):gsub("%-+$", ""))
+    return (name:gsub("^%-+", ""):sub(1, 15):gsub("%-+$", ""))
 end
 
--- what is wrong with a file, and whether it runs commands of its own
-local function check(path)
-    local text = read(path):lower()
+local function is_link(text)
+    return text:find("^%s*vpn:/") ~= nil
+end
+
+-- the configuration in a link of the Amnezia app, and what the server is called there. It is
+-- JSON, packed by Qt, which puts the length in front of it
+local function unpacked(link)
+    local data = amend4.base64((link:gsub("%s+", ""):gsub("^vpn:/+", ""))) or ""
+    local text = amend4.inflate(data:sub(5)) or data:match("^{.*}$")
+    local settings = text and amend4.json.decode(text)
+
+    if type(settings) ~= "table" then
+        return nil
+    end
+
+    local found
+
+    for _, container in ipairs(type(settings.containers) == "table" and settings.containers or {}) do
+        local part = container.awg or container.wireguard
+        local last = type(part) == "table" and type(part.last_config) == "string" and amend4.json.decode(part.last_config)
+
+        -- the one the app itself would use comes first
+        if type(last) == "table" and type(last.config) == "string" and (not found or container.container == settings.defaultContainer) then
+            found = last.config
+        end
+    end
+
+    if not found then
+        return nil
+    end
+
+    local servers = { PRIMARY = settings.dns1, SECONDARY = settings.dns2 }
+
+    found = found:gsub("%$(%u+)_DNS", function(which)
+        return servers[which] or ""
+    end)
+
+    -- a list of servers with one of them missing
+    found = found:gsub("([Dd][Nn][Ss]%s*=[^\r\n]-)[%s,]*([\r\n])", "%1%2")
+
+    local name = name_for(tostring(settings.description or ""))
+
+    return found, name ~= "" and name or "amnezia"
+end
+
+-- what is wrong with a configuration, and whether it runs commands of its own
+local function check(text)
+    text = (text or ""):lower()
 
     if not text:find("%[interface%]") or not text:find("privatekey%s*=") then
         return t("Not a configuration of AmneziaWG", "Это не конфигурация AmneziaWG")
@@ -514,21 +571,72 @@ local function check(path)
     end
 end
 
-local function add(path)
-    path = trimmed(path):gsub("^file://", ""):gsub("^~", os.getenv("HOME") or "~")
+-- the text of a file or a link, and the name for its tunnel
+local function opened(what)
+    if is_link(what) then
+        return unpacked(what)
+    end
 
-    local name = name_for(path)
-    local wrong = check(path)
+    local text = read(what)
 
-    if known(name) then
+    if is_link(text) then
+        return unpacked(text)
+    end
+
+    return text, name_for(what)
+end
+
+-- one that nobody has: a link gives no choice, and two servers can be called the same
+local function free(name)
+    local new, count = name, 1
+
+    while known(new) do
+        count = count + 1
+        new = name:sub(1, 14 - #tostring(count)) .. "-" .. count
+    end
+
+    return new
+end
+
+-- takes the path of a file, or a link
+local function add(what)
+    what = trimmed(what)
+
+    if not is_link(what) then
+        what = what:gsub("^file://", ""):gsub("^~", os.getenv("HOME") or "~")
+    end
+
+    local text, name = opened(what)
+    local wrong = check(text)
+
+    if is_link(what) then
+        name = name and free(name)
+        wrong = not text and t("No AmneziaWG in this link", "В этой ссылке нет AmneziaWG") or wrong
+    elseif name and known(name) then
         wrong = t("There is one with this name", "Такое имя уже есть")
     end
 
     if wrong then
-        amend4.notify { title = name, text = wrong }
+        amend4.notify { title = name or "AmneziaWG", text = wrong }
 
-        return
+        return wrong
     end
+
+    -- the text holds a key, so nobody else may read it on the way either
+    local path = scratch("conf")
+
+    os.execute("umask 077; : >" .. amend4.quote(path))
+
+    local file = io.open(path, "w")
+
+    if not file then
+        amend4.notify { title = name, text = path }
+
+        return path
+    end
+
+    file:write(text)
+    file:close()
 
     local target = amend4.quote(folder() .. "/" .. name .. ".conf")
 
@@ -538,6 +646,8 @@ local function add(path)
         .. "; false; else install -m 600 " .. amend4.quote(path) .. " " .. target .. "; fi"
 
     as_root({ "sh -c " .. amend4.quote(script) }, function(done, why)
+        os.remove(path)
+
         if done then
             offers = nil
             keep { name, table.unpack(store.names) }
@@ -547,11 +657,59 @@ local function add(path)
     end)
 end
 
--- files that look right, from where a browser puts them
+-- deletes a tunnel and its file. One that is up goes down first
+local function delete(name)
+    if next(busy) then
+        return "busy"
+    end
+
+    local commands = { "rm -f " .. amend4.quote(folder() .. "/" .. name .. ".conf") }
+
+    if links[name] then
+        table.insert(commands, 1, quick("down", name))
+    end
+
+    busy[name] = "gone"
+
+    as_root(commands, function(done, why)
+        busy = {}
+
+        look()
+
+        if done then
+            local names = {}
+
+            for _, other in ipairs(store.names) do
+                if other ~= name then
+                    table.insert(names, other)
+                end
+            end
+
+            keep(names)
+
+            store.last = store.last ~= name and store.last or nil
+        elseif why then
+            amend4.notify { title = name, text = why ~= "" and why or t("Could not be deleted", "Не удалось удалить") }
+        end
+    end)
+end
+
+-- what looks right: a link that was copied, and files from where a browser puts them
 local function offer()
     offers = {}
 
-    local places = 'd=$(xdg-user-dir DOWNLOAD 2>/dev/null); for f in "${d:-$HOME/Downloads}"/*.conf "$HOME"/*.conf; do [ -f "$f" ] && printf "%s\\n" "$f"; done'
+    local copied = amend4.clipboard() or ""
+
+    if is_link(copied) then
+        local text, name = unpacked(copied)
+        local wrong, commands = check(text)
+
+        if not wrong and not known(name) then
+            table.insert(offers, { path = copied, name = name, commands = commands, copied = true })
+        end
+    end
+
+    local places = 'd=$(xdg-user-dir DOWNLOAD 2>/dev/null); d=${d:-$HOME/Downloads}; for f in "$d"/*.conf "$d"/*.vpn "$HOME"/*.conf "$HOME"/*.vpn; do [ -f "$f" ] && printf "%s\\n" "$f"; done'
 
     amend4.run(places, function(output)
         if not offers then
@@ -561,11 +719,12 @@ local function offer()
         local found = {}
 
         for path in output:gmatch("[^\n]+") do
-            local wrong, commands = check(path)
+            local text, name = opened(path)
+            local wrong, commands = check(text)
 
-            if not wrong and not found[path] and not known(name_for(path)) then
+            if not wrong and not found[path] and not known(name) then
                 found[path] = true
-                table.insert(offers, { path = path, name = name_for(path), commands = commands })
+                table.insert(offers, { path = path, name = name, commands = commands })
             end
         end
     end)
@@ -593,6 +752,33 @@ local function tunnel(name)
 
     if busy[name] then
         on = busy[name] == "up"
+    elseif leaving == name then
+        return ui.entry {
+            text = name,
+            detail = t("Delete?", "Удалить?"),
+            icon = "delete",
+            color = "error",
+            ui.row {
+                gap = 4,
+                ui.button {
+                    icon = "close",
+                    style = "plain",
+                    size = 36,
+                    on_click = function()
+                        leaving = nil
+                    end,
+                },
+                ui.button {
+                    icon = "check",
+                    style = "filled",
+                    size = 36,
+                    on_click = function()
+                        leaving = nil
+                        delete(name)
+                    end,
+                },
+            },
+        }
     end
 
     return ui.entry {
@@ -604,6 +790,15 @@ local function tunnel(name)
         on_click = function()
             toggle(name)
         end,
+        not busy[name] and ui.button {
+            icon = "delete",
+            style = "plain",
+            size = 36,
+            hover = true,
+            on_click = function()
+                leaving = name
+            end,
+        },
         ui.switch {
             id = "switch " .. name,
             on = on,
@@ -622,8 +817,10 @@ local function chooser()
 
         table.insert(lines, ui.entry {
             text = offer.name,
-            detail = offer.commands and t("Runs commands as root", "Запускает команды от root") or offer.path:gsub("^" .. (os.getenv("HOME") or "~"):gsub("%p", "%%%0"), "~"),
-            icon = "note_add",
+            detail = offer.commands and t("Runs commands as root", "Запускает команды от root")
+                or offer.copied and t("From the clipboard", "Из буфера обмена")
+                or offer.path:gsub("^" .. (os.getenv("HOME") or "~"):gsub("%p", "%%%0"), "~"),
+            icon = offer.copied and "content_paste" or "note_add",
             color = offer.commands and "error" or "",
             on_click = function()
                 add(offer.path)
@@ -631,7 +828,7 @@ local function chooser()
         })
     end
 
-    table.insert(lines, ui.input { id = "path", text = "~/tunnel.conf", icon = "file_open", on_submit = add })
+    table.insert(lines, ui.input { id = "path", text = t("vpn:// or ~/tunnel.conf", "vpn:// или ~/tunnel.conf"), icon = "file_open", on_submit = add })
 
     return ui.column(lines)
 end
@@ -802,6 +999,18 @@ amend4.command("down", function(name)
     name = name or next(links)
 
     return name and switch(name, false)
+end)
+
+amend4.command("add", function(what)
+    return add(what or "")
+end)
+
+amend4.command("delete", function(name)
+    if not name or not known(name) then
+        return "no tunnel"
+    end
+
+    return delete(name)
 end)
 
 amend4.command("status", function()

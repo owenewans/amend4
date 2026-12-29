@@ -240,7 +240,9 @@ to have them written in one instead.
 .B ui.entry
 A line of a list:
 .IR text ", " detail ", " icon ", " on_click .
-Pieces inside it stand at its end.
+Pieces inside it stand at its end, and those with
+.B hover = true
+only come while the pointer is on the entry.
 .TP
 .B ui.switch
 .IR text ", " on ", " on_change(on) .
@@ -353,6 +355,10 @@ Shows a notification, with the sound chosen in the settings.
 .BI amend4.copy( text )
 Puts a text on the clipboard.
 .TP
+.B amend4.clipboard()
+The text that was copied last, or
+.BR nil .
+.TP
 .BI amend4.t( english ", " russian )
 The one for the language of the shell.
 .TP
@@ -363,6 +369,10 @@ Write to the output of the shell.
 Turn a value into JSON and back. Text that is not JSON gives
 .B nil
 and the reason.
+.TP
+.BR amend4.base64() ", " amend4.inflate()
+Unpack base64, also in the form for addresses, and zlib. What is neither gives
+.BR nil .
 .SH AMNEZIAWG
 Switches the tunnels of
 .BR awg-quick (8).
@@ -376,8 +386,20 @@ means that the tunnel is up and has been asking for 15 seconds without getting a
 .PP
 The button with a plus offers the configurations in
 .I ~/Downloads
-and the home folder, and copies the chosen one to
+and the home folder, and a
+.B vpn://
+link of the Amnezia app that was copied. The field takes a path or a link.
+What is chosen goes to
 .IR /etc/amnezia/amneziawg .
+Links that only hold the access to a subscription have no configuration in them and cannot be used.
+.PP
+The bin on a tunnel, which comes with the pointer, turns it off and deletes its file.
+.TP
+.BI "amend4 plugin amneziawg add " "file or link"
+Adds a tunnel.
+.TP
+.BI "amend4 plugin amneziawg delete " name
+Deletes one without asking.
 .TP
 .BR "amend4 plugin amneziawg toggle" " [\fIname\fR]"
 Switches a tunnel, or the last one.
