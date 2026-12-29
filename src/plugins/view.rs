@@ -189,8 +189,13 @@ fn draw(place: Place, node: &Node) -> Box<dyn Widget> {
         Kind::Switch => {
             let act = act(place, node);
 
-            let title = strong(node.text.as_str(), BODY, c.on_surface);
             let switch = ui::switch(c, &place.id(node), node.on, move |on| act(json!(on)));
+
+            if node.text.is_empty() {
+                return Box::new(switch);
+            }
+
+            let title = strong(node.text.as_str(), BODY, c.on_surface);
 
             Box::new(Rectangle::new().width(width).height(40.0).align_child(Start, Center).child(ui::spread(title, switch)))
         }
@@ -289,9 +294,14 @@ fn words(place: Place, node: &Node) -> Box<dyn Widget> {
 }
 
 /// What needs no width of its own takes what the others leave.
-fn stretches(kind: Kind) -> bool {
+fn stretches(node: &Node) -> bool {
+    // without a text there is only the switch itself
+    if node.kind == Kind::Switch && node.text.is_empty() {
+        return false;
+    }
+
     matches!(
-        kind,
+        node.kind,
         Kind::Column | Kind::Card | Kind::Entry | Kind::Switch | Kind::Slider | Kind::Progress | Kind::Graph | Kind::Input | Kind::Spacer
     )
 }
@@ -299,7 +309,7 @@ fn stretches(kind: Kind) -> bool {
 fn row(place: Place, node: &Node) -> Row {
     let gap = node.gap.unwrap_or(GAP);
 
-    let free = |child: &Node| stretches(child.kind) && child.width.is_none();
+    let free = |child: &Node| stretches(child) && child.width.is_none();
 
     let gaps = gap * node.children.len().saturating_sub(1) as f32;
 

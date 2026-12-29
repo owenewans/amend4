@@ -169,7 +169,8 @@ pub fn folder_text() -> String {
 }
 
 /// Plugins that come along: the name, the icon, the title and the code.
-pub const EXAMPLES: [(&str, &str, &str, &str); 5] = [
+pub const EXAMPLES: [(&str, &str, &str, &str); 6] = [
+    ("amneziawg", icons::VPN_KEY, "AmneziaWG", include_str!("../../plugins/amneziawg.lua")),
     ("newyear", icons::CELEBRATION, "New Year", include_str!("../../plugins/newyear.lua")),
     ("pomodoro", icons::TIMER, "Pomodoro", include_str!("../../plugins/pomodoro.lua")),
     ("snow", icons::AC_UNIT, "Snow", include_str!("../../plugins/snow.lua")),

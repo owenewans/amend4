@@ -1,4 +1,4 @@
-.TH AMEND4-PLUGINS 5 2026-12-28 "amend4 0.1.0"
+.TH AMEND4-PLUGINS 5 2026-12-29 "amend4 0.1.0"
 .SH NAME
 amend4-plugins \- Lua plugins for amend4
 .SH SYNOPSIS
@@ -8,8 +8,8 @@ amend4-plugins \- Lua plugins for amend4
 .SH DESCRIPTION
 A plugin is a Lua 5.4 script.
 It can put items on the bar, open a panel under them, put widgets on the desktop, draw over the whole screen, add results to the launcher, have settings and answer commands.
-Five come with the shell, and the Plugins page of the settings adds them to the folder:
-.BR newyear ", " pomodoro ", " snow ", " ssh " and " updates .
+Six come with the shell, and the Plugins page of the settings adds them to the folder:
+.BR amneziawg ", " newyear ", " pomodoro ", " snow ", " ssh " and " updates .
 .PP
 The folder is watched: a plugin starts when its file appears and starts again when the file is saved.
 A plugin in a folder of its own can load its other files with
@@ -244,6 +244,7 @@ Pieces inside it stand at its end.
 .TP
 .B ui.switch
 .IR text ", " on ", " on_change(on) .
+Without a text it takes no more room than the switch, for the end of an entry.
 .TP
 .B ui.slider
 .IR value " from 0 to 1, " on_change(value) .
@@ -362,6 +363,66 @@ Write to the output of the shell.
 Turn a value into JSON and back. Text that is not JSON gives
 .B nil
 and the reason.
+.SH AMNEZIAWG
+Switches the tunnels of
+.BR awg-quick (8).
+A right click on the item switches the last one, and
+.B vpn
+in the launcher finds them by name.
+Which of them are up and what goes through them is read without root.
+.PP
+.B No answer
+means that the tunnel is up and has been asking for 15 seconds without getting anything back.
+.PP
+The button with a plus offers the configurations in
+.I ~/Downloads
+and the home folder, and copies the chosen one to
+.IR /etc/amnezia/amneziawg .
+.TP
+.BR "amend4 plugin amneziawg toggle" " [\fIname\fR]"
+Switches a tunnel, or the last one.
+.TP
+.BR "amend4 plugin amneziawg up" " [\fIname\fR], " down " [\fIname\fR]"
+Turn it on or off.
+.TP
+.B amend4 plugin amneziawg status
+Prints a line for each tunnel.
+.PP
+Switching needs root.
+A terminal opens for the password unless
+.BR doas (1)
+or
+.BR sudo (8)
+allow it without one.
+For a tunnel called
+.B home
+that takes these lines at the end of
+.IR /etc/doas.conf ,
+with the name of the user:
+.PP
+.EX
+permit nopass \fIuser\fP cmd ls args -1 /etc/amnezia/amneziawg
+permit nopass \fIuser\fP cmd awg-quick args up home
+permit nopass \fIuser\fP cmd awg-quick args down home
+.EE
+.PP
+or this one in
+.IR /etc/sudoers.d/amneziawg :
+.PP
+.EX
+\fIuser\fP ALL=(root) NOPASSWD: /usr/bin/ls -1 /etc/amnezia/amneziawg, \e
+    /usr/bin/awg-quick up home, /usr/bin/awg-quick down home
+.EE
+.PP
+Do not allow
+.B awg-quick
+with any argument: it takes the path of a file as well, and a configuration can run commands as root.
+.PP
+A configuration with a
+.B DNS
+line needs
+.BR resolvconf (8),
+which openresolv has.
 .SH FILES
 .TP
 .I ~/.local/state/amend4/plugins/\fIname\fB.json
