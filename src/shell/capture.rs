@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use amane::{
     Button, Canvas, Cap, Center, Color, Column, Crosshair, Full, Image, Key, Keyboard, Layer, LayerWindow, Monitor,
@@ -48,7 +48,10 @@ thread_local! {
 }
 
 /// Milliseconds for the circle to close.
-const CLOSES: u64 = 460;
+const CLOSES: u64 = 640;
+
+/// Milliseconds the circle is behind the pointer that it follows.
+const BEHIND: f32 = 70.0;
 
 /// The circle the shade comes in around, and goes away around.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -58,6 +61,13 @@ struct Iris {
 }
 
 impl Iris {
+    /// Runs after a point, the faster the further away it is.
+    fn chase(&mut self, to: Point, passed: Duration) {
+        let left = (-passed.as_secs_f32() * 1000.0 / motion::length(BEHIND).max(0.001)).exp();
+
+        self.middle = Point { x: to.x + (self.middle.x - to.x) * left, y: to.y + (self.middle.y - to.y) * left };
+    }
+
     /// How large it has to be to leave the whole screen free.
     fn reach(middle: Point, (width, height): (f32, f32)) -> f32 {
         middle.x.max(width - middle.x).hypot(middle.y.max(height - middle.y))
@@ -101,10 +111,8 @@ struct Cover {
     /// The picture it lies on, which is another one every time.
     still: PathBuf,
     shade: Shade,
-    /// Where the pointer was found. The circle closes there.
-    aim: Option<Point>,
-    /// Whether the picture was drawn once.
-    begun: bool,
+    /// When it was drawn, which is nothing before the first time.
+    drawn: Option<Instant>,
 }
 
 impl Cover {
@@ -116,13 +124,12 @@ impl Cover {
         Self {
             still: still.path.clone(),
             shade: Shade { iris, offered: Hole::none(), chosen: Hole::none() },
-            aim: None,
-            begun: false,
+            drawn: None,
         }
     }
 }
 
-/// Has the shade close in around the pointer, and leave free what is offered and what is chosen.
+/// Has the shade close in on the pointer wherever that goes, and leave free what is offered and what is chosen.
 fn cover(output: &str, still: &Still, offered: Option<Area>, chosen: Option<Area>) -> Shade {
     /// How far the circle has closed when the window under the pointer begins to light up.
     const LIGHTS: f32 = 0.6;
@@ -134,27 +141,29 @@ fn cover(output: &str, still: &Still, offered: Option<Area>, chosen: Option<Area
             covers.insert(String::from(output), Cover::new(still));
         }
 
-        let Cover { shade, aim, begun, .. } = covers.get_mut(output).expect("it was just put there");
+        let Cover { shade, drawn, .. } = covers.get_mut(output).expect("it was just put there");
 
-        // some compositors take a moment to tell
-        *aim = aim.or(grip::pointer());
+        let to = grip::pointer();
 
-        let to = aim.unwrap_or(middle(still.size));
-        let place = |side: &str, value: f32| glide(format!("cut cover {output} {side}"), value, STEADY);
+        let closed = if let Some(before) = drawn {
+            if let Some(to) = to {
+                shade.iris.chase(to, before.elapsed());
+            }
 
-        let middle = Point { x: place("x", to.x), y: place("y", to.y) };
-
-        // the first frame takes long, with a picture as large as the screen to hand over
-        let closed = if *begun { glide_from(format!("cut cover {output} iris"), 0.0, 1.0, CLOSES) } else { 0.0 };
-
-        if !*begun {
-            *begun = true;
+            glide_from(format!("cut cover {output} iris"), 0.0, 1.0, CLOSES)
+        } else {
+            // the first frame takes long, with a picture as large as the screen to hand over
+            shade.iris.middle = to.unwrap_or(shade.iris.middle);
 
             motion::moves();
             amane::request_frame();
-        }
 
-        shade.iris = Iris { middle, radius: Iris::reach(middle, still.size) * (1.0 - closed) };
+            0.0
+        };
+
+        *drawn = Some(Instant::now());
+
+        shade.iris.radius = Iris::reach(shade.iris.middle, still.size) * (1.0 - closed);
 
         let light = |name: &str, lit: bool, milliseconds: u64| {
             glide_from(format!("cut cover {output} {name}"), 0.0, f32::from(u8::from(lit)), milliseconds)
