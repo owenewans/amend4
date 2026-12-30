@@ -562,6 +562,10 @@ impl Paint<'_> {
     fn word(&self, word: &str) -> Option<String> {
         let is_dark = self.mode == Mode::Dark;
 
+        if let Some((dark, light)) = word.split_once('|') {
+            return self.word(if is_dark { dark } else { light });
+        }
+
         match word {
             "mode" => return Some(String::from(if is_dark { "dark" } else { "light" })),
             "is_dark" => return Some(is_dark.to_string()),
@@ -898,6 +902,40 @@ mod tests {
         assert_eq!(paint.fill("@surface+primary*100@ @surface+primary*0@"), format!("{primary} {}", scheme.surface.hex()));
         assert_eq!(paint.fill("me@here.org @nothing@ @"), "me@here.org @nothing@ @");
         assert!(paint.fill("@term3@ @primary:short@").len() == 12);
+
+        let light = Paint { mode: Mode::Light, ..paint };
+
+        assert_eq!(paint.fill("@primary|surface@ a|b"), format!("{primary} a|b"));
+        assert_eq!(light.fill("@primary|surface@ a|b"), format!("{} a|b", scheme.surface.hex()));
+    }
+
+    #[test]
+    fn active_parts_of_telegram_are_light_on_dark() {
+        let (_, _, files) = READY.iter().find(|(id, _, _)| *id == "telegram").unwrap();
+        let (_, template) = files[0];
+
+        for (name, mode, scheme) in crate::theme::every_palette() {
+            let filled = Paint { scheme: &scheme, mode, home: Path::new("/h") }.fill(template);
+
+            let color = |wanted: &str| {
+                let line = filled.lines().find_map(|line| line.strip_prefix(wanted)?.strip_prefix(": ")).unwrap();
+
+                crate::theme::parse_hex(line.trim_end_matches(';')).unwrap()
+            };
+
+            let pairs = [
+                ("windowFgActive", "windowBgActive", 3.5),
+                ("activeButtonFg", "activeButtonBg", 3.5),
+                ("activeButtonFgOver", "activeButtonBgOver", 3.5),
+                ("windowBgActive", "windowBg", 1.5),
+            ];
+
+            for (front, back, least) in pairs {
+                let found = crate::theme::contrast(color(front), color(back));
+
+                assert!(found >= least, "{name} {mode:?} {front} on {back}: {found:.2}");
+            }
+        }
     }
 
     #[test]

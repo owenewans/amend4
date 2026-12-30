@@ -720,6 +720,27 @@ pub fn terminal_colors(scheme: &Scheme, mode: Mode) -> [Color; 16] {
 }
 
 #[cfg(test)]
+pub fn every_palette() -> Vec<(String, Mode, Scheme)> {
+    let sources = [(0x4a, 0x7f, 0xb5), (0x80, 0x80, 0x80), (0x6b, 0x66, 0x5c), (0xff, 0x20, 0x10), (0xe8, 0xe0, 0x30), (0x10, 0xe0, 0x60), (0x90, 0x20, 0xf0)];
+
+    let mut palettes = Vec::new();
+
+    for mode in [Mode::Dark, Mode::Light] {
+        for (red, green, blue) in sources {
+            let mut seeds = Seeds::from(Rgb::new(red, green, blue));
+
+            seeds.second = Some(Hct::new(Rgb::new(blue, red, green)));
+
+            palettes.extend(VARIANTS.iter().map(|&variant| (format!("{variant:?} from {red:02x}{green:02x}{blue:02x}"), mode, build(&seeds, variant, mode))));
+        }
+
+        palettes.extend(SCHEMES.iter().map(|(id, _, _)| (String::from(*id), mode, ready_made(id, mode).expect("scheme file is complete"))));
+    }
+
+    palettes
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::surface::{PULL, horizon};
@@ -727,49 +748,33 @@ mod tests {
     // every pair the interface puts text on has to be readable in every palette
     #[test]
     fn text_is_readable_in_every_palette() {
-        for mode in [Mode::Dark, Mode::Light] {
-            let sources = [(0x4a, 0x7f, 0xb5), (0x80, 0x80, 0x80), (0x6b, 0x66, 0x5c), (0xff, 0x20, 0x10), (0xe8, 0xe0, 0x30), (0x10, 0xe0, 0x60), (0x90, 0x20, 0xf0)];
+        for (name, mode, scheme) in every_palette() {
+            let tinted = mix(scheme.surface_container_low, scheme.primary, PULL);
 
-            let generated = sources.into_iter().flat_map(|(red, green, blue)| {
-                VARIANTS.iter().map(move |&variant| {
-                    let mut seeds = Seeds::from(Rgb::new(red, green, blue));
+            let pairs = [
+                ("body", scheme.on_surface, scheme.surface_container, 4.5),
+                ("muted", scheme.on_surface_variant, scheme.surface_container, 4.5),
+                ("primary", scheme.on_primary, scheme.primary, 4.5),
+                ("container", scheme.on_secondary_container, scheme.secondary_container, 4.5),
+                ("body in a group", scheme.on_surface, scheme.surface_container_highest, 4.5),
+                ("muted in a group", scheme.on_surface_variant, scheme.surface_container_high, 4.5),
+                ("muted on a button", scheme.on_surface_variant, scheme.surface_container_highest, 4.5),
+                ("weekend", scheme.tertiary, scheme.surface_container_high, 4.5),
+                ("headline", scheme.on_primary_container, scheme.primary_container, 4.5),
+                ("attention", scheme.on_tertiary_container, scheme.tertiary_container, 4.5),
+                ("alarm", scheme.on_error_container, scheme.error_container, 4.5),
+                ("error", scheme.on_error, scheme.error, 4.5),
+                ("ring", scheme.secondary, scheme.surface_container_highest, 3.0),
+                // the far ends of the gradients
+                ("body on a gradient", scheme.on_surface, tinted, 4.5),
+                ("muted on a gradient", scheme.on_surface_variant, tinted, 4.5),
+                ("sky", scheme.on_primary_container, horizon(&scheme), 4.5),
+            ];
 
-                    seeds.second = Some(Hct::new(Rgb::new(blue, red, green)));
+            for (pair, text, background, least) in pairs {
+                let found = contrast(text, background);
 
-                    (format!("{variant:?} from {red:02x}{green:02x}{blue:02x}"), build(&seeds, variant, mode))
-                })
-            });
-
-            let ready = SCHEMES.iter().map(|(id, _, _)| (String::from(*id), ready_made(id, mode).expect("scheme file is complete")));
-
-            for (name, scheme) in generated.chain(ready) {
-                let tinted = mix(scheme.surface_container_low, scheme.primary, PULL);
-
-                let pairs = [
-                    ("body", scheme.on_surface, scheme.surface_container, 4.5),
-                    ("muted", scheme.on_surface_variant, scheme.surface_container, 4.5),
-                    ("primary", scheme.on_primary, scheme.primary, 4.5),
-                    ("container", scheme.on_secondary_container, scheme.secondary_container, 4.5),
-                    ("body in a group", scheme.on_surface, scheme.surface_container_highest, 4.5),
-                    ("muted in a group", scheme.on_surface_variant, scheme.surface_container_high, 4.5),
-                    ("muted on a button", scheme.on_surface_variant, scheme.surface_container_highest, 4.5),
-                    ("weekend", scheme.tertiary, scheme.surface_container_high, 4.5),
-                    ("headline", scheme.on_primary_container, scheme.primary_container, 4.5),
-                    ("attention", scheme.on_tertiary_container, scheme.tertiary_container, 4.5),
-                    ("alarm", scheme.on_error_container, scheme.error_container, 4.5),
-                    ("error", scheme.on_error, scheme.error, 4.5),
-                    ("ring", scheme.secondary, scheme.surface_container_highest, 3.0),
-                    // the far ends of the gradients
-                    ("body on a gradient", scheme.on_surface, tinted, 4.5),
-                    ("muted on a gradient", scheme.on_surface_variant, tinted, 4.5),
-                    ("sky", scheme.on_primary_container, horizon(&scheme), 4.5),
-                ];
-
-                for (pair, text, background, least) in pairs {
-                    let found = contrast(text, background);
-
-                    assert!(found >= least, "{name} {mode:?} {pair}: {found:.2}");
-                }
+                assert!(found >= least, "{name} {mode:?} {pair}: {found:.2}");
             }
         }
     }

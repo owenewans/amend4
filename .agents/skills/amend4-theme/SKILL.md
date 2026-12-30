@@ -85,6 +85,7 @@ The sixteen colors of a terminal are `@term0@` to `@term15@`, in the usual order
 | `@primary:rgb@` | `161, 201, 255`, for `rgba(@primary:rgb@, 0.3)` |
 | `@primary:short@` | `#acf`, for programs that know three digits only |
 | `@surface+primary*12@` | `surface` with 12 percent of `primary` in it, also with a form: `@surface+primary*12:bare@` |
+| `@on_surface\|on_primary@` | the first one in the dark mode, the second one in the light mode |
 | `@mode@` | `dark` or `light` |
 | `@is_dark@` | `true` or `false` |
 | `@home@` | the folder of `homes` the file is written to |
