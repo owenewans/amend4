@@ -2,10 +2,14 @@
 //! decode, and they go to the sound server through the library amane reads the volume with.
 
 use std::f32::consts::TAU;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use amane::{Bus, Notifications, Service, Value};
+use lewton::inside_ogg::OggStreamReader;
 use libpulse_binding::context::{Context, FlagSet as ContextFlags, State as ContextState};
 use libpulse_binding::mainloop::standard::Mainloop;
 use libpulse_binding::operation;
@@ -16,6 +20,7 @@ use libpulse_binding::time::MicroSeconds;
 
 use crate::config::{Settings, Sound};
 use crate::i18n::t;
+use crate::paths;
 
 use super::held::{held, shared};
 
@@ -87,8 +92,8 @@ fn rings(urgency: f64, quiet: bool) -> bool {
 }
 
 /// The sounds there are, as the settings call them.
-pub fn names() -> [(Sound, &'static str); 8] {
-    [
+pub fn names() -> Vec<(Sound, &'static str)> {
+    let ours = [
         (Sound::Off, t("Off", "Нет")),
         (Sound::Bloom, t("Bloom", "Бутон")),
         (Sound::Chime, t("Chime", "Перезвон")),
@@ -97,7 +102,118 @@ pub fn names() -> [(Sound, &'static str); 8] {
         (Sound::Glass, t("Glass", "Стекло")),
         (Sound::Pop, t("Drop", "Капля")),
         (Sound::Knock, t("Knock", "Стук")),
-    ]
+    ];
+
+    let system = [
+        (Sound::Message, t("Message", "Сообщение")),
+        (Sound::Arrival, t("Arrival", "Входящее")),
+        (Sound::Complete, t("Complete", "Готово")),
+        (Sound::Information, t("Information", "Сведения")),
+        (Sound::Warning, t("Warning", "Внимание")),
+        (Sound::Error, t("Error", "Ошибка")),
+        (Sound::Plug, t("Plug in", "Подключение")),
+        (Sound::Unplug, t("Unplug", "Отключение")),
+        (Sound::Alarm, t("Alarm", "Будильник")),
+        (Sound::Bell, t("Bell", "Звонок")),
+    ];
+
+    ours.into_iter().chain(system.into_iter().filter(|(sound, _)| file_of(*sound).is_some())).collect()
+}
+
+fn file_of(sound: Sound) -> Option<PathBuf> {
+    let name = match sound {
+        Sound::Message => "message",
+        Sound::Arrival => "message-new-instant",
+        Sound::Complete => "complete",
+        Sound::Information => "dialog-information",
+        Sound::Warning => "dialog-warning",
+        Sound::Error => "suspend-error",
+        Sound::Plug => "power-plug",
+        Sound::Unplug => "power-unplug",
+        Sound::Alarm => "alarm-clock-elapsed",
+        Sound::Bell => "bell",
+        _ => return None,
+    };
+
+    [paths::data("")]
+        .into_iter()
+        .chain(paths::folders("XDG_DATA_DIRS", "/usr/local/share:/usr/share"))
+        .flat_map(|folder| ["oga", "ogg"].map(|kind| folder.join(format!("sounds/freedesktop/stereo/{name}.{kind}"))))
+        .find(|file| file.is_file())
+}
+
+fn recorded(sound: Sound) -> Option<Vec<f32>> {
+    const LONGEST: usize = 10;
+
+    let mut reader = OggStreamReader::new(BufReader::new(File::open(file_of(sound)?).ok()?)).ok()?;
+
+    let rate = reader.ident_hdr.audio_sample_rate;
+    let channels = usize::from(reader.ident_hdr.audio_channels);
+
+    if rate == 0 || channels == 0 {
+        return None;
+    }
+
+    let mut sides: Sides = [Vec::new(), Vec::new()];
+
+    while let Some(packet) = reader.read_dec_packet_generic::<Vec<Vec<f32>>>().ok()? {
+        for (index, side) in sides.iter_mut().enumerate() {
+            side.extend(packet.get(index.min(channels - 1))?);
+        }
+
+        if sides[0].len() > LONGEST * rate as usize {
+            break;
+        }
+    }
+
+    if sides[0].is_empty() {
+        return None;
+    }
+
+    Some(finished(sides.map(|side| stretched(&eased(side, rate), rate))))
+}
+
+fn eased(mut side: Vec<f32>, rate: u32) -> Vec<f32> {
+    let edge = (rate as usize / 500).min(side.len());
+
+    for (index, sample) in side.iter_mut().take(edge).enumerate() {
+        *sample *= index as f32 / edge as f32;
+    }
+
+    side.extend(vec![0.0; rate as usize / 20]);
+
+    side
+}
+
+fn stretched(side: &[f32], rate: u32) -> Vec<f32> {
+    const REACH: isize = 16;
+
+    if rate == RATE {
+        return side.to_vec();
+    }
+
+    let step = f64::from(rate) / f64::from(RATE);
+    let cut = (1.0 / step).min(1.0) as f32;
+
+    (0..(side.len() as f64 / step) as usize)
+        .map(|index| {
+            let place = index as f64 * step;
+            let middle = place as isize;
+
+            (middle - REACH + 1..=middle + REACH)
+                .filter_map(|near| {
+                    let sample = side.get(usize::try_from(near).ok()?)?;
+
+                    let far = (place - near as f64) as f32;
+                    let turn = far * cut * TAU / 2.0;
+                    let wave = if turn.abs() < 1e-4 { 1.0 } else { turn.sin() / turn };
+                    let window = (far / REACH as f32 * TAU / 4.0).cos().powi(2);
+
+                    Some(sample * wave * window * cut)
+                })
+                .sum()
+        })
+        .collect()
 }
 
 pub fn play(sound: Sound) {
@@ -244,6 +360,7 @@ fn made(sound: Sound) -> Vec<f32> {
         Sound::Glass => mixed(0.32, &[tone(&GLASS, 0.0, 987.77, 1.0, -0.15), tone(&GLASS, 0.02, 1479.98, 0.45, 0.25)]),
         Sound::Pop => drops(),
         Sound::Knock => mixed(0.14, &[tone(&BAR, 0.0, 246.94, 0.8, -0.2), tone(&BAR, 0.12, 329.63, 1.0, 0.2)]),
+        _ => recorded(sound).unwrap_or_else(|| made(Sound::default())),
     }
 }
 
@@ -514,7 +631,9 @@ mod tests {
 
     #[test]
     fn a_sound_does_not_jump() {
-        for (name, samples) in all() {
+        let recorded: Vec<String> = names().iter().filter(|(sound, _)| file_of(*sound).is_some()).map(|(sound, _)| format!("{sound:?}")).collect();
+
+        for (name, samples) in all().into_iter().filter(|(name, _)| !recorded.contains(name)) {
             let sides = [0, 1].map(|side| samples.iter().skip(side).step_by(2).copied().collect::<Vec<f32>>());
 
             for side in sides {
@@ -523,6 +642,40 @@ mod tests {
                 // the highest part that is worth hearing goes from one end to the other in more steps than that
                 assert!(step < 0.25, "{name} jumps by {step}");
             }
+        }
+    }
+
+    #[test]
+    fn another_rate_keeps_the_pitch() {
+        let wave = |rate: u32| -> Vec<f32> { (0..rate / 4).map(|index| (index as f32 / rate as f32 * 440.0 * TAU).sin()).collect() };
+
+        let (turned, wanted) = (stretched(&wave(44_100), 44_100), wave(RATE));
+
+        assert!(turned.len().abs_diff(wanted.len()) <= 1);
+
+        for index in 100..turned.len() - 100 {
+            assert!((turned[index] - wanted[index]).abs() < 0.01, "{index}: {} for {}", turned[index], wanted[index]);
+        }
+    }
+
+    #[test]
+    fn a_sound_that_is_not_installed_is_not_offered() {
+        for (sound, _) in names() {
+            assert!(file_of(sound).is_none() || recorded(sound).is_some(), "{sound:?} cannot be read");
+        }
+
+        assert!(names().len() >= 8);
+    }
+
+    #[test]
+    #[ignore = "writes files"]
+    fn saved() {
+        let folder = PathBuf::from(std::env::var("SOUNDS").unwrap());
+
+        for (name, samples) in all() {
+            let bytes: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+
+            std::fs::write(folder.join(format!("{name}.f32")), bytes).unwrap();
         }
     }
 

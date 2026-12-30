@@ -143,6 +143,7 @@ After every `git pull` the last two lines are needed again
 - `iwd` or NetworkManager for Wi-Fi
 - `tlp` for the power mode
 - `pactl` and `parec` for choosing the sound device and for the visualizer
+- `sound-theme-freedesktop` for ten more notification sounds
 - `fd` for file search
 - `nvidia-smi` for the load of an NVIDIA card
 - `noto-fonts-cjk` for kanji workspace numbers

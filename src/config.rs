@@ -623,6 +623,16 @@ pub enum Sound {
     Glass,
     Pop,
     Knock,
+    Message,
+    Arrival,
+    Complete,
+    Information,
+    Warning,
+    Error,
+    Plug,
+    Unplug,
+    Alarm,
+    Bell,
 }
 
 /// What the clipboard keeps.

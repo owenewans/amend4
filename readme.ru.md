@@ -143,6 +143,7 @@ sudo install -Dm755 ~/.cargo/bin/amend4 /usr/local/bin/amend4
 - `iwd` или NetworkManager для Wi-Fi
 - `tlp` для режима питания
 - `pactl` и `parec` для выбора звукового устройства и для визуализатора
+- `sound-theme-freedesktop` для ещё десяти звуков уведомлений
 - `fd` для поиска файлов
 - `nvidia-smi` для нагрузки видеокарты NVIDIA
 - `noto-fonts-cjk` для номеров рабочих столов иероглифами
