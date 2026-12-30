@@ -4,7 +4,7 @@
 </picture></a></p>
 
 <p align="center">
-  <a href="https://github.com/owenewans/amend4/releases/latest"><img src="docs/images/nav-download-ru.svg" alt="Скачать"></a>
+  <a href="https://github.com/owenewans/amend4/releases/latest/download/amend4-x86_64"><img src="docs/images/nav-download-ru.svg" alt="Скачать"></a>
   <a href="readme.md"><img src="docs/images/nav-english.svg" alt="In English"></a>
 </p>
 
@@ -106,7 +106,20 @@
 
 <h3><a name="install"></a><img src="docs/images/head-install-ru.svg" alt="Установка" width="100%"></h3>
 
-Для сборки нужен Rust 1.97 или новее, для работы драйвер видеокарты с Vulkan, OpenGL 4.3 или OpenGL ES 3.1
+Нужен драйвер видеокарты с Vulkan, OpenGL 4.3 или OpenGL ES 3.1
+
+Готовая программа для x86_64 лежит в [последнем релизе](https://github.com/owenewans/amend4/releases/latest), собирать её не нужно
+
+```sh
+curl -fLO https://github.com/owenewans/amend4/releases/latest/download/amend4-x86_64
+curl -fLO https://github.com/owenewans/amend4/releases/latest/download/amend4-x86_64.sha256
+sha256sum -c amend4-x86_64.sha256 && sudo install -Dm755 amend4-x86_64 /usr/local/bin/amend4
+```
+
+<details>
+<summary>Собрать самому</summary>
+
+Для сборки нужен Rust 1.97 или новее
 
 В Arch
 
@@ -128,10 +141,12 @@ cargo install --locked --path amend4
 sudo install -Dm755 ~/.cargo/bin/amend4 /usr/local/bin/amend4
 ```
 
+После каждого `git pull` нужно повторить две последние строки
+
+</details>
+
 Дальше shell может обновлять себя сам из ветки, выбранной в настройках<br>
 `amend4 update` делает это сразу
-
-После каждого `git pull` нужно повторить две последние строки
 
 <details>
 <summary>Необязательные программы</summary>

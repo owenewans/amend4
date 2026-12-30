@@ -4,7 +4,7 @@
 </picture></a></p>
 
 <p align="center">
-  <a href="https://github.com/owenewans/amend4/releases/latest"><img src="docs/images/nav-download.svg" alt="Download"></a>
+  <a href="https://github.com/owenewans/amend4/releases/latest/download/amend4-x86_64"><img src="docs/images/nav-download.svg" alt="Download"></a>
   <a href="readme.ru.md"><img src="docs/images/nav-russian.svg" alt="На русском"></a>
 </p>
 
@@ -106,7 +106,20 @@ When a program needs root, the shell asks for the password itself, and KeePassXC
 
 <h3><a name="install"></a><img src="docs/images/head-install.svg" alt="Install" width="100%"></h3>
 
-Building takes Rust 1.97 or newer, running takes a GPU driver with Vulkan, OpenGL 4.3 or OpenGL ES 3.1
+It takes a GPU driver with Vulkan, OpenGL 4.3 or OpenGL ES 3.1
+
+The ready program for x86_64 is in the [latest release](https://github.com/owenewans/amend4/releases/latest), there is nothing to build
+
+```sh
+curl -fLO https://github.com/owenewans/amend4/releases/latest/download/amend4-x86_64
+curl -fLO https://github.com/owenewans/amend4/releases/latest/download/amend4-x86_64.sha256
+sha256sum -c amend4-x86_64.sha256 && sudo install -Dm755 amend4-x86_64 /usr/local/bin/amend4
+```
+
+<details>
+<summary>Build it yourself</summary>
+
+Building takes Rust 1.97 or newer
 
 On Arch
 
@@ -128,10 +141,12 @@ cargo install --locked --path amend4
 sudo install -Dm755 ~/.cargo/bin/amend4 /usr/local/bin/amend4
 ```
 
+After every `git pull` the last two lines are needed again
+
+</details>
+
 From then on the shell can update itself, from the branch chosen in its settings<br>
 `amend4 update` does it right away
-
-After every `git pull` the last two lines are needed again
 
 <details>
 <summary>Optional programs</summary>
