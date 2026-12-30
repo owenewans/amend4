@@ -7,7 +7,7 @@ use super::ask::{dialog, inside};
 use super::toasts::is_here;
 use crate::i18n::t;
 use crate::services::filling::{self, Filling, Pick, What};
-use crate::services::keepass::Entry;
+use crate::services::vaults::Entry;
 use crate::theme::{Scheme, Theme};
 use crate::ui::card::{self, Press, Tone};
 use crate::ui::scroll::{reveal, sight};
@@ -109,7 +109,7 @@ fn list(c: &Scheme, pick: &Pick, inside: f32) -> Rectangle {
     }
 
     if let Some(trouble) = pick.trouble {
-        return place.child(ui::empty(c, icons::ERROR, "KeePassXC", trouble.text()));
+        return place.child(ui::empty(c, icons::ERROR, pick.source.name(), trouble.text(pick.source)));
     }
 
     let found = pick.found();

@@ -94,7 +94,7 @@
 
 <h3><a name="settings"></a><img src="docs/images/head-settings-ru.svg" alt="Настройки без перезапуска" width="100%"></h3>
 
-Когда программе нужны права root, shell сам спрашивает пароль, а KeePassXC может его подставить, см. PASSWORDS в [amend4(1)](docs/amend4.1)
+Когда программе нужны права root, shell сам спрашивает пароль, а KeePassXC, Bitwarden или pass могут его подставить, см. PASSWORDS в [amend4(1)](docs/amend4.1)
 
 <p><img src="docs/images/settings.webp" alt="Окно настроек" width="100%"></p>
 

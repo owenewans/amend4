@@ -368,18 +368,47 @@ when a program needs the rights of root, it asks for the password.
 No other agent has to run, and only one of them can. The settings turn it off.
 A click on the name of the user takes the next one who may allow it.
 .PP
-The password can come from KeePassXC. It is put into the field and never sent by itself.
-In KeePassXC, turn on
-.B Secret Service Integration
-in the settings of the program and choose there which group of the database other programs may see.
-The entry in it has the title
+The password can come from a password manager: KeePassXC, Bitwarden or
+.BR pass (1).
+The settings, under General, choose which one. It is put into the field and never sent by itself.
+The entry has the title
 .BR amend4 ,
 or the one from the settings of the shell, and the user name is empty or that of the user whose password it is.
 .PP
-A locked database is left alone until the button with the key is pressed. KeePassXC then asks for its own password.
+A locked manager is left alone until the button with the key is pressed. It then asks for its own password in its own window, and the shell never sees that one.
+For Bitwarden and pass that window is a graphical
+.BR pinentry ,
+such as pinentry\-qt.
+.PP
+.B KeePassXC
+has to show its entries to other programs. Turn on
+.B Secret Service Integration
+in the settings of the program and choose there which group of the database other programs may see.
+.PP
+.BR Bitwarden ,
+and servers that work like it, such as Vaultwarden, are read with the command
+.BR rbw ,
+which the package of the same name brings. The e-mail and the server are entered in the settings of the shell.
+bitwarden.com and bitwarden.eu ask for an API key at the first login, which the site shows in its settings, under Security, Keys.
+The program Bitwarden for the desktop lets no other program read it and is not needed.
+.PP
+.B pass
+and gopass keep every password in a file of its own, in
+.IR ~/.password\-store .
+gpg opens them. The first line is the password, and a line that begins with
+.B login:
+or
+.B user:
+holds the user name. In
+.I example.org/anna
+the name comes from the file. The root password can lie in
+.I amend4
+or in
+.IR amend4/ ,
+under the name of the user.
 .PP
 .B amend4 passwords
-lists all entries of that group and types the chosen one into the window that was in front: the user name, Tab and the password, or only one of them.
+lists all entries of the password manager and types the chosen one into the window that was in front: the user name, Tab and the password, or only one of them.
 Enter is never pressed. Entries whose title or site is in the title of the window come first, which says nothing about whether the site is genuine.
 When another window has come to the front in the meantime, nothing is typed.
 The compositor has to support the virtual keyboard protocol, as Hyprland, niri and Sway do.
@@ -400,7 +429,7 @@ KeePassXC asks before it gives an entry to a program for the first time.
 .PP
 Only one of them can run, so with gnome-keyring nothing is filled in from KeePassXC, and
 .B amend4 passwords
-does not see its entries.
+does not see its entries. Bitwarden and pass work together with both.
 .SH FINGERPRINT
 With the package fprintd and a reader it knows, fingers are added in the settings, on the page of the user.
 A finger then opens the lock screen, and the password works at any time. After five wrong fingers only the password does.
@@ -451,10 +480,6 @@ With tinted app icons, the icons of programs are in it too.
 GTK and the programs in the list are off at first, because it changes their settings: a file of the shell is added, and a line or a key points to it.
 Turning it off, for all or for one of them, takes that out and puts the old values back.
 A program that saves its settings when it ends is changed once it is closed.
-.PP
-Telegram takes a theme only from its own settings, so the shell chooses the theme there while Telegram is closed, with a plain background for the chats.
-Only the theme and the background are changed, nothing of the account, and both come back when it is turned off.
-A theme that is chosen in Telegram later stays.
 .PP
 A theme of your own is a folder in
 .I ~/.config/amend4/looks

@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod awake;
+pub mod bitwarden;
 pub mod brightness;
 pub mod calc;
 pub mod capture;
@@ -39,6 +40,7 @@ pub mod notify;
 pub mod overview;
 pub mod packed;
 pub mod openers;
+pub mod pass;
 pub mod password;
 pub mod places;
 pub mod player;
@@ -70,6 +72,7 @@ pub mod tray;
 pub mod typing;
 pub mod visualizer;
 pub mod updates;
+pub mod vaults;
 pub mod usage;
 pub mod wallpapers;
 pub mod weather;

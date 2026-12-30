@@ -67,6 +67,7 @@ pub struct Look {
     pub name: String,
     pub icon: String,
     pub about: Words,
+    pub hidden: bool,
     programs: Vec<String>,
     homes: Vec<String>,
     has: String,
@@ -219,6 +220,10 @@ impl Look {
         found.dedup();
 
         found
+    }
+
+    fn is_worn(&self) -> bool {
+        self.places().iter().any(|home| self.files.keys().chain(self.packs.keys()).any(|to| home.join(to).is_file()))
     }
 
     fn is_busy(&self) -> bool {
@@ -491,11 +496,11 @@ fn waits_for_a_program() -> bool {
     waiting.iter().any(Look::is_busy)
 }
 
-fn wanted() -> (bool, bool, Vec<String>) {
+fn wanted() -> (bool, bool, Vec<String>, Vec<String>) {
     let settings = Settings::read();
     let theme = &settings.config.theme;
 
-    (theme.gtk, theme.programs, theme.without.clone())
+    (theme.gtk, theme.programs, theme.without.clone(), theme.opened.clone())
 }
 
 pub fn dressed(name: &str, program: &str, rest: &str) -> Option<String> {
@@ -526,6 +531,18 @@ pub fn switch(id: &str, on: bool) {
     });
 }
 
+pub fn open(id: &str) {
+    let id = String::from(id);
+
+    Settings::change(move |config| {
+        config.theme.without.retain(|other| *other != id);
+
+        if !config.theme.opened.contains(&id) {
+            config.theme.opened.push(id);
+        }
+    });
+}
+
 pub fn switch_all(on: bool) {
     Settings::change(move |config| config.theme.programs = on);
 }
@@ -541,7 +558,7 @@ fn apply(colors: Option<(Scheme, Mode)>) {
         return;
     };
 
-    let (gtk, programs, without) = wanted();
+    let (gtk, programs, without, opened) = wanted();
 
     let paint = Paint { scheme, mode: *mode, home: Path::new("") };
 
@@ -557,7 +574,15 @@ fn apply(colors: Option<(Scheme, Mode)>) {
     let mut here = Vec::new();
 
     for look in list {
-        let on = if look.id == GTK { gtk } else { programs && !without.contains(&look.id) };
+        let is_opened = !look.hidden || opened.contains(&look.id);
+
+        if !is_opened && look.is_worn() {
+            open(&look.id);
+
+            continue;
+        }
+
+        let on = if look.id == GTK { gtk } else { programs && is_opened && !without.contains(&look.id) };
 
         if on && !look.is_here() {
             continue;
@@ -1111,6 +1136,7 @@ mod tests {
             ],
             "json": [{ "file": "set.json", "key": "theme", "value": { "a": "@primary@" } }],
             "packs": { "x.zip": { "x.txt": "x", "x.png": "@primary@" } },
+            "hidden": true,
         });
 
         let look = read("x", &about.to_string(), BTreeMap::from([(String::from("x"), String::from("@primary@"))]), true).unwrap();
@@ -1120,7 +1146,8 @@ mod tests {
 
         let mut kept = Kept::new();
 
-        assert!(look.put_on(&paint, &mut kept).unwrap().changed);
+        assert!(look.hidden && !look.is_worn());
+        assert!(look.put_on(&paint, &mut kept).unwrap().changed && look.is_worn());
         assert!(!look.put_on(&paint, &mut kept).unwrap().changed);
 
         let text = |name: &str| fs::read_to_string(home.join(name)).unwrap_or_default();
@@ -1138,7 +1165,7 @@ mod tests {
 
         assert!(holds(scheme.primary.hex().as_bytes()) && holds(&plain_picture(scheme.primary).unwrap()));
 
-        assert!(look.take_off(&paint, &mut kept).unwrap().changed);
+        assert!(look.take_off(&paint, &mut kept).unwrap().changed && !look.is_worn());
         assert!(!look.take_off(&paint, &mut kept).unwrap().changed);
         assert_eq!(text("a/rc"), "set x\n");
         assert!(!home.join("a/made.ini").exists() && !home.join("a/set.json").exists());

@@ -117,6 +117,7 @@ If the program knows light and dark themes, say which one this is with `@mode@` 
 | `name` | what the settings show, the id if it is missing |
 | `icon` | the name of an icon, usually the id of the desktop file |
 | `about` | one short sentence in `en` and `ru`, only if the user has to know or do something |
+| `hidden` | `true` for a look that is not reliable: only the search of the settings finds it, and it warns twice |
 | `programs` | commands, paths or Flatpak ids. The look is offered if one of them is there. An empty list means always |
 | `homes` | folders the paths of the look start from. `$CONFIG`, `$DATA`, `$DOCUMENTS`, `$THEME` (the exported palette of amend4) or `~`, and `*` for each folder there, like the profiles of a browser |
 | `has` | a home only counts if this file is in it |

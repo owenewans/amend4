@@ -18,7 +18,7 @@ use zbus::{MatchRule, Message};
 use super::account;
 use super::finger;
 use super::held::shared;
-use super::keepass::{self, Trouble};
+use super::vaults::{self, Trouble};
 use crate::config::Settings;
 use crate::i18n::t;
 use crate::state::Panels;
@@ -426,7 +426,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
     }
 
     if Settings::read().config.polkit.fill {
-        ask_keepass(&request.users[0], false, to);
+        ask_vault(&request.users[0], false, to);
     }
 
     let start = |user: usize, round| Helper::start(&request.users[user], &request.cookie, round, to);
@@ -551,12 +551,12 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
                 });
 
                 if Settings::read().config.polkit.fill {
-                    ask_keepass(&request.users[user], false, to);
+                    ask_vault(&request.users[user], false, to);
                 }
             }
             Event::Fill => {
                 if !Asking::read().ask.as_ref().is_some_and(|ask| ask.filling) {
-                    ask_keepass(&request.users[user], true, to);
+                    ask_vault(&request.users[user], true, to);
                 }
             }
             Event::Aside => change(|ask| ask.aside = true),
@@ -569,7 +569,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
                         None
                     }
                     Err(_) if !wanted => None,
-                    Err(trouble) => Some((String::from(trouble.text()), true)),
+                    Err(trouble) => Some((trouble.told(vaults::source()), true)),
                 };
 
                 change(|ask| {
@@ -618,8 +618,12 @@ fn is_password(question: &str) -> bool {
     question.is_empty() || question.ends_with("password") || question.starts_with("пароль")
 }
 
-fn ask_keepass(user: &str, wanted: bool, to: &Sender<Event>) {
-    let title = Settings::read().config.polkit.entry.clone();
+fn ask_vault(user: &str, wanted: bool, to: &Sender<Event>) {
+    let (title, source) = {
+        let polkit = &Settings::read().config.polkit;
+
+        (polkit.entry.clone(), polkit.source)
+    };
 
     let (user, to) = (String::from(user), to.clone());
 
@@ -628,7 +632,7 @@ fn ask_keepass(user: &str, wanted: bool, to: &Sender<Event>) {
     std::thread::spawn(move || {
         let aside = || drop(to.send(Event::Aside));
 
-        let result = keepass::password(&title, &user, wanted, &aside);
+        let result = vaults::password(source, &title, &user, wanted, &aside);
 
         let _ = to.send(Event::Filled { user, wanted, result });
     });

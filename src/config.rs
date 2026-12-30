@@ -771,6 +771,7 @@ pub struct ThemeConfig {
     pub thunderbird: bool,
     pub programs: bool,
     pub without: Vec<String>,
+    pub opened: Vec<String>,
     /// Runs after the palette files are written.
     pub hook: String,
 }
@@ -845,6 +846,16 @@ pub struct Polkit {
     pub agent: bool,
     pub fill: bool,
     pub entry: String,
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+    #[default]
+    Keepass,
+    Bitwarden,
+    Pass,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1126,6 +1137,7 @@ impl Default for ThemeConfig {
             thunderbird: true,
             programs: false,
             without: Vec::new(),
+            opened: Vec::new(),
             hook: String::new(),
         }
     }
@@ -1133,7 +1145,7 @@ impl Default for ThemeConfig {
 
 impl Default for Polkit {
     fn default() -> Self {
-        Self { agent: true, fill: true, entry: String::from("amend4") }
+        Self { agent: true, fill: true, entry: String::from("amend4"), source: Source::default() }
     }
 }
 

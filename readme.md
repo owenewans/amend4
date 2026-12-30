@@ -94,7 +94,7 @@ The same frame reads QR codes and records video
 
 <h3><a name="settings"></a><img src="docs/images/head-settings.svg" alt="Settings without a restart" width="100%"></h3>
 
-When a program needs root, the shell asks for the password itself, and KeePassXC can fill it in, see PASSWORDS in [amend4(1)](docs/amend4.1)
+When a program needs root, the shell asks for the password itself, and KeePassXC, Bitwarden or pass can fill it in, see PASSWORDS in [amend4(1)](docs/amend4.1)
 
 <p><img src="docs/images/settings.webp" alt="The settings window" width="100%"></p>
 

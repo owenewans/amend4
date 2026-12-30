@@ -1,6 +1,7 @@
 {
   "name": "Telegram",
   "icon": "org.telegram.desktop",
+  "hidden": true,
   "about": {
     "en": "Colors and a plain background of the chats",
     "ru": "Цвета и ровный фон чатов"

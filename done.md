@@ -11,7 +11,7 @@ What the branch `tv.gif` adds to amend4
 
 - **Root password asked by the shell**<br>Its own polkit agent, so no other one has to run
 - **Another user in one click**<br>A click on the name takes the next one who may allow it
-- **Passwords from KeePassXC**<br>The root password is put into the field and never sent by itself
+- **Passwords from KeePassXC, Bitwarden and pass**<br>The root password is put into the field and never sent by itself
 - **Password picker**<br>`amend4 passwords` types any entry into the window in front: the name, the password or both
 - **Guard against the wrong window**<br>Nothing is typed when another window has come to the front
 - **Your user in the settings**<br>Name, picture and password are changed there, and the lock screen shows the name and the picture
@@ -26,7 +26,7 @@ What the branch `tv.gif` adds to amend4
 - **Qt 6 and GTK apps in theme colors**<br>KeePassXC, Throne, LibreOffice and others, nothing has to be installed. Open Qt windows change at once
 - **Theme for Prism Launcher**<br>It is in the settings of Prism under the name Amend4
 - **Theme for Thunderbird**<br>Mail, letters, the calendar and its settings, new colors show after a restart of Thunderbird
-- **Themes for 17 more programs**<br>Firefox, Telegram, OBS, Krita, Blender, Zed, qBittorrent, the terminals and others. Off until you turn it on, and everything is put back when you turn it off
+- **Themes for 16 more programs**<br>Firefox, OBS, Krita, Blender, Zed, qBittorrent, the terminals and others. Off until you turn it on, and everything is put back when you turn it off
 - **Themes of your own**<br>A folder in `~/.config/amend4/looks` with a template, and the shell fills in the colors
 - **Rules for other AIs**<br>[One file](.agents/skills/amend4-theme/SKILL.md) that explains to any assistant how to make a theme for a program
 - **A page for app themes**<br>All of these switches are in one place in the settings

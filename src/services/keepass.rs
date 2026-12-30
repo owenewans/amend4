@@ -17,7 +17,8 @@ use zbus::message::Type;
 use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, Message};
 
-use crate::i18n::t;
+use super::vaults::{Entry, Trouble};
+use crate::config::Source;
 
 const NAME: &str = "org.freedesktop.secrets";
 const PATH: &str = "/org/freedesktop/secrets";
@@ -26,27 +27,6 @@ const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const ITEM: &str = "org.freedesktop.Secret.Item";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 const WINDOW: &str = "org.keepassxc.KeePassXC.MainWindow";
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Trouble {
-    Off,
-    Locked,
-    Missing,
-    Refused,
-    Failed,
-}
-
-impl Trouble {
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Off => t("Turn on KeePassXC in the settings, under General", "Включите KeePassXC в настройках, в «Общие»"),
-            Self::Locked => t("The KeePassXC database is locked", "База KeePassXC заблокирована"),
-            Self::Missing => t("No such entry in KeePassXC", "Такой записи в KeePassXC нет"),
-            Self::Refused => t("KeePassXC did not allow it", "KeePassXC не дал доступ"),
-            Self::Failed => t("KeePassXC did not answer", "KeePassXC не ответил"),
-        }
-    }
-}
 
 impl From<zbus::Error> for Trouble {
     fn from(_: zbus::Error) -> Self {
@@ -146,14 +126,6 @@ pub fn password(title: &str, user: &str, wanted: bool, aside: &dyn Fn()) -> Resu
     keepass.take(&item, aside)
 }
 
-#[derive(Clone, Debug)]
-pub struct Entry {
-    pub title: String,
-    pub user: String,
-    pub address: String,
-    item: OwnedObjectPath,
-}
-
 pub fn entries(aside: &dyn Fn()) -> Result<Vec<Entry>, Trouble> {
     wake();
 
@@ -177,17 +149,17 @@ pub fn entries(aside: &dyn Fn()) -> Result<Vec<Entry>, Trouble> {
 
             let mut take = |name: &str| attributes.remove(name).unwrap_or_default();
 
-            entries.push(Entry { title: take("Title"), user: take("UserName"), address: take("URL"), item });
+            entries.push(Entry { title: take("Title"), user: take("UserName"), address: take("URL"), from: Source::Keepass, key: item.as_str().into() });
         }
     }
-
-    entries.sort_by_key(|entry| (entry.title.to_lowercase(), entry.user.to_lowercase()));
 
     Ok(entries)
 }
 
 pub fn password_of(entry: &Entry, aside: &dyn Fn()) -> Result<String, Trouble> {
-    Keepass::find()?.take(&entry.item, aside)
+    let item = OwnedObjectPath::try_from(entry.key.as_str()).map_err(|_| Trouble::Failed)?;
+
+    Keepass::find()?.take(&item, aside)
 }
 
 struct Keepass {

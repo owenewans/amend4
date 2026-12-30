@@ -4,10 +4,11 @@ use std::time::Duration;
 use amane::{Animation, Service};
 
 use super::held::shared;
-use super::keepass::{self, Entry, Trouble};
 use super::notify::Note;
 use super::typing;
+use super::vaults::{self, Entry, Trouble};
 use super::windows::{Window, Windows, are_listed};
+use crate::config::Source;
 use crate::i18n::t;
 use crate::state::Panels;
 use crate::ui::{icons, motion};
@@ -24,6 +25,7 @@ pub enum What {
 pub struct Pick {
     pub entries: Vec<Arc<Entry>>,
     pub window: Option<Window>,
+    pub source: Source,
     pub busy: bool,
     pub aside: bool,
     pub trouble: Option<Trouble>,
@@ -113,6 +115,7 @@ fn open() {
     Panels::close();
 
     let window = front();
+    let source = vaults::source();
 
     let turn = {
         let mut filling = Filling::write();
@@ -120,12 +123,12 @@ fn open() {
         filling.turn += 1;
         filling.shown = motion::animation(260);
         filling.shown.to(1.0);
-        filling.pick = Some(Pick { window, busy: true, ..Pick::default() });
+        filling.pick = Some(Pick { window, source, busy: true, ..Pick::default() });
 
         filling.turn
     };
 
-    let entries = keepass::entries(&|| { change(turn, |pick| pick.aside = true); });
+    let entries = vaults::entries(source, &|| { change(turn, |pick| pick.aside = true); });
 
     change(turn, |pick| {
         pick.busy = false;
@@ -195,13 +198,15 @@ pub fn take(entry: Arc<Entry>) {
     };
 
     std::thread::spawn(move || {
-        let password = match what {
-            What::Name => Ok(String::new()),
-            _ => keepass::password_of(&entry, &|| { change(turn, |pick| pick.aside = true); }),
+        let aside = || { change(turn, |pick| pick.aside = true); };
+
+        let secret = match what {
+            What::Name => vaults::name_of(&entry, &aside),
+            _ => vaults::secret_of(&entry, &aside),
         };
 
-        let password = match password {
-            Ok(password) => password,
+        let secret = match secret {
+            Ok(secret) => secret,
             Err(trouble) => {
                 change(turn, |pick| {
                     pick.busy = false;
@@ -221,7 +226,7 @@ pub fn take(entry: Arc<Entry>) {
 
         close();
 
-        if let Some(problem) = write(window.as_ref(), &text(what, &entry.user, &password)) {
+        if let Some(problem) = write(window.as_ref(), &text(what, &secret.user, &secret.password)) {
             Note::new(t("Nothing was typed", "Ничего не введено"), problem).symbol(icons::KEY).send();
         }
     });

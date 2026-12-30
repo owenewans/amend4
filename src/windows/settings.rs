@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::config::{
     BarStyle, Behind, ClockFace, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, Join, LauncherLook, LayoutSign, LevelLook, LoadStyle, MemorySettings, Mode,
-    Numerals, Pace, Polkit, SCALES, Scene, Settings, Side, Transition, UpdateMode, UpdateSettings, Wall, Wallpaper, Way, WhenFull, keep, scale, set_scale,
+    Numerals, Pace, Polkit, SCALES, Scene, Settings, Side, Source, Transition, UpdateMode, UpdateSettings, Wall, Wallpaper, Way, WhenFull, keep, scale, set_scale,
 };
 use crate::fonts::EmojiFont;
 use crate::i18n::{day_month, plural, t};
@@ -36,9 +36,10 @@ use crate::services::openers::{self, Opener, Openers};
 use crate::services::polkit::Asking;
 use crate::services::sharing::{self, Sharing, Standing};
 use crate::services::updates::{self, Step, Updates};
+use crate::services::vaults::{self, Trouble, Vault};
 use crate::services::wallpapers::random;
 use crate::services::windows::{self, Compositor, compositor};
-use crate::services::{emoji, niri, quote, scenery, sound, start, thunderbird};
+use crate::services::{bitwarden, emoji, niri, quote, scenery, sound, start, thunderbird};
 use crate::shell::background::{self, Backdrop};
 use crate::shell::{arrange, bar, desktop, frame, level};
 use crate::state::{Panel, Panels, focused_output};
@@ -64,6 +65,8 @@ const EDGE: f32 = 20.0;
 /// The fields for two colours of one's own, and for the picture behind the lock.
 const DESK_GRADIENT: &str = "settings gradient";
 const LOCK_GRADIENT: &str = "settings lock gradient";
+const VAULT_EMAIL: &str = "settings vault email";
+const VAULT_SERVER: &str = "settings vault server";
 const LOCK_PICTURE: &str = "settings lock picture";
 
 /// The height of a row, and the room at its ends.
@@ -152,6 +155,7 @@ pub fn open() {
     }
 
     keyring::refresh();
+    vaults::refresh();
     finger::refresh();
 
     let settings = Settings::read();
@@ -159,6 +163,8 @@ pub fn open() {
 
     // the ready-made ones have buttons
     let own = |colors: &str| if colors.contains('#') { String::from(colors) } else { String::new() };
+
+    let vault = bitwarden::Account::read();
 
     let fields = [
         ("settings accent", config.theme.accent.clone()),
@@ -173,6 +179,8 @@ pub fn open() {
         (LOCK_PICTURE, config.lock.picture.clone()),
         ("settings find", String::new()),
         ("settings name", Account::read().name.clone()),
+        (VAULT_EMAIL, vault.email),
+        (VAULT_SERVER, vault.server),
     ];
 
     drop(settings);
@@ -1028,10 +1036,56 @@ fn colors(pen: Pen) -> Vec<Section> {
     ]
 }
 
-fn programs(pen: Pen, own: Vec<Part>, on: bool, without: &[String]) -> Vec<Part> {
+fn secret(pen: Pen, look: &looks::Look) -> Part {
+    let ask = |step: usize| format!("look {} {step}", look.id);
+
+    let step = [1, 2].into_iter().find(|step| Shown::read().leaving == ask(*step));
+
+    let row = format!("look {}", look.id);
+    let (first, second, id) = (ask(1), ask(2), look.id.clone());
+
+    let (name, detail, label, go): (String, String, &str, Box<dyn Fn()>) = match step {
+        None => return pen.program(&row, &look.icon, &look.name, look.about.text(), false, move |_| Shown::write().leaving.clone_from(&first)),
+        Some(1) => (
+            format!("{}: {}", look.name, t("does not work as it should", "работает не так, как нужно")),
+            String::from(t("Colors and the background may come in part or not at all", "Цвета и фон могут примениться частично или совсем не примениться")),
+            t("Go on", "Дальше"),
+            Box::new(move || Shown::write().leaving.clone_from(&second)),
+        ),
+        Some(_) => (
+            String::from(t("Turn it on anyway?", "Всё равно включить?")),
+            format!("{} {}", t("The shell will change the settings file of", "Шелл изменит файл настроек программы"), look.name),
+            t("Turn on", "Включить"),
+            Box::new(move || {
+                Shown::write().leaving.clear();
+
+                looks::open(&id);
+            }),
+        ),
+    };
+
+    let keep = ui::button(pen.c, &format!("{row} keep"), None, t("Cancel", "Отмена"), Look::Tonal, || Shown::write().leaving.clear());
+    let go = ui::button(pen.c, &format!("{row} go"), None, label, Look::Filled, go);
+
+    let wide = width_of(&keep) + 8.0 + width_of(&go);
+
+    let mut part = pen.detailed(
+        icons::ERROR,
+        &name,
+        &detail,
+        Rectangle::new().width(wide).height(ui::BUTTON).child(Row::new(children![keep, go]).gap(8.0).align(Center)),
+    );
+
+    part.words = format!("{} {}", look.name, look.about.text());
+
+    part
+}
+
+fn programs(pen: Pen, own: Vec<Part>, on: bool, without: &[String], opened: &[String]) -> Vec<Part> {
     let looks = Looks::read();
 
-    let list = || looks.list.iter().filter(|look| look.id != looks::GTK);
+    let is_secret = |look: &looks::Look| look.hidden && !opened.contains(&look.id);
+    let list = || looks.list.iter().filter(|look| look.id != looks::GTK && !is_secret(look));
 
     let count = format!("{} {}", t("Programs found:", "Найдено программ:"), list().count());
 
@@ -1051,6 +1105,10 @@ fn programs(pen: Pen, own: Vec<Part>, on: bool, without: &[String]) -> Vec<Part>
         let id = look.id.clone();
 
         parts.push(pen.program(&format!("look {id}"), &look.icon, &look.name, detail, !without.contains(&id), move |on| looks::switch(&id, on)));
+    }
+
+    if !Shown::read().query.is_empty() {
+        parts.extend(looks.list.iter().filter(|look| on && is_secret(look)).map(|look| secret(pen, look)));
     }
 
     for (id, trouble) in looks.broken.iter().filter(|(id, _)| on && !looks.list.iter().any(|look| look.id == *id)) {
@@ -1105,7 +1163,7 @@ fn apps(pen: Pen) -> Vec<Section> {
                 Settings::change(|config| config.theme.gtk = on);
             }),
         ]),
-        section(t("More programs", "Другие программы"), programs(pen, own, theme.programs, &theme.without)),
+        section(t("More programs", "Другие программы"), programs(pen, own, theme.programs, &theme.without, &theme.opened)),
         section(t("Your own", "Своё"), vec![pen.line(
             icons::TERMINAL,
             t("Theme hook", "Команда при смене"),
@@ -3169,6 +3227,42 @@ fn fingers(pen: Pen) -> Vec<Part> {
     parts
 }
 
+fn bitwarden_account(pen: Pen, vault: &Vault) -> Vec<Part> {
+    let account = &vault.account;
+
+    let mut parts = vec![
+        pen.line(
+            icons::PERSON,
+            t("E-mail of the account", "Почта аккаунта"),
+            pen.input(VAULT_EMAIL, "anna@example.org", pen.beside(), |email| vaults::act(move || bitwarden::set_email(&email))),
+        ),
+        pen.detailed(
+            icons::PUBLIC,
+            t("Server", "Сервер"),
+            t("Empty for bitwarden.com", "Пусто для bitwarden.com"),
+            pen.input(VAULT_SERVER, "https://vault.bitwarden.com", pen.beside(), |server| vaults::act(move || bitwarden::set_server(&server))),
+        ),
+    ];
+
+    if account.email.is_empty() || vault.is_open() {
+        return parts;
+    }
+
+    let button = |label, act: fn() -> Result<(), Trouble>| ui::button(pen.c, "vault open", None, label, Look::Filled, move || vaults::act(act));
+
+    parts.push(if vault.is_known || !account.needs_a_key() {
+        let label = if vault.is_known { t("Unlock", "Открыть") } else { t("Sign in", "Войти") };
+
+        pen.detailed(icons::KEY, t("Master password", "Мастер-пароль"), t("rbw asks for it in a window of its own", "Его спросит rbw в своём окне"), button(label, bitwarden::unlock))
+    } else {
+        let place = t("On the site: Settings, Security, Keys, API key", "На сайте: Настройки, Безопасность, Ключи, Ключ API");
+
+        pen.detailed(icons::KEY, t("The first login takes an API key", "Для первого входа нужен ключ API"), place, button(t("Enter", "Ввести"), bitwarden::register))
+    });
+
+    parts
+}
+
 fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
     let mut parts = vec![pen.switched(
         "polkit agent",
@@ -3182,12 +3276,7 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
     let keyring = Keyring::read();
 
     if polkit.agent {
-        let taken = match keyring.keeper {
-            Keeper::Login => t("Does not work together with gnome-keyring", "Не работает вместе с gnome-keyring"),
-            _ => "",
-        };
-
-        parts.push(pen.switched("polkit fill", icons::KEY, t("Fill in from KeePassXC", "Подставлять из KeePassXC"), taken, polkit.fill, |on| {
+        parts.push(pen.switched("polkit fill", icons::KEY, t("Fill it in from the password manager", "Подставлять его из менеджера паролей"), "", polkit.fill, |on| {
             Settings::change(|config| config.polkit.fill = on);
         }));
 
@@ -3201,6 +3290,26 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
                 }
             }),
         ));
+    }
+
+    let vault = Vault::read();
+
+    let about = match polkit.source {
+        Source::Keepass if keyring.keeper == Keeper::Login => String::from(t("Does not work together with gnome-keyring", "Не работает вместе с gnome-keyring")),
+        source => vault.about(source),
+    };
+
+    let sources = [Source::Keepass, Source::Bitwarden, Source::Pass].map(|source| (source, String::from(source.name())));
+
+    parts.push(pen.detailed(
+        icons::PASSWORD,
+        t("Password manager", "Менеджер паролей"),
+        &about,
+        segmented(pen.c, "passwords source", &sources, polkit.source, vaults::choose_source),
+    ));
+
+    if polkit.source == Source::Bitwarden && !vault.is_absent() {
+        parts.extend(bitwarden_account(pen, &vault));
     }
 
     let keepers = [
