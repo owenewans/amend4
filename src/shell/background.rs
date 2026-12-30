@@ -98,6 +98,16 @@ impl Backdrop {
     }
 }
 
+/// How far a wallpaper has come.
+#[derive(Clone, Copy, PartialEq)]
+enum Turn {
+    /// Its pictures are still being decoded.
+    Loading,
+    /// There is no file, or none that can be read. It may still come.
+    Missing,
+    Done,
+}
+
 fn progress(milliseconds: u64) -> Animation {
     Animation::new(0.0).duration(Duration::from_millis(milliseconds)).easing(Easing::InOut)
 }
@@ -159,6 +169,8 @@ impl Service for Backdrop {
         const LOOKS: Duration = Duration::from_secs(3);
 
         let mut looked: Option<Instant> = None;
+        let mut tried = Instant::now();
+        let mut turned = Turn::Loading;
         let mut monitors = Vec::new();
         let mut screens = Self::read().current.screens.clone();
 
@@ -205,8 +217,13 @@ impl Service for Backdrop {
 
             let wanted = wanted(&options, &screens);
 
-            if (&file, along(&options), &wanted) != (&known.file, known.along, &known.screens) || !known.still.is_file() {
-                Self::turn(file, &options, moving, wanted);
+            let same = (&file, along(&options), &wanted) == (&known.file, known.along, &known.screens);
+
+            let gone = turned == Turn::Missing || !known.still.is_file();
+
+            if !same || turned == Turn::Loading || (gone && tried.elapsed() > LOOKS) {
+                turned = Self::turn(file, &options, moving, wanted);
+                tried = Instant::now();
             }
 
             std::thread::sleep(Duration::from_millis(60));
@@ -248,7 +265,7 @@ impl Backdrop {
     }
 
     /// Gets a wallpaper ready and shows it. The slow part is done before anybody has to wait.
-    fn turn(file: PathBuf, options: &Wallpaper, moving: bool, screens: Screens) {
+    fn turn(file: PathBuf, options: &Wallpaper, moving: bool, screens: Screens) -> Turn {
         thread_local! {
             /// The last one that could not be read, which is not tried again and again.
             static HOPELESS: RefCell<PathBuf> = RefCell::default();
@@ -256,6 +273,9 @@ impl Backdrop {
 
         let still = scenery::take_still(&file);
         let along = along(options);
+
+        // asked before it is read, so that one that comes in between is not missed
+        let done = if still.is_file() { Turn::Done } else { Turn::Missing };
 
         let next = Shown::new(file, still.clone(), along, screens, |size| {
             if let Some(copy) = scenery::fitted(&still, size, along) {
@@ -283,16 +303,17 @@ impl Backdrop {
 
         // all of them are asked, so that all of them are on their way
         if seen(options) && shown.into_iter().filter(|path| !loaded(path)).count() > 0 {
-            return;
+            return Turn::Loading;
+        }
+
+        // writing alone draws every wallpaper again
+        if next == Self::read().current {
+            return done;
         }
 
         let mut backdrop = Self::write();
 
         if next.still == backdrop.current.still {
-            if next == backdrop.current {
-                return;
-            }
-
             backdrop.current = next;
         } else {
             backdrop.previous = std::mem::replace(&mut backdrop.current, next);
@@ -308,6 +329,8 @@ impl Backdrop {
         drop(backdrop);
 
         scenery::keep(&used);
+
+        done
     }
 }
 

@@ -1,10 +1,13 @@
 //! What wallpapers are made of besides the picture itself: a still of a video, and copies as large
 //! as the screens.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use crate::fit::{self, Raw};
 use crate::paths;
@@ -33,9 +36,19 @@ pub fn still(path: &Path) -> PathBuf {
 
 /// Takes the still of a video, unless there is one. Runs ffmpeg, so never while drawing.
 pub fn take_still(path: &Path) -> PathBuf {
+    /// Videos ffmpeg could not read, and when they were written. One that is still being
+    /// downloaded gets another try with every change.
+    static BROKEN: Mutex<BTreeMap<PathBuf, Option<SystemTime>>> = Mutex::new(BTreeMap::new());
+
     let target = still(path);
 
-    if target.is_file() || !is_movie(path) || !path.is_file() {
+    if target.is_file() || !is_movie(path) || !path.is_file() || !super::movie::works() {
+        return target;
+    }
+
+    let written = fs::metadata(path).and_then(|about| about.modified()).ok();
+
+    if BROKEN.lock().unwrap_or_else(PoisonError::into_inner).get(path) == Some(&written) {
         return target;
     }
 
@@ -59,6 +72,8 @@ pub fn take_still(path: &Path) -> PathBuf {
         let _ = fs::rename(&part, &target);
     } else {
         eprintln!("amend4: ffmpeg could not read {}", path.display());
+
+        BROKEN.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), written);
     }
 
     target
