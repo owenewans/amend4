@@ -117,7 +117,7 @@ pub fn open() {
 
     drop(tasks);
 
-    open_window(NAME, || crate::ui::motion::settled(NAME, view));
+    open_window(NAME, view);
 }
 
 pub fn view() -> Window {

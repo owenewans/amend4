@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     protocol::wl_region::{self, WlRegion},
@@ -105,6 +107,10 @@ impl OpenWindow {
 
         // a frame callback asked for before hiding may never come
         self.frame_requested = false;
+
+        self.gpu.hide();
+
+        self.hidden = Some(Instant::now());
     }
 }
 

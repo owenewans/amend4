@@ -1,3 +1,4 @@
+use crate::graphics::gpu::bounds::Bounds;
 use crate::graphics::{Area, Corners};
 
 // nothing clips: far bigger than any canvas
@@ -12,20 +13,33 @@ pub const NO_CLIP: Clip = Clip {
 };
 
 // a rounded rectangle on the canvas that quads only show inside
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Clip {
     pub area: Area,
     pub radius: Corners,
 }
 
 // at most two rounded clips reach a quad, the outer one and the one inside it
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Clips {
     pub outer: Option<Clip>,
     pub inner: Option<Clip>,
 }
 
 impl Clips {
+    // what is left of the bounds inside the clips, none when nothing is
+    pub fn limit(self, bounds: Bounds) -> Option<Bounds> {
+        let clips = [self.outer, self.inner].into_iter().flatten();
+
+        let mut left = bounds;
+
+        for clip in clips {
+            left = left.common(Bounds::area(clip.area))?;
+        }
+
+        Some(left)
+    }
+
     // a clip inside the ones already there; with two there already, the outer two merge
     pub fn within(self, clip: Clip) -> Clips {
         match (self.outer, self.inner) {

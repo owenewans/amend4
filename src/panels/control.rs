@@ -63,12 +63,15 @@ pub fn go(page: Page) {
         Bluetooth::stop_scan();
     }
 
-    devices::watch(page == Page::Sound);
-
     let mut control = Control::write();
 
     control.page = page;
     control.joining.clear();
+}
+
+/// Whether somebody looks at a page right now.
+pub fn shows(page: Page) -> bool {
+    Panels::read().is_open(Panel::Control) && Control::read().page == page
 }
 
 /// Leaves a page for the main one. False when it was open already.

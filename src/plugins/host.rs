@@ -1,5 +1,6 @@
 //! The thread a plugin runs in, and what it can ask the shell for.
 
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use amane::{Audio, Battery, Service};
+use amane::{Audio, Battery, Service, Watch};
 use mlua::{Error, Function, HookTriggers, Lua, LuaSerdeExt, MultiValue, Table, Value, VmState};
 use serde_json::{Value as Json, json};
 
@@ -17,11 +18,13 @@ use super::scene::{self, Scene};
 use super::{Choice, ChoiceKind, Event, Found, Item, Launcher, Plugin, Plugins, State, Values, option, set_option, tell};
 use crate::commands;
 use crate::config::{Anchor, BarItem, Mode, Placement, Settings, WidgetKind, keep, write_atomically};
+use crate::services::clock::Clock;
 use crate::services::held::held;
 use crate::services::network::{Link, Network};
 use crate::services::player::Media;
 use crate::paths;
 use crate::services::notify::Note;
+use crate::services::toplevels::Toplevels;
 use crate::services::weather::{Weather, describe};
 use crate::services::windows::Windows;
 use crate::services::{self, quote, window_name, workspaces};
@@ -1018,7 +1021,7 @@ fn state(name: &str) -> Option<Json> {
                 "text": c.on_surface.hex(),
             })
         }
-        "minute" => json!(chrono::Local::now().format("%H:%M").to_string()),
+        "minute" => json!(Clock::read().now.format("%H:%M").to_string()),
         _ => return None,
     })
 }
@@ -1028,6 +1031,22 @@ pub fn watch() {
     const SEEN: [&str; 9] = ["window", "workspace", "media", "volume", "battery", "network", "weather", "theme", "minute"];
 
     let mut known = Values::new();
+
+    let news = Watch::new([
+        TypeId::of::<Plugins>(),
+        TypeId::of::<Windows>(),
+        TypeId::of::<amane::Workspaces>(),
+        TypeId::of::<Toplevels>(),
+        TypeId::of::<Media>(),
+        TypeId::of::<Audio>(),
+        TypeId::of::<Battery>(),
+        TypeId::of::<Network>(),
+        TypeId::of::<amane::Network>(),
+        TypeId::of::<Weather>(),
+        TypeId::of::<Settings>(),
+        TypeId::of::<Theme>(),
+        TypeId::of::<Clock>(),
+    ]);
 
     loop {
         let wanted: Vec<&'static str> = {
@@ -1049,7 +1068,10 @@ pub fn watch() {
             }
         }
 
-        std::thread::sleep(Duration::from_millis(if wanted.is_empty() { 2000 } else { 250 }));
+        // some of them change many times a second
+        std::thread::sleep(Duration::from_millis(250));
+
+        news.wait(None);
     }
 }
 

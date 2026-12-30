@@ -16,7 +16,7 @@ use crate::services::held::shared;
 use crate::services::timers::{Timer, Timers, length_text, parse};
 use crate::services::track::time_text;
 use crate::theme::{Scheme, Theme, mix};
-use crate::ui::motion::{self, QUICK, glide, settled, spring};
+use crate::ui::motion::{self, QUICK, glide, spring};
 use crate::ui::shapes::{Form, Wave, shape, wavy_ring};
 use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, line_icon, strong, text};
 
@@ -75,7 +75,7 @@ pub fn open() {
 
     TextInput::set_text("units amount", &Tools::read().amount);
 
-    open_window(NAME, || settled(NAME, view));
+    open_window(NAME, view);
 }
 
 pub fn open_at(page: Page) {

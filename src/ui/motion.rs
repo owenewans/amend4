@@ -3,7 +3,7 @@
 //! A view says what a value should be now; this remembers what it was and moves between the
 //! two. It only ever runs on the thread that draws, so it lives in thread-local storage.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
@@ -32,6 +32,7 @@ const SPATIAL: Curve = [0.42, 1.67, 0.21, 0.9];
 /// The same with less of it and more time, for something large that goes a long way.
 const LARGE: Curve = [0.38, 1.21, 0.22, 1.0];
 
+#[derive(Clone, Copy)]
 struct Move {
     /// Where it came from when it was new, if that was not where it went.
     start: Option<f32>,
@@ -122,12 +123,6 @@ thread_local! {
     static DRAGGED: RefCell<Option<(String, f32, Instant)>> = const { RefCell::new(None) };
     static STARTED: Instant = Instant::now();
 
-    /// Whether something moves in the view that runs now.
-    static MOVING: Cell<bool> = const { Cell::new(false) };
-
-    /// The windows whose next frame is only there to look at the last one again.
-    static AGAIN: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
-
     /// Colours that change, as what they were and what they become.
     static COLORS: RefCell<Known<(Color, Color)>> = RefCell::new(Known::new());
 
@@ -158,34 +153,6 @@ pub fn set_still(still: bool) {
 
 pub fn still() -> bool {
     STILL.load(Ordering::Relaxed)
-}
-
-/*
- * amane keeps the letters it has drawn in a picture of a fixed size. when that is full, the ones
- * that do not fit are left out until the window is drawn the next time, and that may take a
- * minute. so whatever is drawn last is drawn once more
- */
-pub fn settled<T>(window: &str, view: impl FnOnce() -> T) -> T {
-    MOVING.set(false);
-
-    let made = view();
-
-    AGAIN.with_borrow_mut(|windows| {
-        let again = windows.entry(String::from(window)).or_default();
-
-        *again = !MOVING.get() && !*again;
-
-        if *again {
-            amane::request_frame();
-        }
-    });
-
-    made
-}
-
-/// Tells that something moves by itself and brings its own next frame.
-pub fn moves() {
-    MOVING.set(true);
 }
 
 /// How far something new has come in since it took the place of something else, from 0 to 1.
@@ -259,6 +226,49 @@ pub fn spring(id: impl Into<String>, target: f32) -> f32 {
     travel(id.into(), None, target, STEADY, SPATIAL)
 }
 
+/// A level from 0 to 1 on its way to `target`, for a line that is `length` long when it is full.
+/// Loads change all the time, but mostly by less than a pixel or two. Then a few steps are as
+/// smooth as one with every frame of the screen.
+pub fn level(id: impl Into<String>, target: f32, milliseconds: u64, length: f32) -> f32 {
+    /// Finer than anybody can see, also on a screen with a high scale.
+    const STEP: f32 = 0.1;
+
+    if still() || milliseconds == 0 {
+        return target;
+    }
+
+    let known = VALUES.with_borrow_mut(|values| {
+        let time = Duration::from_millis(milliseconds * u64::from(LENGTH.load(Ordering::Relaxed)) / 100);
+
+        let there = || Move { start: None, from: target, to: target, since: Instant::now(), length: time, curve: EFFECTS };
+
+        let known = values.at(id.into(), there, Move::spare);
+
+        if known.to != target {
+            *known = Move { from: known.value(), to: target, since: Instant::now(), length: time, ..*known };
+        }
+
+        *known
+    });
+
+    let left = (target - known.value()).abs() * length;
+
+    // the end of the curve is long, and nothing moves any more by then
+    if known.part() >= 1.0 || left < STEP {
+        return target;
+    }
+
+    let beats = known.length.as_secs_f32() / Beat::EVERY.as_secs_f32();
+
+    if (known.to - known.from).abs() * length > beats {
+        amane::request_frame();
+    } else {
+        Beat::ask();
+    }
+
+    known.value()
+}
+
 fn travel(id: String, start: Option<f32>, target: f32, milliseconds: u64, curve: Curve) -> f32 {
     if still() || milliseconds == 0 {
         return target;
@@ -280,8 +290,6 @@ fn travel(id: String, start: Option<f32>, target: f32, milliseconds: u64, curve:
         }
 
         if known.part() < 1.0 {
-            moves();
-
             amane::request_frame();
         }
 
@@ -317,8 +325,6 @@ pub fn seconds(moving: bool) -> f32 {
 
     Beat::ask();
 
-    moves();
-
     // wrapped before a float gets too coarse for smooth steps; every use repeats within this
     (STARTED.with(Instant::elapsed).as_secs_f64() % 3600.0) as f32
 }
@@ -345,10 +351,8 @@ impl Service for Beat {
     }
 
     fn listen() {
-        const EVERY: Duration = Duration::from_millis(33);
-
         loop {
-            std::thread::sleep(EVERY);
+            std::thread::sleep(Self::EVERY);
 
             let since = (BEGAN.elapsed().as_millis() as u64).saturating_sub(ASKED.load(Ordering::Relaxed));
 
@@ -367,6 +371,8 @@ impl Service for Beat {
 }
 
 impl Beat {
+    const EVERY: Duration = Duration::from_millis(33);
+
     fn ask() {
         drop(Self::read());
 
@@ -452,9 +458,7 @@ pub fn lingers(id: &str) -> f32 {
     let ready = since.is_some_and(|since| since.elapsed() >= PATIENCE);
 
     if since.is_some() && !ready {
-        moves();
-
-        amane::request_frame();
+        once_more();
     }
 
     glide(format!("linger {id}"), if ready { 1.0 } else { 0.0 }, QUICK)

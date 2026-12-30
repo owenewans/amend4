@@ -1,5 +1,6 @@
 //! The widgets on the desktop, and the mode for moving them around.
 
+use std::any::TypeId;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -7,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Battery, Button, Cap, Center, Color, Column, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin,
-    Monitor, Padding, Parent, Path, Point, Rectangle, Row, Service, Shape as _, Stack, Start, Vertical, Weight, Widget,
+    Monitor, Padding, Parent, Path, Point, Rectangle, Row, Service, Shape as _, Stack, Start, Vertical, Watch, Weight, Widget,
     Zone, children, window_size,
 };
 
@@ -434,18 +435,22 @@ impl Service for Song {
         Self::default()
     }
 
-    fn interval() -> Duration {
-        Duration::from_millis(300)
-    }
+    fn listen() {
+        let news = Watch::new([TypeId::of::<Media>(), TypeId::of::<Track>()]);
 
-    fn update(&mut self) -> bool {
-        let now = match () {
-            () if Media::read().title().is_empty() => Song::None,
-            () if Track::read().lyrics.is_empty() => Song::Plain,
-            () => Song::Lyrics,
-        };
+        loop {
+            let now = match () {
+                () if Media::read().title().is_empty() => Song::None,
+                () if Track::read().lyrics.is_empty() => Song::Plain,
+                () => Song::Lyrics,
+            };
 
-        std::mem::replace(self, now) != now
+            if *Self::read() != now {
+                *Self::write() = now;
+            }
+
+            news.wait(None);
+        }
     }
 }
 
@@ -1536,7 +1541,7 @@ fn liquid_card(c: &Scheme, tile: &Tile, (width, height): (f32, f32), moving: boo
 
     let muted = if alarming { ink } else { c.on_surface_variant };
 
-    let level = ui::motion::glide(format!("liquid {}", tile.title), tile.level, if moving { 900 } else { 0 });
+    let level = ui::motion::level(format!("liquid {}", tile.title), tile.level, if moving { 900 } else { 0 }, height);
 
     // each card is somewhere else in its wave
     let phase = (ui::motion::seconds(moving) * 0.22 + index as f32 * 0.3).fract();

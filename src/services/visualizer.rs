@@ -1,14 +1,16 @@
 //! Loudness in a few frequency bands, from what the speakers are playing.
 
+use std::any::TypeId;
 use std::f32::consts::TAU;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use amane::Service;
+use amane::{Service, Watch};
 
 use crate::config::{BarItem, Settings};
 use crate::services::held::shared;
+use crate::state::Panels;
 
 use super::player::Media;
 
@@ -36,14 +38,19 @@ impl Service for Visualizer {
             return;
         }
 
+        let news = Watch::new([TypeId::of::<Settings>(), TypeId::of::<Panels>(), TypeId::of::<Media>()]);
+
         loop {
             if wanted() {
                 follow();
 
                 Self::write().bands = [0.0; BANDS];
-            }
 
-            std::thread::sleep(Duration::from_millis(500));
+                // when the recorder ended by itself, the next one would do so as well
+                std::thread::sleep(Duration::from_millis(500));
+            } else {
+                news.wait(None);
+            }
         }
     }
 }

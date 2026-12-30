@@ -1,17 +1,19 @@
 //! Wallpapers in the user's folder, and a search on Wallhaven.
 
+use std::any::TypeId;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use amane::Service;
+use amane::{Service, Watch};
 use serde_json::Value;
 
 use crate::config::Settings;
 use crate::i18n::t;
 use crate::paths;
 use crate::services::held::shared;
+use crate::state::{Panel, Panels};
 
 use super::scenery::{is_movie, take_still};
 use super::screens::{self, Screens};
@@ -32,6 +34,8 @@ impl Service for Wallpapers {
 
     fn listen() {
         let mut changed_at = Instant::now();
+
+        let news = Watch::new([TypeId::of::<Settings>(), TypeId::of::<Panels>()]);
 
         loop {
             let found = scan(&Settings::read().wallpaper_folder());
@@ -55,7 +59,13 @@ impl Service for Wallpapers {
                 random();
             }
 
-            std::thread::sleep(Duration::from_secs(3));
+            // whoever looks at the list sees what is put into the folder, and nobody else has to
+            let looks = Panels::read().is_open(Panel::Wallpapers);
+
+            news.wait(Some(Duration::from_secs(if looks { 3 } else { 30 })));
+
+            // a slider in the settings says something with every step
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
@@ -77,7 +87,10 @@ fn scan(folder: &Path) -> Vec<PathBuf> {
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = entry.path();
 
-            if path.is_dir() && depth < 2 {
+            // most of them are plain files, and that is known without looking at each
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && path.is_dir()));
+
+            if is_folder && depth < 2 {
                 folders.push((path, depth + 1));
             } else if is_picture(&path) || (movies && is_movie(&path)) {
                 found.push(path);

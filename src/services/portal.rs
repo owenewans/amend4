@@ -16,7 +16,8 @@ use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Struc
 use zbus::{Message, names::BusName};
 
 use super::share::{self, Ask, Source};
-use super::windows::{self, Compositor, Window, Windows, compositor, text};
+use super::windows::{Compositor, Window, Windows, compositor, text};
+use super::socket::{self, Sway};
 use super::{quote, sharing};
 
 pub const NAME: &str = "org.freedesktop.impl.portal.desktop.amend4";
@@ -352,8 +353,8 @@ fn pick(message: &Message, sender: String, list: Option<&String>) -> String {
 
     // what the portal calls the windows, by what the compositor calls them
     let names = match list {
-        Some(list) => hyprland_windows(list, &windows::ask("hyprctl clients -j")),
-        None if compositor() == Compositor::Sway => sway_windows(&windows::ask("swaymsg -r -t get_tree")),
+        Some(list) => hyprland_windows(list, &socket::hyprland("clients")),
+        None if compositor() == Compositor::Sway => sway_windows(&socket::sway(Sway::Tree)),
         None => HashMap::new(),
     };
 
@@ -470,7 +471,7 @@ fn who(connection: &Connection, request: &str, app: &str) -> String {
         return String::new();
     };
 
-    let windows = windows::ask("niri msg -j windows");
+    let windows = socket::niri("Windows");
 
     let window = windows.as_array().into_iter().flatten().find(|window| window["pid"] == process);
 

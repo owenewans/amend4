@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::graphics::image::Bitmap;
+use crate::graphics::image::Picture;
 use crate::graphics::{Area, BezierPath, Cap, Color, Corners, Gradient, Renderer, Transform};
 
 use super::Command;
@@ -64,7 +64,7 @@ impl Renderer {
         &mut self,
         area: Area,
         radius: Corners,
-        image: Arc<Bitmap>,
+        image: Arc<Picture>,
         placement: Area,
         flipped: (bool, bool),
     ) {

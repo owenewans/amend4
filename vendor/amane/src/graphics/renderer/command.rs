@@ -1,15 +1,27 @@
-use crate::graphics::image::Bitmap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use swash::FontRef;
 
+use crate::graphics::image::Picture;
 use crate::graphics::{Area, BezierPath, Cap, Color, Corners, Gradient, Transform};
 
+// a font as swash knows it, told apart by the key it has there
+#[derive(Clone, Copy)]
+pub struct Face(pub FontRef<'static>);
+
+impl PartialEq for Face {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.key == other.0.key
+    }
+}
+
+// two frames with equal commands look the same, apart from shaders that read the time
+#[derive(Clone, PartialEq)]
 pub enum Command {
     // one letter as a picture, at a whole device pixel; x and y are where its baseline starts
     Glyph {
-        font: FontRef<'static>,
+        font: Face,
         id: u16,
         size: f32,
         color: Color,
@@ -59,7 +71,7 @@ pub enum Command {
 
     // the image is only shown inside the rounded rectangle
     Image {
-        image: Arc<Bitmap>,
+        image: Arc<Picture>,
         transform: Transform,
         area: Area,
         radius: Corners,
@@ -85,12 +97,12 @@ pub enum Command {
         blur: f32,
     },
 
-    // a custom shader run over the area, trimmed to the path when it has one; values are passed to it
+    // a custom shader run over the rounded rectangle; values are passed to it
     Shader {
         shader: PathBuf,
         values: Vec<[f32; 4]>,
         area: Area,
-        path: Option<BezierPath>,
+        radius: Corners,
         transform: Transform,
     },
 

@@ -36,6 +36,7 @@ pub mod session;
 pub mod share;
 pub mod sharing;
 pub mod snapshots;
+pub mod socket;
 pub mod sound;
 pub mod stats;
 pub mod timers;

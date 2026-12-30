@@ -1,9 +1,10 @@
 //! The forecast from Open-Meteo, for a city the user typed in. Only when asked to does it find
 //! out where the computer is, from the address it has on the internet.
 
+use std::any::TypeId;
 use std::time::{Duration, Instant};
 
-use amane::Service;
+use amane::{Service, Watch};
 use serde_json::Value;
 
 use crate::config::Settings;
@@ -68,14 +69,19 @@ impl Service for Weather {
     fn listen() {
         let mut last: Option<(crate::config::Weather, Instant)> = None;
 
+        let news = Watch::new([TypeId::of::<Settings>()]);
+
         loop {
             let wanted = Settings::read().config.weather.clone();
 
             // after a failure it tries again sooner
             let wait = Duration::from_secs(if Self::read().state == State::Ready { 900 } else { 60 });
 
-            if last.as_ref().is_some_and(|(config, at)| *config == wanted && at.elapsed() < wait) {
-                std::thread::sleep(Duration::from_secs(1));
+            if let Some((config, at)) = &last
+                && *config == wanted
+                && at.elapsed() < wait
+            {
+                news.wait(Some(wait.saturating_sub(at.elapsed())));
 
                 continue;
             }

@@ -1,12 +1,13 @@
 //! The wallpaper: a picture, a video or a scene, the way one turns into the next, and the copies
 //! behind the workspaces.
 
+use std::any::TypeId;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Color, Easing, Full, Image, Layer, LayerWindow, Monitor, Parent, Rectangle, Service, Stack, Widget,
+    Animation, Color, Easing, Full, Image, Layer, LayerWindow, Monitor, Parent, Rectangle, Service, Stack, Watch, Widget,
     Zone,
 };
 
@@ -19,6 +20,7 @@ use crate::services::scenery::{self, Along, Fitted};
 use crate::services::screens::{self, Screens};
 use crate::services::windows::{Compositor, compositor};
 use crate::services::workspaces;
+use crate::shell::Monitors;
 use crate::theme::{Scheme, Theme, alpha, luminance, mix};
 use crate::ui::motion;
 
@@ -168,7 +170,14 @@ impl Service for Backdrop {
     fn listen() {
         const LOOKS: Duration = Duration::from_secs(3);
 
+        /// How often the monitors are counted again. A new one is known at once, but one that
+        /// changes its resolution and its scale together stays as large as it was for widgets.
+        const COUNTS: Duration = Duration::from_secs(30);
+
+        let news = Watch::new([TypeId::of::<Settings>(), TypeId::of::<Monitors>()]);
+
         let mut looked: Option<Instant> = None;
+        let mut counted: Option<Instant> = None;
         let mut tried = Instant::now();
         let mut turned = Turn::Loading;
         let mut monitors = Vec::new();
@@ -182,7 +191,7 @@ impl Service for Backdrop {
             let known = crate::shell::monitors();
 
             // somebody may be writing them right now, so this goes on for as long as the shell runs
-            if looked.is_none_or(|at| at.elapsed() > LOOKS) || monitors != known {
+            if counted.is_none_or(|at| at.elapsed() >= COUNTS) || monitors != known {
                 monitors = known;
 
                 let found = screens::all();
@@ -192,6 +201,12 @@ impl Service for Backdrop {
                     screens = found;
                 }
 
+                counted = Some(Instant::now());
+            }
+
+            let changed = (&Self::read().options, Self::read().moving) != (&options, moving);
+
+            if changed || looked.is_none_or(|at| at.elapsed() >= LOOKS) {
                 if niri::outdated(&options) {
                     Self::renew(&options);
                 }
@@ -205,7 +220,7 @@ impl Service for Backdrop {
                 looked = Some(Instant::now());
             }
 
-            if (&Self::read().options, Self::read().moving) != (&options, moving) {
+            if changed {
                 let mut backdrop = Self::write();
 
                 (backdrop.options, backdrop.moving) = (options.clone(), moving);
@@ -221,12 +236,13 @@ impl Service for Backdrop {
 
             let gone = turned == Turn::Missing || !known.still.is_file();
 
-            if !same || turned == Turn::Loading || (gone && tried.elapsed() > LOOKS) {
+            if !same || turned == Turn::Loading || (gone && tried.elapsed() >= LOOKS) {
                 turned = Self::turn(file, &options, moving, wanted);
                 tried = Instant::now();
             }
 
-            std::thread::sleep(Duration::from_millis(60));
+            // nobody says when a picture is decoded
+            news.wait(Some(if turned == Turn::Loading { Duration::from_millis(60) } else { LOOKS }));
         }
     }
 }

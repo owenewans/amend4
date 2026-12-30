@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::f32::consts::PI;
 
 use amane::{
     Apps, Button, Canvas, Center, Color, Column, Full, Image, Padding, Parent, Pointer, Rectangle, Row, Scroll, Size,
@@ -573,7 +574,7 @@ pub fn slider_with(
 /// A load ring with a rippling edge and its number in the middle. It turns while `moving`,
 /// faster under more load.
 pub fn load_ring(c: &Scheme, id: &str, value: f32, size: f32, (front, back): (Color, Color), moving: bool) -> Rectangle {
-    let shown = motion::glide(format!("load {id}"), value.clamp(0.0, 1.0), if moving { 900 } else { 0 });
+    let shown = motion::level(format!("load {id}"), value.clamp(0.0, 1.0), if moving { 900 } else { 0 }, size * PI);
 
     let scale = size / 100.0;
 

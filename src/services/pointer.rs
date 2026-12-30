@@ -7,6 +7,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
+use super::socket;
 use super::windows::{Compositor, compositor};
 use crate::config::Settings;
 use crate::state::Panels;
@@ -34,13 +35,7 @@ pub fn nudge() {
 }
 
 fn on_hyprland(output: &str) -> Option<(f32, f32)> {
-    let ask = |what: &str| -> Option<Value> {
-        let answer = Command::new("hyprctl").args(["-j", what]).output().ok()?;
-
-        serde_json::from_slice(&answer.stdout).ok()
-    };
-
-    place(&ask("cursorpos")?, &ask("monitors")?, output, Settings::read().config.scale)
+    place(&socket::hyprland("cursorpos"), &socket::hyprland("monitors"), output, Settings::read().config.scale)
 }
 
 /// The place on a monitor in the units of the shell, which has a scale of its own.

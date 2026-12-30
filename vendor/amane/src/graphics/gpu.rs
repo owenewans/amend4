@@ -1,5 +1,7 @@
 mod atlas;
 mod blur;
+mod bounds;
+mod canvas;
 mod clip;
 mod convert;
 mod cut;
@@ -25,32 +27,36 @@ mod shape;
 mod shared;
 mod target;
 mod texture;
+mod tidy;
 mod wait;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 
+use vello::Scene;
 use vello::peniko::ImageData;
-use vello::wgpu::{
-    BlendState, CommandEncoder, Device, Queue, Surface, SurfaceConfiguration, Texture,
-    TextureFormat,
-};
+use vello::wgpu::{CommandEncoder, Device, Queue, Surface, SurfaceConfiguration, TextureFormat};
 
-use crate::graphics::image::Bitmap;
+use crate::graphics::renderer::Command;
 
 use pass::Pass;
 use shader::Shader;
 use shared::Shared;
+
+pub use picture::send;
+pub use present::Drawn;
+pub use tidy::tidy;
 
 // Outlives the backend so cached GPU resources are released after every window.
 pub(crate) struct Session;
 
 impl Drop for Session {
     fn drop(&mut self) {
+        super::image::clear();
+
         shared::clear();
     }
 }
@@ -60,48 +66,73 @@ impl Drop for Session {
  * vello draws the shapes and wgpu runs everything else on the gpu
  */
 pub struct Gpu {
-    device: Device,
-    queue: Queue,
-
     surface: Surface<'static>,
     config: SurfaceConfiguration,
 
-    // one renderer for every window, see shared.rs
-    vello: Rc<RefCell<Option<vello::Renderer>>>,
+    // what every window draws with, see shared.rs
+    painter: Rc<RefCell<Painter>>,
 
-    // images already turned into vello's form, keyed by where the loaded image lives
+    // what the painter keeps for this window alone, lent to it for each frame
+    own: Own,
+
+    // what the window shows now, none while it is hidden
+    showing: Option<Vec<Command>>,
+}
+
+/*
+ * everything drawing takes, once for all windows: they draw one after another on
+ * the same thread, and most of them show the same letters and use the same shaders
+ */
+pub struct Painter {
+    device: Device,
+    queue: Queue,
+
+    // none until something is drawn as a vector shape, see `start_vello`
+    vello: Option<vello::Renderer>,
+
+    // kept empty, so its memory is used again
+    scene: Scene,
+
+    // images vello has drawn, keyed by where the loaded image lives
     images: HashMap<usize, ImageData>,
 
-    // images this window keeps copies of, and the ones it drew this frame
-    shown: HashMap<usize, Arc<Bitmap>>,
-    drawn: HashSet<usize>,
-
-    // letters already drawn into pictures, none for letters without pixels like a space
+    // letters vello has drawn as pictures, none for letters without pixels like a space
     glyphs: HashMap<glyph::GlyphKey, Option<glyph::Glyph>>,
+
+    // vello dropped its image atlas, and still counts the images in it as uploaded
+    atlas_dropped: bool,
 
     quads: quads::Quads,
 
-    // the shared count of atlas drops, and the one this window last sent its images again after
-    atlas_drops: Rc<Cell<u64>>,
-    atlas_seen: u64,
+    // how many windows show each image
+    shown: HashMap<usize, forget::Shown>,
 
-    // custom shaders, compiled once and kept by the path they were read from
-    shaders: HashMap<PathBuf, Shader>,
+    // custom shaders, compiled once for the kind of texture they are drawn onto
+    shaders: HashMap<(PathBuf, TextureFormat), Shader>,
 
-    // finished window-sized textures waiting to be reused
-    spare: Vec<Texture>,
-
-    // last frame's vello results in the order they were painted, and how far this frame got
-    painted: Vec<Option<painted::Painted>>,
-    painting: usize,
+    // finished textures waiting to be reused
+    spare: Vec<pool::Spare>,
 
     // the frame's jobs not mailed yet; none between frames and right after mailing
-    pending: RefCell<Option<CommandEncoder>>,
+    pending: Option<CommandEncoder>,
 
-    composite: Pass,
-    present: Pass,
-    box_blur: Pass,
-    erase: Pass,
+    // made the first time each is needed, for the kind of texture it draws onto
+    composite: HashMap<TextureFormat, Pass>,
+    erase: HashMap<TextureFormat, Pass>,
+    box_blur: Option<Pass>,
+
+    // the window being drawn
+    own: Own,
+}
+
+#[derive(Default)]
+struct Own {
+    // the images the window shows, and the ones it drew this frame
+    shown: HashSet<usize>,
+    drawn: HashSet<usize>,
+
+    // vello's results the window shows, which are laid down again while nothing in them changes
+    painted: Vec<painted::Painted>,
 }
 
 impl Gpu {
@@ -111,55 +142,41 @@ impl Gpu {
 
         let surface = target::create(&instance, display, surface);
 
-        let Shared {
-            adapter,
-            device,
-            queue,
-            vello,
-            atlas_drops,
-        } = shared::get(&instance, &surface);
+        let Shared { adapter, painter } = shared::get(&instance, &surface);
 
         let config = target::configure(&surface, &adapter);
 
-        // the canvas and the surface hold premultiplied colors
-        let over = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        Self {
+            surface,
+            config,
+            painter,
+            own: Own::default(),
+            showing: None,
+        }
+    }
+}
 
-        let composite = Pass::new(&device, "composite", TextureFormat::Rgba8Unorm, over);
-        let present = Pass::new(&device, "composite", config.format, None);
-        let box_blur = Pass::new(&device, "box_blur", TextureFormat::Rgba8Unorm, None);
-        let erase = cut::erase(&device);
-
+impl Painter {
+    pub fn new(device: Device, queue: Queue) -> Self {
         let quads = quads::Quads::new(&device, &queue);
 
         Self {
             device,
             queue,
-
-            surface,
-            config,
-
-            vello,
-
+            vello: None,
+            scene: Scene::new(),
             images: HashMap::new(),
-            shown: HashMap::new(),
-            drawn: HashSet::new(),
             glyphs: HashMap::new(),
+            atlas_dropped: false,
             quads,
-            atlas_drops,
-            atlas_seen: 0,
-
+            shown: HashMap::new(),
             shaders: HashMap::new(),
             spare: Vec::new(),
-
-            painted: Vec::new(),
-            painting: 0,
-
-            pending: RefCell::new(None),
-
-            composite,
-            present,
-            box_blur,
-            erase,
+            pending: None,
+            composite: HashMap::new(),
+            erase: HashMap::new(),
+            box_blur: None,
+            own: Own::default(),
         }
     }
 }

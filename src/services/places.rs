@@ -6,8 +6,9 @@ use crate::shell::{bar, dock};
 
 use super::frames::{Area, Frame};
 use super::own_id;
+use super::socket::{self, Sway};
 use super::toplevels::Toplevels;
-use super::windows::{Compositor, ask, compositor, text};
+use super::windows::{Compositor, compositor, text};
 
 /// A window that can be seen, in the order they lie on top of each other, the lowest first.
 #[derive(Clone, PartialEq, Debug)]
@@ -31,15 +32,15 @@ pub fn places(output: &str, frame: &Frame, size: (f32, f32)) -> Vec<Place> {
         Compositor::Sway => {
             let mut found = Vec::new();
 
-            sway(&ask("swaymsg -r -t get_tree"), output, (0.0, 0.0), &mut found);
+            sway(&socket::sway(Sway::Tree), output, (0.0, 0.0), &mut found);
 
             found
         }
-        Compositor::Hyprland => hyprland(&ask("hyprctl clients -j"), &ask("hyprctl monitors -j"), output),
+        Compositor::Hyprland => hyprland(&socket::hyprland("clients"), &socket::hyprland("monitors"), output),
         Compositor::Niri => {
             let (top, bottom) = reserved();
 
-            let (windows, workspaces) = (ask("niri msg -j windows"), ask("niri msg -j workspaces"));
+            let (windows, workspaces) = (socket::niri("Windows"), socket::niri("Workspaces"));
 
             niri(&windows, &workspaces, output, frame, (size.0 * ours, size.1 * ours), (top * ours, bottom * ours))
         }

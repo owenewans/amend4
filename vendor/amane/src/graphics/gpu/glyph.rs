@@ -7,7 +7,7 @@ use swash::FontRef;
 use crate::graphics::Color;
 use crate::graphics::letter;
 
-use super::Gpu;
+use super::Painter;
 
 /*
  * letters normally go to the quads; this is the way vello draws them, for the
@@ -37,7 +37,7 @@ impl Glyph {
 // the font, the letter, the size and the color, which all change the pixels
 pub(super) type GlyphKey = (u64, u16, u32, u32);
 
-impl Gpu {
+impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_glyph(
         &mut self,

@@ -2,7 +2,8 @@
 
 use amane::Service;
 
-use super::windows::{Compositor, ask, compositor, hyprland_events};
+use super::socket::{self, Sway};
+use super::windows::{Compositor, compositor};
 use crate::services::held::shared;
 
 #[derive(Default, Clone, PartialEq)]
@@ -23,19 +24,19 @@ impl Service for Layout {
 
         match compositor() {
             Compositor::Niri => {
-                for event in amane::lines("niri msg -j event-stream") {
+                for event in socket::niri_events() {
                     if event.starts_with("{\"KeyboardLayout") {
                         Self::refresh();
                     }
                 }
             }
             Compositor::Sway => {
-                for _ in amane::lines("swaymsg -t subscribe -m '[\"input\"]'") {
+                for () in socket::sway_events("[\"input\"]") {
                     Self::refresh();
                 }
             }
             Compositor::Hyprland => {
-                for event in hyprland_events() {
+                for event in socket::hyprland_events() {
                     if event.starts_with("activelayout>>") {
                         Self::refresh();
                     }
@@ -82,12 +83,12 @@ fn read() -> Layout {
 
     match compositor() {
         Compositor::Niri => {
-            let answer = ask("niri msg -j keyboard-layouts");
+            let answer = socket::niri("KeyboardLayouts");
 
             Layout { names: words(&answer["names"]), current: number(&answer["current_idx"]) }
         }
         Compositor::Sway => {
-            let answer = ask("swaymsg -r -t get_inputs");
+            let answer = socket::sway(Sway::Inputs);
 
             // buttons on the case count as keyboards too, the real one has the most layouts
             let keyboard = answer
@@ -101,7 +102,7 @@ fn read() -> Layout {
             Layout { names: words(&keyboard["xkb_layout_names"]), current: number(&keyboard["xkb_active_layout_index"]) }
         }
         Compositor::Hyprland => {
-            let answer = ask("hyprctl devices -j");
+            let answer = socket::hyprland("devices");
             let keyboards = answer["keyboards"].as_array().cloned().unwrap_or_default();
 
             let Some(keyboard) = keyboards.iter().find(|keyboard| keyboard["main"] == true).or(keyboards.first()) else {

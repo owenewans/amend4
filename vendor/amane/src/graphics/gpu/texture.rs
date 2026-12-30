@@ -3,22 +3,19 @@ use vello::wgpu::{
     TextureView,
 };
 
+// what commands draw onto, one premultiplied color per real pixel
 pub const CANVAS: TextureUsages = TextureUsages::RENDER_ATTACHMENT
     .union(TextureUsages::TEXTURE_BINDING)
     .union(TextureUsages::COPY_SRC);
 
+// vello writes here from a compute shader, with plain, not premultiplied, alpha
 pub const SCRATCH: TextureUsages =
     TextureUsages::STORAGE_BINDING.union(TextureUsages::TEXTURE_BINDING);
 
-// what the commands draw onto, one premultiplied color per real pixel
-pub fn canvas(device: &Device, width: u32, height: u32) -> Texture {
-    create(device, width, height, CANVAS)
-}
-
-// vello writes here from a compute shader, with plain, not premultiplied, alpha
-pub fn scratch(device: &Device, width: u32, height: u32) -> Texture {
-    create(device, width, height, SCRATCH)
-}
+// vello copies the images it draws into its atlas
+pub const PICTURE: TextureUsages = TextureUsages::TEXTURE_BINDING
+    .union(TextureUsages::COPY_DST)
+    .union(TextureUsages::COPY_SRC);
 
 // vello copies the finished blur into its image atlas, so it has to be a copy source
 pub fn blur(device: &Device, width: u32, height: u32) -> Texture {
@@ -35,7 +32,7 @@ pub fn view(texture: &Texture) -> TextureView {
 }
 
 // new textures start out fully transparent
-fn create(device: &Device, width: u32, height: u32, usage: TextureUsages) -> Texture {
+pub fn create(device: &Device, width: u32, height: u32, usage: TextureUsages) -> Texture {
     let size = Extent3d {
         width,
         height,

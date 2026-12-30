@@ -152,7 +152,7 @@ pub fn open() {
     // something may have been installed or written by hand since
     std::thread::spawn(sharing::refresh);
 
-    open_window(NAME, || crate::ui::motion::settled(NAME, view));
+    open_window(NAME, view);
 }
 
 pub fn open_at(page: Page) {

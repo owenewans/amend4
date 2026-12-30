@@ -39,9 +39,21 @@ pub fn find<S: Service>() -> &'static RwLock<S> {
     drop(services);
 
     // stored first, so the thread's own reads and writes find this same service
-    thread::spawn(keep_listening::<S>);
+    thread::Builder::new()
+        .name(name::<S>())
+        .spawn(keep_listening::<S>)
+        .expect("failed to start a thread for a service");
 
     service
+}
+
+// what top and debuggers show the service's thread as; the kernel keeps 15 letters
+fn name<S>() -> String {
+    let name = any::type_name::<S>();
+
+    let short = name.rsplit("::").next().unwrap_or(name);
+
+    short.chars().take(15).collect()
 }
 
 // how long a service that panicked waits before it listens again

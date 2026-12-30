@@ -1,18 +1,20 @@
 //! Small pictures of open windows. A window is only drawn while it can be seen, so its picture is
 //! from the last time it was.
 
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use amane::Service;
+use amane::{Service, Watch};
 
 use crate::paths;
 use crate::services::held::shared;
 use crate::state::Panels;
 
+use super::capture::Capture;
 use super::frames::Frame;
 use super::has;
 use super::places::places;
@@ -62,7 +64,10 @@ impl Service for Snapshots {
         let mut seen = Vec::new();
         let mut last = None::<Instant>;
 
+        let news = Watch::new([TypeId::of::<Windows>(), TypeId::of::<Panels>(), TypeId::of::<Capture>()]);
+
         loop {
+            // a window that has just opened may have nothing in it yet
             std::thread::sleep(Duration::from_millis(500));
 
             // the order they were used in, which changes with the focus and with every new window
@@ -70,7 +75,13 @@ impl Service for Snapshots {
 
             let taken = Instant::now();
 
-            if now == seen || last.is_some_and(|last| last.elapsed() < EVERY) || busy() || !Windows::read().stood_still(taken) {
+            if now == seen || busy() {
+                news.wait(None);
+
+                continue;
+            }
+
+            if last.is_some_and(|last| last.elapsed() < EVERY) || !Windows::read().stood_still(taken) {
                 continue;
             }
 
@@ -90,7 +101,7 @@ impl Service for Snapshots {
 
 /// Something of ours covers the windows.
 fn busy() -> bool {
-    Panels::read().open() || super::capture::Capture::read().open()
+    Panels::read().open() || Capture::read().open()
 }
 
 fn folder() -> PathBuf {

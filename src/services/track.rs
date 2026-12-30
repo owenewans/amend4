@@ -1,9 +1,10 @@
 //! What is playing, with its cover on disk, synced lyrics and a smooth position.
 
+use std::any::TypeId;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use amane::Service;
+use amane::{Service, Watch};
 use serde_json::Value;
 
 use crate::config::Settings;
@@ -45,11 +46,16 @@ impl Service for Track {
     }
 
     fn listen() {
+        /// The title, the cover and the length of a new song come one after another.
+        const SETTLES: Duration = Duration::from_millis(400);
+
         let mut last = Song::default();
         let mut lyrics_wanted = true;
 
+        let news = Watch::new([TypeId::of::<Media>(), TypeId::of::<Settings>()]);
+
         loop {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(SETTLES);
 
             let media = Media::read();
 
@@ -66,6 +72,8 @@ impl Service for Track {
             let lyrics = Settings::read().config.lyrics;
 
             if song == last && lyrics == lyrics_wanted {
+                news.wait(None);
+
                 continue;
             }
 
@@ -206,22 +214,42 @@ impl Service for Playhead {
         Self::default()
     }
 
-    fn interval() -> Duration {
-        Duration::from_millis(80)
-    }
+    fn listen() {
+        let news = Watch::new([TypeId::of::<Media>(), TypeId::of::<Track>()]);
 
-    fn update(&mut self) -> bool {
+        loop {
+            let (now, next) = Self::look();
+
+            if *Self::read() != now {
+                *Self::write() = now;
+            }
+
+            news.wait(next);
+        }
+    }
+}
+
+impl Playhead {
+    /// Where it is, and how long until the next second or the next line.
+    fn look() -> (Self, Option<Duration>) {
         let media = Media::read();
 
-        let position = media.position();
+        let (position, length, playing) = (media.position(), media.length(), media.playing());
 
-        let now = Self {
-            position: Duration::from_secs(position.as_secs()),
-            length: media.length(),
-            line: Track::read().lyrics.partition_point(|line| line.at <= position).checked_sub(1),
-        };
+        drop(media);
 
-        std::mem::replace(self, now) != now
+        let track = Track::read();
+
+        let sung = track.lyrics.partition_point(|line| line.at <= position);
+
+        let second = Duration::from_secs(position.as_secs() + 1);
+
+        let next = track.lyrics.get(sung).map_or(second, |line| line.at.min(second));
+
+        let now = Self { position: Duration::from_secs(position.as_secs()), length, line: sung.checked_sub(1) };
+
+        // a moment later, so that it is certainly there
+        (now, playing.then(|| next.saturating_sub(position) + Duration::from_millis(5)))
     }
 }
 

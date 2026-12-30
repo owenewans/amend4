@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use amane::Service;
 
+use super::socket;
 use super::windows::{Compositor, compositor};
 use crate::services::held::shared;
 use crate::shell::background::Backdrop;
-use crate::ui::motion;
 
 use super::niri::{Motion, Rules};
 
@@ -45,7 +45,7 @@ impl Service for Overview {
 
         let mut first = true;
 
-        for event in amane::lines("niri msg -j event-stream") {
+        for event in socket::niri_events() {
             if !event.starts_with("{\"OverviewOpenedOrClosed\"") {
                 continue;
             }
@@ -82,8 +82,6 @@ impl Overview {
         let (progress, moves) = self.progress(Instant::now() + AHEAD);
 
         if moves {
-            motion::moves();
-
             amane::request_frame();
         }
 

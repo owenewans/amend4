@@ -1,8 +1,8 @@
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::ffi::c_void;
 use std::process;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use vello::wgpu::{
     Adapter, Device, DeviceDescriptor, DeviceLostReason, Instance, InstanceDescriptor, MemoryHints,
@@ -10,26 +10,23 @@ use vello::wgpu::{
 };
 use vello::{AaSupport, RendererOptions};
 
+use super::Painter;
 use super::target::Display;
 use super::wait::wait;
 
 /*
- * one gpu device and one vello for every window: separate devices are
+ * one gpu device and one painter for every window: separate devices are
  * separate gpu contexts, which the driver switches between whenever two
  * windows draw, and each compiled every shader again on its first frame
  */
 #[derive(Clone)]
 pub struct Shared {
     pub adapter: Adapter,
-    pub device: Device,
-    pub queue: Queue,
-
-    // none until something is drawn as a vector shape, see `start_vello`
-    pub vello: Rc<RefCell<Option<vello::Renderer>>>,
-
-    // how many times vello dropped its image atlas, which every window's images were in
-    pub atlas_drops: Rc<Cell<u64>>,
+    pub painter: Rc<RefCell<Painter>>,
 }
+
+// images are sent to the gpu from the threads that decode them, none before the first window opens
+static SENDER: Mutex<Option<(Device, Queue)>> = Mutex::new(None);
 
 // every window draws on the main thread, so thread locals are enough
 thread_local! {
@@ -57,10 +54,28 @@ fn open_instance(display: *mut c_void) -> Instance {
 
 // opened by the first window, with a gpu that can draw to its surface; later windows reuse it
 pub fn get(instance: &Instance, surface: &Surface) -> Shared {
-    SHARED.with_borrow_mut(|shared| shared.get_or_insert_with(|| open(instance, surface)).clone())
+    SHARED.with_borrow_mut(|shared| {
+        shared
+            .get_or_insert_with(|| open(instance, surface))
+            .clone()
+    })
+}
+
+pub fn sender() -> Option<(Device, Queue)> {
+    SENDER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+// the painter, once a window opened it
+pub fn painter() -> Option<Rc<RefCell<Painter>>> {
+    SHARED.with_borrow(|shared| shared.as_ref().map(|shared| Rc::clone(&shared.painter)))
 }
 
 pub fn clear() {
+    *SENDER.lock().unwrap_or_else(PoisonError::into_inner) = None;
+
     // wgpu's destruction uses thread locals, so finish before thread-local teardown begins.
     drop(SHARED.with_borrow_mut(Option::take));
 }
@@ -108,12 +123,11 @@ fn open(instance: &Instance, surface: &Surface) -> Shared {
         process::exit(1);
     });
 
+    *SENDER.lock().unwrap_or_else(PoisonError::into_inner) = Some((device.clone(), queue.clone()));
+
     Shared {
         adapter,
-        device,
-        queue,
-        vello: Rc::new(RefCell::new(None)),
-        atlas_drops: Rc::new(Cell::new(0)),
+        painter: Rc::new(RefCell::new(Painter::new(device, queue))),
     }
 }
 

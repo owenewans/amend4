@@ -3,80 +3,111 @@ use std::sync::LazyLock;
 use std::time::Instant;
 
 use vello::wgpu::util::{BufferInitDescriptor, DeviceExt};
-use vello::wgpu::{
-    BindGroupDescriptor, BindGroupEntry, Buffer, BufferUsages, LoadOp, Operations,
-    RenderPassColorAttachment, RenderPassDescriptor, StoreOp, Texture,
-};
+use vello::wgpu::{BindGroupDescriptor, BindGroupEntry, Buffer, BufferUsages, Device};
 
-use crate::graphics::{self, Area, Transform, VALUE_ROWS};
+use crate::graphics::renderer::Command;
+use crate::graphics::{Area, Corners, Transform, VALUE_ROWS, reads_time};
 
+use super::Painter;
+use super::bounds::Bounds;
+use super::canvas::Canvas;
+use super::flush::Look;
+use super::paint::device_mask;
 use super::shader::Shader;
-use super::{Gpu, texture};
 
 // every shader's time counts from when the first one was drawn
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-impl Gpu {
+// a shader that reads the time looks different in every frame, whatever its values are
+pub(super) fn read_time(commands: &[Command]) -> bool {
+    commands.iter().any(|command| match command {
+        Command::Shader { shader, .. } => reads_time(shader),
+
+        Command::Group { commands, .. } | Command::Clip { commands, .. } => read_time(commands),
+
+        _ => false,
+    })
+}
+
+impl Painter {
     /*
      * with rounded corners the shader draws on a canvas of its own, which is
-     * trimmed to the outline and laid over what the commands before it drew;
-     * with square ones it blends straight onto the canvas, saving three full
-     * size passes and a texture every frame
+     * laid over what the commands before it drew, trimmed to the corners;
+     * with square ones it blends straight onto the canvas
      */
     pub(super) fn shade(
         &mut self,
-        canvas: &Texture,
+        canvas: &Canvas,
         shader: &Path,
         values: &[[f32; 4]],
         area: Area,
-        outline: Option<&graphics::BezierPath>,
+        radius: Corners,
         transform: Transform,
     ) {
-        let Some(outline) = outline else {
+        if radius.largest() <= 0.0 {
             self.draw_shader(canvas, shader, values, area, transform);
 
             return;
+        }
+
+        let Some(region) = Bounds::mapped(area, transform).region(canvas.region) else {
+            return;
         };
 
-        let layer = self.take_canvas(canvas.width(), canvas.height());
+        let layer = self.take_canvas(region);
 
         self.draw_shader(&layer, shader, values, area, transform);
 
-        self.trim(&layer, outline, transform);
+        let clip = device_mask(area, radius, transform);
 
-        self.lay(&layer, canvas, 1.0, false);
+        // a turned rectangle is cut out by vello
+        if clip.is_none()
+            && let Some(outline) = area.trace(radius)
+        {
+            self.trim(&layer, &outline, transform);
+        }
 
-        self.give_back(layer);
+        let look = Look {
+            clip,
+            ..Look::default()
+        };
+
+        self.lay_canvas(layer, canvas, look);
     }
 
     fn draw_shader(
         &mut self,
-        layer: &Texture,
+        layer: &Canvas,
         shader: &Path,
         values: &[[f32; 4]],
         area: Area,
         transform: Transform,
     ) {
+        let mut encoder = self.take_encoder();
+
+        let key = (PathBuf::from(shader), layer.format());
+
         // compiled the first time a path is drawn, then kept
-        if !self.shaders.contains_key(shader) {
-            let compiled = Shader::load(&self.device, shader);
-
-            self.shaders.insert(PathBuf::from(shader), compiled);
-        }
-
-        let shader = &self.shaders[shader];
+        let shader = self
+            .shaders
+            .entry(key)
+            .or_insert_with_key(|(path, format)| Shader::load(&self.device, path, *format));
 
         let time = START.elapsed().as_secs_f32();
 
-        let size = self.uniform([area.width, area.height, 0.0, 0.0]);
-        let time = self.uniform([time, 0.0, 0.0, 0.0]);
+        let size = uniform(&self.device, &[[area.width, area.height, 0.0, 0.0]]);
+        let time = uniform(&self.device, &[[time, 0.0, 0.0, 0.0]]);
 
-        let placement = self.uniform_rows([
+        let region = layer.region;
+
+        let rows = [
             [area.x, area.y, area.width, area.height],
             [transform.sx, transform.kx, transform.tx, 0.0],
             [transform.ky, transform.sy, transform.ty, 0.0],
-            [layer.width() as f32, layer.height() as f32, 0.0, 0.0],
-        ]);
+            [region.width, region.height, region.x, region.y].map(|side| side as f32),
+        ];
+
+        let placement = uniform(&self.device, &rows);
 
         // the shader always reads every row, so the ones left out are 0
         let mut rows = [[0.0; 4]; VALUE_ROWS];
@@ -85,7 +116,7 @@ impl Gpu {
             *row = *value;
         }
 
-        let values = self.uniform_rows(rows);
+        let values = uniform(&self.device, &rows);
 
         let inputs = self.device.create_bind_group(&BindGroupDescriptor {
             label: None,
@@ -110,25 +141,8 @@ impl Gpu {
             ],
         });
 
-        let target = texture::view(layer);
-
-        let attachment = RenderPassColorAttachment {
-            view: &target,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations {
-                load: LoadOp::Load,
-                store: StoreOp::Store,
-            },
-        };
-
-        let mut encoder = self.take_encoder();
-
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                color_attachments: &[Some(attachment)],
-                ..Default::default()
-            });
+            let mut pass = layer.begin(&mut encoder);
 
             pass.set_pipeline(&shader.pipeline);
 
@@ -140,24 +154,12 @@ impl Gpu {
 
         self.keep_encoder(encoder);
     }
+}
 
-    fn uniform(&self, values: [f32; 4]) -> Buffer {
-        self.uniform_rows([values])
-    }
-
-    fn uniform_rows<const ROWS: usize>(&self, rows: [[f32; 4]; ROWS]) -> Buffer {
-        let mut bytes = Vec::new();
-
-        for row in rows {
-            for value in row {
-                bytes.extend(value.to_ne_bytes());
-            }
-        }
-
-        self.device.create_buffer_init(&BufferInitDescriptor {
-            label: None,
-            contents: &bytes,
-            usage: BufferUsages::UNIFORM,
-        })
-    }
+fn uniform(device: &Device, rows: &[[f32; 4]]) -> Buffer {
+    device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(rows),
+        usage: BufferUsages::UNIFORM,
+    })
 }

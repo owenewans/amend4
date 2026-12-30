@@ -6,7 +6,7 @@ mod text;
 use super::{Area, Corners, Transform};
 
 pub use command::Command;
-pub use effect::VALUE_ROWS;
+pub use effect::{VALUE_ROWS, reads_time};
 
 /*
  * collects what widgets draw as commands,

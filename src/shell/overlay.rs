@@ -99,8 +99,6 @@ fn way(panels: &Panels) -> (f32, f32) {
         way.now = (part + (1.0 - part) * done(OPENS), up + (1.0 - up) * motion::large(done(RISES)));
 
         if done(RISES) < 1.0 {
-            motion::moves();
-
             amane::request_frame();
         }
     } else {

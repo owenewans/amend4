@@ -10,7 +10,7 @@ const KIND_PICTURE: f32 = 2.0;
  * the fields come in groups of four numbers, so the order and sizes must not change
  */
 struct Quad {
-    // where it is on the canvas, in pixels
+    // where it is in the window, in pixels
     position: vec2<f32>,
     size: vec2<f32>,
 
@@ -45,8 +45,8 @@ struct Quad {
 
 @group(0) @binding(0) var<storage, read> quads: array<Quad>;
 
-// width, height and two unused, in pixels
-@group(0) @binding(1) var<uniform> canvas_size: vec4<f32>;
+// width and height, then where in the window its top left corner is, in pixels
+@group(0) @binding(1) var<uniform> canvas: vec4<f32>;
 
 @group(0) @binding(2) var atlas: texture_2d<f32>;
 
@@ -58,7 +58,7 @@ struct Pixel {
     // where the gpu puts it, -1 to 1 across the canvas
     @builtin(position) gpu_position: vec4<f32>,
 
-    // where it is on the canvas, in pixels
+    // where it is in the window, in pixels
     @location(0) canvas_point: vec2<f32>,
 
     // where it reads from in the atlas or the image
@@ -90,64 +90,38 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) quad_inde
         margin = 0.0;
     }
 
-    let grown_position = quad.position - margin;
-    let grown_size = quad.size + margin * 2.0;
+    let start = quad.position - margin;
+    let end = quad.position + quad.size + margin;
 
-    let canvas_point = grown_position + corner * grown_size;
+    // nothing shows more than half a pixel past a clip, so the triangles stop there too
+    let clip_start = max(quad.clip_position, quad.inner_clip_position) - 1.0;
+    let clip_end = min(
+        quad.clip_position + quad.clip_size,
+        quad.inner_clip_position + quad.inner_clip_size,
+    ) + 1.0;
+
+    let trimmed_start = max(start, clip_start);
+    let trimmed_end = max(min(end, clip_end), trimmed_start);
+
+    let canvas_point = mix(trimmed_start, trimmed_end, corner);
+
+    // how far across the whole quad that is
+    let across = (canvas_point - start) / max(end - start, vec2<f32>(0.0001));
 
     // the gpu wants -1 to 1 from left to right, and 1 to -1 from top to bottom
-    let gpu_x = canvas_point.x / canvas_size.x * 2.0 - 1.0;
-    let gpu_y = 1.0 - canvas_point.y / canvas_size.y * 2.0;
+    let on_canvas = canvas_point - canvas.zw;
+
+    let gpu_x = on_canvas.x / canvas.x * 2.0 - 1.0;
+    let gpu_y = 1.0 - on_canvas.y / canvas.y * 2.0;
 
     var pixel: Pixel;
 
     pixel.gpu_position = vec4<f32>(gpu_x, gpu_y, 0.0, 1.0);
     pixel.canvas_point = canvas_point;
-    pixel.source_point = mix(quad.source_start, quad.source_end, corner);
+    pixel.source_point = mix(quad.source_start, quad.source_end, across);
     pixel.quad_index = quad_index;
 
     return pixel;
-}
-
-// how far point is from the rounded rectangle's edge, below zero inside
-fn distance_to_rounded_rectangle(
-    point: vec2<f32>,
-    position: vec2<f32>,
-    size: vec2<f32>,
-    radius: vec4<f32>,
-) -> f32 {
-    let half_size = size * 0.5;
-    let middle = position + half_size;
-
-    let from_middle = point - middle;
-
-    // the corner of the quarter the point is in, y grows downward
-    let on_right = from_middle.x > 0.0;
-    let on_bottom = from_middle.y > 0.0;
-
-    let top_radius = select(radius.x, radius.y, on_right);
-    let bottom_radius = select(radius.w, radius.z, on_right);
-    let corner_radius = select(top_radius, bottom_radius, on_bottom);
-
-    // a corner can't be rounder than half the shorter side
-    let safe_radius = clamp(corner_radius, 0.0, min(half_size.x, half_size.y));
-
-    // how far past the edge on each side, with the edge pulled in by the corner
-    let past_edge = abs(from_middle) - half_size + safe_radius;
-
-    let inside = min(max(past_edge.x, past_edge.y), 0.0);
-    let outside = length(max(past_edge, vec2<f32>(0.0)));
-
-    return inside + outside - safe_radius;
-}
-
-// how much of the pixel the shape covers, 0 to 1
-fn coverage(distance: f32) -> f32 {
-    return clamp(0.5 - distance, 0.0, 1.0);
-}
-
-fn shadow_coverage(distance: f32, blur: f32) -> f32 {
-    return clamp(0.5 - distance / blur, 0.0, 1.0);
 }
 
 @fragment

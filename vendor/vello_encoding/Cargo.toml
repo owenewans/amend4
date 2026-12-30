@@ -1,0 +1,37 @@
+# vello_encoding 0.11.0 from crates.io, with the change listed in changes.md
+[package]
+name = "vello_encoding"
+version = "0.11.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Vello types that represent the data that needs to be rendered."
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/linebender/vello"
+publish = false
+
+[features]
+bump_estimate = []
+
+[dependencies.bytemuck]
+version = "1.25.0"
+features = ["derive"]
+
+[dependencies.guillotiere]
+version = "0.7.0"
+features = ["std"]
+default-features = false
+
+[dependencies.peniko]
+version = "0.6.1"
+default-features = true
+
+[dependencies.skrifa]
+version = "0.44.0"
+features = [
+    "autohint_shaping",
+    "std",
+]
+default-features = false
+
+[dependencies.smallvec]
+version = "1.15.1"

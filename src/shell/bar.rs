@@ -1492,7 +1492,7 @@ fn resources(c: &Scheme, output: &str) -> Segment {
         let front = if value > 0.9 { c.error } else { c.primary };
 
         let ring = Stack::new(children![
-            small_ring(glide(format!("{output} load {symbol}"), value, 600), around, 2.5, front, c.surface_container_highest),
+            small_ring(motion::level(format!("{output} load {symbol}"), value, 600, around * std::f32::consts::PI), around, 2.5, front, c.surface_container_highest),
             ui::boxed(around, around, icon(symbol, sign() - 6.0, c.on_surface)),
         ])
         .width(around)

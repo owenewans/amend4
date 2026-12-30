@@ -149,7 +149,7 @@ mod tests {
 
         remove(&path);
 
-        assert_eq!(*bitmap.pixels, [255, 0, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(bitmap.pixels, [255, 0, 0, 255, 0, 255, 0, 255]);
         assert!(!Path::new(&path).exists());
     }
 }

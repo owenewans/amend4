@@ -1,43 +1,70 @@
 use vello::Scene;
-use vello::wgpu::{
-    BlendComponent, BlendFactor, BlendOperation, BlendState, Device, Texture, TextureFormat,
-};
+use vello::wgpu::{BlendComponent, BlendFactor, BlendOperation, BlendState, Device, TextureFormat};
 
 use crate::graphics::{BezierPath, Color, Transform};
 
+use super::bounds::{Bounds, Region};
+use super::canvas::Canvas;
+use super::flush::{Look, place};
 use super::pass::Pass;
-use super::{Gpu, shape, texture};
+use super::{Painter, shape};
 
-impl Gpu {
+impl Painter {
     // the shape is drawn alone, then as much as it covers is taken away from the canvas
     pub(super) fn cut(
         &mut self,
-        canvas: &Texture,
+        canvas: &Canvas,
         path: &BezierPath,
         transform: Transform,
         strength: f32,
     ) {
+        let bounds = Bounds::path(path, transform, 0.0);
+
+        let Some(region) = bounds.and_then(|bounds| bounds.region(canvas.region)) else {
+            return;
+        };
+
         let mut scene = Scene::new();
 
-        shape::fill(&mut scene, path, transform, Color::WHITE);
+        shape::fill(
+            &mut scene,
+            path,
+            transform.post_concat(region.shift()),
+            Color::WHITE,
+        );
 
-        self.erase_covered(&scene, canvas, strength);
+        self.erase_covered(&scene, region, canvas, strength);
     }
 
     // takes away from the canvas as much as the scene covers
-    pub(super) fn erase_covered(&mut self, scene: &Scene, canvas: &Texture, strength: f32) {
-        let coverage = self.render(scene, canvas);
+    pub(super) fn erase_covered(
+        &mut self,
+        scene: &Scene,
+        region: Region,
+        canvas: &Canvas,
+        strength: f32,
+    ) {
+        // the shape's alpha is scaled by the strength
+        let look = Look {
+            opacity: strength,
+            plain: true,
+            clip: None,
+        };
+
+        let Some(settings) = place(region, canvas.region, look) else {
+            return;
+        };
+
+        let (coverage, view) = self.render(scene, region);
 
         let mut encoder = self.take_encoder();
 
-        // the shape still needs premultiplying, and its alpha is scaled by the strength
-        self.erase.run(
-            &self.device,
-            &mut encoder,
-            &texture::view(&coverage),
-            &texture::view(canvas),
-            [strength, 1.0, 0.0, 0.0],
-        );
+        let format = canvas.format();
+
+        self.erase
+            .entry(format)
+            .or_insert_with(|| erase(&self.device, format))
+            .run(&self.device, &mut encoder, &view, canvas, settings);
 
         self.keep_encoder(encoder);
 
@@ -46,13 +73,8 @@ impl Gpu {
 }
 
 // keeps only the part of the canvas the shape leaves uncovered, whatever color the shape is
-pub(super) fn erase(device: &Device) -> Pass {
-    Pass::new(
-        device,
-        "composite",
-        TextureFormat::Rgba8Unorm,
-        Some(erase_blend()),
-    )
+fn erase(device: &Device, format: TextureFormat) -> Pass {
+    Pass::new(device, "composite", format, Some(erase_blend()))
 }
 
 pub(super) fn erase_blend() -> BlendState {

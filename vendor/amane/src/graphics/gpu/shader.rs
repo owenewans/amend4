@@ -39,7 +39,7 @@ pub struct Shader {
 
 impl Shader {
     // .glsl and .frag files are glsl, anything else is wgsl
-    pub fn load(device: &Device, path: &Path) -> Self {
+    pub fn load(device: &Device, path: &Path, format: TextureFormat) -> Self {
         let source = fs::read_to_string(path).expect("failed to read shader");
 
         let extension = path.extension().and_then(|extension| extension.to_str());
@@ -76,7 +76,7 @@ impl Shader {
             ],
         });
 
-        let pipeline = pipeline(device, &inputs, &vertex, &fragment);
+        let pipeline = pipeline(device, &inputs, &vertex, &fragment, format);
 
         Self { pipeline, inputs }
     }
@@ -94,6 +94,7 @@ fn pipeline(
     inputs: &BindGroupLayout,
     vertex: &ShaderModule,
     fragment: &ShaderModule,
+    format: TextureFormat,
 ) -> RenderPipeline {
     let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
         label: None,
@@ -103,7 +104,7 @@ fn pipeline(
 
     // drawn onto a clear texture, so blending turns the plain color into a premultiplied one
     let target = ColorTargetState {
-        format: TextureFormat::Rgba8Unorm,
+        format,
         blend: Some(BlendState::ALPHA_BLENDING),
         write_mask: ColorWrites::ALL,
     };

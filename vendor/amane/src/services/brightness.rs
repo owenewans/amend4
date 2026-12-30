@@ -40,6 +40,11 @@ impl Service for Brightness {
         Duration::from_millis(500)
     }
 
+    // a screen without a backlight never gets one
+    fn next(&self) -> Option<Duration> {
+        self.path.is_some().then(Self::interval)
+    }
+
     fn update(&mut self) -> bool {
         let Some(path) = &self.path else {
             return false;

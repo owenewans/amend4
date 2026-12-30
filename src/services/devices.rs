@@ -1,13 +1,15 @@
 //! Sound outputs, inputs and the programs playing sound. Only read while the sound page is open.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::any::TypeId;
 use std::time::Duration;
 
-use amane::Service;
+use amane::{Service, Watch};
 use serde_json::Value;
 
 use super::quote;
+use crate::panels::control::{self, Control, Page};
 use crate::services::held::shared;
+use crate::state::Panels;
 
 #[derive(Clone, PartialEq, Default)]
 pub struct Device {
@@ -32,12 +34,6 @@ pub struct Devices {
     pub streams: Vec<Stream>,
 }
 
-static WATCHED: AtomicBool = AtomicBool::new(false);
-
-pub fn watch(on: bool) {
-    WATCHED.store(on, Ordering::Relaxed);
-}
-
 shared!(Devices);
 
 impl Service for Devices {
@@ -46,13 +42,19 @@ impl Service for Devices {
     }
 
     fn listen() {
-        loop {
-            if WATCHED.load(Ordering::Relaxed) {
-                let fresh = read();
+        let news = Watch::new([TypeId::of::<Panels>(), TypeId::of::<Control>()]);
 
-                if *Self::read() != fresh {
-                    *Self::write() = fresh;
-                }
+        loop {
+            if !control::shows(Page::Sound) {
+                news.wait(None);
+
+                continue;
+            }
+
+            let fresh = read();
+
+            if *Self::read() != fresh {
+                *Self::write() = fresh;
             }
 
             std::thread::sleep(Duration::from_millis(700));

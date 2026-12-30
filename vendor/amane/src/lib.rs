@@ -21,6 +21,7 @@ mod scale;
 mod services;
 mod style;
 mod timing;
+mod watch;
 mod wayland;
 mod widgets;
 mod window;
@@ -52,6 +53,7 @@ pub use services::{
     Workspace, Workspaces,
 };
 pub use style::{Fill, Image, Mask, Radius, Shadow};
+pub use watch::Watch;
 pub use widgets::{
     Arc, Canvas, Circle, Column, Line, Path, Rectangle, Row, ScrollArea, Shape, Stack, Text,
     TextInput, Widget,

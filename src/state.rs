@@ -145,13 +145,7 @@ impl Panels {
 
     /// How much of the time it has for leaving has passed, from 0 to 1.
     pub fn leaving(&self) -> f32 {
-        let part = self.leaving.value();
-
-        if part < 1.0 {
-            motion::moves();
-        }
-
-        part
+        self.leaving.value()
     }
 
     pub fn show(panel: Panel, output: &str) {

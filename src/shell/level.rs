@@ -1,10 +1,11 @@
 //! The level that shows up when the volume or the brightness changes.
 
+use std::any::TypeId;
 use std::time::{Duration, Instant, SystemTime};
 
 use amane::{
     Animation, Audio, Brightness, Canvas, Center, Color, Full, Horizontal, Layer, LayerWindow, Margin, Monitor,
-    Rectangle, Service, Stack, Vertical, Zone, children,
+    Rectangle, Service, Stack, Vertical, Watch, Zone, children,
 };
 
 use crate::config::{LevelLook, Settings, Wall};
@@ -51,18 +52,55 @@ impl Service for Osd {
         }
     }
 
-    fn interval() -> Duration {
-        Duration::from_millis(50)
-    }
+    fn listen() {
+        // itself as well, since the settings show it for a moment
+        let news = Watch::new([TypeId::of::<Audio>(), TypeId::of::<Brightness>(), TypeId::of::<Self>()]);
 
-    fn update(&mut self) -> bool {
+        loop {
+            // a window that shows it may hold one of the others, so they are not asked while it waits
+            let levels = Levels::now();
+
+            // the control center has its own sliders
+            let busy = Panels::read().is_open(Panel::Control);
+
+            let mut osd = Self::write();
+
+            if !osd.update(levels, busy) {
+                osd.quiet();
+            }
+
+            let left = osd.until.map(|until| until.saturating_duration_since(Instant::now()));
+
+            drop(osd);
+
+            news.wait(left);
+        }
+    }
+}
+
+struct Levels {
+    volume: Option<(u8, bool)>,
+    microphone: Option<(u8, bool)>,
+    light: Option<u8>,
+}
+
+impl Levels {
+    fn now() -> Self {
         let audio = held::<Audio>();
+
+        let (volume, microphone) = ((audio.volume(), audio.muted()), (audio.microphone_volume(), audio.microphone_muted()));
+
+        drop(audio);
+
         let brightness = held::<Brightness>();
 
-        let volume = Some((audio.volume(), audio.muted()));
-        let microphone = Some((audio.microphone_volume(), audio.microphone_muted()));
-        let light = brightness.present().then(|| brightness.percent());
+        Self { volume: Some(volume), microphone: Some(microphone), light: brightness.present().then(|| brightness.percent()) }
+    }
+}
 
+impl Osd {
+    /// Says whether there is something else to show.
+    fn update(&mut self, Levels { volume, microphone, light }: Levels, busy: bool) -> bool {
         // values settling while the shell starts are not changes the user made
         let settled = self.started.elapsed().unwrap_or_default() > Duration::from_secs(3);
 
@@ -75,9 +113,6 @@ impl Service for Osd {
 
         (self.volume, self.microphone, self.brightness) = (volume, microphone, light);
 
-        // the control center has its own sliders
-        let busy = Panels::read().is_open(Panel::Control);
-
         if let Some(level) = changed.filter(|_| settled && !busy) {
             self.level = level;
             self.until = Some(Instant::now() + Duration::from_millis(1600));
@@ -86,7 +121,7 @@ impl Service for Osd {
             return true;
         }
 
-        if self.until.is_some_and(|until| until < Instant::now()) {
+        if self.until.is_some_and(|until| until <= Instant::now()) {
             self.until = None;
             self.shown.to(0.0);
 

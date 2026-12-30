@@ -1,14 +1,19 @@
-use vello::wgpu::{Device, Queue};
+use vello::wgpu::{Device, Queue, Texture};
 
 use swash::FontRef;
 
-use crate::graphics::gpu::picture;
-use crate::graphics::image::Bitmap;
+use crate::graphics::gpu::atlas::{Found, Letter};
+use crate::graphics::gpu::bounds::Bounds;
+use crate::graphics::image::Picture;
 use crate::graphics::{Area, Color, Corners};
 
 use super::clip::NO_CLIP;
 use super::pipeline::picture_group;
 use super::{Clip, Clips, LETTER, PICTURE, QUAD_SIZE, Quads, Run, SHAPE};
+
+// where the numbers of the two clips start in a quad's rows
+pub const CLIP: usize = 4;
+pub const INNER_CLIP: usize = 5 * 4;
 
 impl Quads {
     // area and radius in canvas pixels
@@ -55,30 +60,18 @@ impl Quads {
         );
     }
 
+    // the letter's place in the atlas, which is made there the first time
+    pub fn find(&mut self, queue: &Queue, font: FontRef<'static>, id: u16, size: f32) -> Found {
+        self.atlas.letter(queue, font, id, size)
+    }
+
+    // everything that reads the atlas has to be on its way to the gpu before
+    pub fn empty_atlas(&mut self) {
+        self.atlas.empty();
+    }
+
     // x and y are where the letter's baseline starts, on a whole pixel
-    #[allow(clippy::too_many_arguments)]
-    pub fn letter(
-        &mut self,
-        queue: &Queue,
-        font: FontRef<'static>,
-        id: u16,
-        size: f32,
-        color: Color,
-        x: f32,
-        y: f32,
-        clips: Clips,
-    ) {
-        let Some(letter) = self.atlas.letter(queue, font, id, size) else {
-            return;
-        };
-
-        let area = Area::new(
-            x + letter.left,
-            y + letter.top,
-            letter.width as f32,
-            letter.height as f32,
-        );
-
+    pub fn letter(&mut self, letter: Letter, color: Color, x: f32, y: f32, clips: Clips) {
         let texels = [
             letter.x as f32,
             letter.y as f32,
@@ -87,7 +80,7 @@ impl Quads {
         ];
 
         self.push(
-            area,
+            letter.area(x, y),
             (Corners::default(), 0.0),
             rgba(color),
             clips,
@@ -101,24 +94,20 @@ impl Quads {
         self.pictures.remove(&picture);
     }
 
+    pub fn holds(&self, image: &Picture) -> bool {
+        self.pictures.contains_key(&image.key())
+    }
+
+    // binds an image's texture, for as long as it is not forgotten
+    pub fn hold(&mut self, device: &Device, image: &Picture, texture: &Texture) {
+        let group = picture_group(device, &self.picture_inputs, texture, &self.sampler);
+
+        self.pictures.insert(image.key(), group);
+    }
+
     // the whole image stretched over area, which the clip usually trims
-    pub fn picture(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        image: &Bitmap,
-        area: Area,
-        clips: Clips,
-    ) {
-        let key = std::ptr::from_ref(image) as usize;
-
-        if !self.pictures.contains_key(&key) {
-            let texture = picture::upload(device, queue, image);
-
-            let group = picture_group(device, &self.picture_inputs, &texture, &self.sampler);
-
-            self.pictures.insert(key, group);
-        }
+    pub fn picture(&mut self, image: &Picture, area: Area, clips: Clips) {
+        let key = image.key();
 
         // a flipped image has a side below zero, and is read from its other end
         let side = |start: f32, long: f32| match long < 0.0 {
@@ -192,9 +181,14 @@ impl Quads {
             inner_radius_row,
         ];
 
-        for row in rows {
-            self.waiting.extend(row);
-        }
+        self.waiting.extend_from_slice(rows.as_flattened());
+
+        let around = Bounds::area(area).grow(1.0);
+
+        self.covered = Some(match self.covered {
+            Some(covered) => covered.union(around),
+            None => around,
+        });
 
         // a quad reading the same image as the one before joins its run
         if let Some(run) = self.runs.last_mut()

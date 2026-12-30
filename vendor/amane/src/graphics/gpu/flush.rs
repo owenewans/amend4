@@ -1,92 +1,137 @@
-use std::cell::RefMut;
-
-use vello::peniko::{self, ImageData};
-use vello::wgpu::Texture;
+use vello::peniko;
+use vello::wgpu::{BlendState, Texture, TextureFormat, TextureView};
 use vello::{AaConfig, RenderParams, Scene};
 
-use super::{Gpu, shared, texture};
+use super::bounds::Region;
+use super::canvas::Canvas;
+use super::pass::{Pass, Settings};
+use super::quads::Clip;
+use super::{Painter, shared, texture};
 
-impl Gpu {
-    pub(super) fn vello(&self) -> RefMut<'_, vello::Renderer> {
-        RefMut::map(self.vello.borrow_mut(), |vello| {
-            vello.get_or_insert_with(|| shared::start_vello(&self.device))
-        })
-    }
+// how a finished texture is laid onto a canvas
+#[derive(Clone, Copy)]
+pub(super) struct Look {
+    pub opacity: f32,
 
-    // vello always clears what it draws into, so it draws apart and the result is laid on top
-    pub(super) fn paint(
-        &mut self,
-        scene: &mut Scene,
-        canvas: &Texture,
-        borrowed: &mut Vec<ImageData>,
-    ) {
-        if scene.encoding().is_empty() {
-            return;
-        }
+    // vello hands out plain colors, a canvas holds premultiplied ones already
+    pub plain: bool,
 
-        // the same place in the frame usually gets the same scene as last frame
-        let index = self.painting;
+    // it only shows inside this rounded rectangle, in window pixels
+    pub clip: Option<Clip>,
+}
 
-        self.painting += 1;
-
-        if let Some(kept) = self.unchanged(index, scene, canvas) {
-            self.lay(kept, canvas, 1.0, true);
-        } else {
-            let scratch = self.render(scene, canvas);
-
-            self.lay(&scratch, canvas, 1.0, true);
-
-            self.keep(index, scene, scratch);
-        }
-
-        scene.reset();
-
-        for image in borrowed.drain(..) {
-            self.vello().unregister_texture(image);
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            plain: false,
+            clip: None,
         }
     }
+}
 
-    // the scene alone, on its own texture the size of the canvas, given back by the caller
-    pub(super) fn render(&mut self, scene: &Scene, canvas: &Texture) -> Texture {
+impl Painter {
+    pub(super) fn vello(&mut self) -> &mut vello::Renderer {
+        self.vello
+            .get_or_insert_with(|| shared::start_vello(&self.device))
+    }
+
+    /*
+     * the scene alone, on a texture of its own that the caller gives back; its first
+     * pixel is the region's first, and it holds plain colors
+     */
+    pub(super) fn render(&mut self, scene: &Scene, region: Region) -> (Texture, TextureView) {
         self.keep_atlas(scene);
 
-        let scratch = self.take_scratch(canvas.width(), canvas.height());
+        let scratch = self.take_scratch(region);
+
+        let view = texture::view(&scratch);
 
         self.submit();
 
         let params = RenderParams {
             base_color: peniko::Color::TRANSPARENT,
-            width: canvas.width(),
-            height: canvas.height(),
+            width: region.width,
+            height: region.height,
             antialiasing_method: AaConfig::Area,
         };
 
-        self.vello()
-            .render_to_texture(
-                &self.device,
-                &self.queue,
-                scene,
-                &texture::view(&scratch),
-                &params,
-            )
+        // so vello does not set memory aside for the biggest scene there could be
+        vello_encoding::expect(&scene.bump_estimate(None));
+
+        self.vello
+            .get_or_insert_with(|| shared::start_vello(&self.device))
+            .render_to_texture(&self.device, &self.queue, scene, &view, &params)
             .expect("failed to draw scene");
 
-        scratch
+        (scratch, view)
     }
 
-    pub(super) fn lay(&self, source: &Texture, canvas: &Texture, opacity: f32, premultiply: bool) {
-        let premultiply = if premultiply { 1.0 } else { 0.0 };
+    // puts what a texture holds of the region in its place on the canvas, over what is there
+    pub(super) fn lay(&mut self, source: &TextureView, from: Region, canvas: &Canvas, look: Look) {
+        let Some(settings) = place(from, canvas.region, look) else {
+            return;
+        };
 
         let mut encoder = self.take_encoder();
 
-        self.composite.run(
-            &self.device,
-            &mut encoder,
-            &texture::view(source),
-            &texture::view(canvas),
-            [opacity, premultiply, 0.0, 0.0],
-        );
+        let format = canvas.format();
+
+        self.composite
+            .entry(format)
+            .or_insert_with(|| composite(&self.device, format))
+            .run(&self.device, &mut encoder, source, canvas, settings);
 
         self.keep_encoder(encoder);
     }
+
+    // a canvas that is finished goes onto another one, and its texture back to the spare ones
+    pub(super) fn lay_canvas(&mut self, own: Canvas, canvas: &Canvas, look: Look) {
+        self.settle(&own);
+
+        self.lay(&own.view, own.region, canvas, look);
+
+        self.give_back(own.texture);
+    }
+}
+
+// the canvas and the surface hold premultiplied colors
+fn composite(device: &vello::wgpu::Device, format: TextureFormat) -> Pass {
+    let over = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+
+    Pass::new(device, "composite", format, over)
+}
+
+// what composite in passes.wgsl needs to know, none when the two don't meet
+pub(super) fn place(from: Region, onto: Region, look: Look) -> Option<Settings> {
+    let mut part = from.common(onto)?;
+
+    if let Some(clip) = look.clip {
+        part = super::bounds::Bounds::area(clip.area).region(part)?;
+    }
+
+    let plain = if look.plain { 1.0 } else { 0.0 };
+
+    // window pixels turn into the canvas' own
+    let clip = look.clip.map(|mut clip| {
+        clip.area.x -= onto.x as f32;
+        clip.area.y -= onto.y as f32;
+
+        clip
+    });
+
+    Some(Settings {
+        numbers: [
+            look.opacity,
+            plain,
+            onto.x as f32 - from.x as f32,
+            onto.y as f32 - from.y as f32,
+        ],
+        clip,
+        part: Some(Region {
+            x: part.x - onto.x,
+            y: part.y - onto.y,
+            ..part
+        }),
+    })
 }

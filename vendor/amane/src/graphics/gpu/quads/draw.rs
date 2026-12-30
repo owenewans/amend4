@@ -1,21 +1,15 @@
 use vello::wgpu::util::{BufferInitDescriptor, DeviceExt};
 use vello::wgpu::{
     BindGroupDescriptor, BindGroupEntry, BindingResource, BufferUsages, CommandEncoder, Device,
-    LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp, Texture,
 };
 
-use crate::graphics::gpu::texture;
+use crate::graphics::gpu::canvas::Canvas;
 
 use super::{Clip, Quads};
 
 impl Quads {
-    // before any letter of the frame is placed
-    pub fn start_frame(&mut self) {
-        self.atlas.start_frame();
-    }
-
     // draws everything gathered onto the canvas, over what is already there
-    pub fn draw(&mut self, device: &Device, encoder: &mut CommandEncoder, canvas: &Texture) {
+    pub fn draw(&mut self, device: &Device, encoder: &mut CommandEncoder, canvas: &Canvas) {
         self.draw_with(device, encoder, canvas, false);
     }
 
@@ -23,7 +17,7 @@ impl Quads {
         &mut self,
         device: &Device,
         encoder: &mut CommandEncoder,
-        canvas: &Texture,
+        canvas: &Canvas,
         shape: Clip,
         strength: f32,
     ) {
@@ -36,37 +30,32 @@ impl Quads {
         &mut self,
         device: &Device,
         encoder: &mut CommandEncoder,
-        canvas: &Texture,
+        canvas: &Canvas,
         erase: bool,
     ) {
         if self.waiting.is_empty() {
             return;
         }
 
-        let numbers: Vec<u8> = self
-            .waiting
-            .drain(..)
-            .flat_map(|value| value.to_ne_bytes())
-            .collect();
-
         let quads = device.create_buffer_init(&BufferInitDescriptor {
             label: None,
-            contents: &numbers,
+            contents: bytemuck::cast_slice(&self.waiting),
             usage: BufferUsages::STORAGE,
         });
 
-        let size: Vec<u8> = [canvas.width() as f32, canvas.height() as f32, 0.0, 0.0]
-            .iter()
-            .flat_map(|value| value.to_ne_bytes())
-            .collect();
+        let region = canvas.region;
 
-        let size = device.create_buffer_init(&BufferInitDescriptor {
+        let place = [region.width, region.height, region.x, region.y].map(|side| side as f32);
+
+        let place = device.create_buffer_init(&BufferInitDescriptor {
             label: None,
-            contents: &size,
+            contents: bytemuck::cast_slice(&place),
             usage: BufferUsages::UNIFORM,
         });
 
-        let atlas = texture::view(self.atlas.texture());
+        self.make_pipeline(device, canvas.format(), erase);
+
+        let pipeline = &self.pipelines[&(canvas.format(), erase)];
 
         let inputs = device.create_bind_group(&BindGroupDescriptor {
             label: None,
@@ -78,38 +67,19 @@ impl Quads {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: size.as_entire_binding(),
+                    resource: place.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 2,
-                    resource: BindingResource::TextureView(&atlas),
+                    resource: BindingResource::TextureView(self.atlas.view()),
                 },
             ],
         });
 
-        let target = texture::view(canvas);
-
         {
-            let attachment = RenderPassColorAttachment {
-                view: &target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Load,
-                    store: StoreOp::Store,
-                },
-            };
+            let mut pass = canvas.begin(encoder);
 
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                color_attachments: &[Some(attachment)],
-                ..Default::default()
-            });
-
-            pass.set_pipeline(if erase {
-                &self.erase_pipeline
-            } else {
-                &self.pipeline
-            });
+            pass.set_pipeline(pipeline);
 
             pass.set_bind_group(0, &inputs, &[]);
 
@@ -125,6 +95,10 @@ impl Quads {
                 pass.draw(0..6, run.first..run.first + run.count);
             }
         }
+
+        self.waiting.clear();
+
+        self.covered = None;
     }
 }
 
@@ -140,6 +114,9 @@ mod tests {
     use crate::graphics::gpu::wait::wait;
     use crate::graphics::{Area, Color, Corners};
 
+    use crate::graphics::gpu::bounds::Region;
+    use crate::graphics::gpu::texture;
+
     use super::super::Clips;
     use super::*;
 
@@ -151,7 +128,10 @@ mod tests {
             .expect("failed to find a gpu");
         let (device, queue) =
             wait(adapter.request_device(&DeviceDescriptor::default())).expect("failed to open gpu");
-        let canvas = texture::canvas(&device, 16, 16);
+        let canvas = Canvas::new(
+            texture::create(&device, 16, 16, texture::CANVAS),
+            Region::whole(16, 16),
+        );
         let mut quads = Quads::new(&device, &queue);
 
         // every pass shares one encoder, like a real frame
@@ -199,7 +179,7 @@ mod tests {
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            canvas.as_image_copy(),
+            canvas.texture.as_image_copy(),
             TexelCopyBufferInfo {
                 buffer: &readback,
                 layout: TexelCopyBufferLayout {

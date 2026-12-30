@@ -155,7 +155,6 @@ fn cover(output: &str, still: &Still, offered: Option<Area>, chosen: Option<Area
             // the first frame takes long, with a picture as large as the screen to hand over
             shade.iris.middle = to.unwrap_or(shade.iris.middle);
 
-            motion::moves();
             amane::request_frame();
 
             0.0

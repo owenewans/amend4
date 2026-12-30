@@ -12,3 +12,9 @@ What amend4 changed
 - a rectangle can have a name, so that the pointer stays with it when the list around it moves
 - `is_open` tells whether a window is there
 - an image can be drawn mirrored, with `flipped`
+- all windows share one painter, with its shaders, letters and pictures, and a frame that looks like the last one is not drawn at all
+- vello only works out the part of a window that its shapes cover, and the result is kept for as long as the shapes stay the same
+- pictures are read on a few threads, go to the graphics card from there, and are not kept in memory twice
+- a window that is out of sight for a while gives its memory back
+- a service says with `follows` and `next` what it waits for, and a thread can wait for services with a `Watch`, instead of looking again and again
+- large fonts of the system stay on disk, and only what is drawn of them is read

@@ -1,5 +1,15 @@
 @group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> settings: vec4<f32>;
+@group(0) @binding(1) var<uniform> settings: Settings;
+
+struct Settings {
+    // what they mean is up to each pass
+    numbers: vec4<f32>,
+
+    // composite only shows inside this rounded rectangle, in the target's pixels
+    clip_position: vec2<f32>,
+    clip_size: vec2<f32>,
+    clip_radius: vec4<f32>,
+}
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -10,27 +20,37 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(x, y, 0.0, 1.0);
 }
 
-// settings x is the opacity, y is 1 when the source still needs its colors premultiplied
+/*
+ * numbers x is the opacity, y is 1 when the source still needs its colors premultiplied,
+ * zw is how far a pixel of the target is from the same pixel in the source
+ */
 @fragment
 fn composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    var color = textureLoad(source, vec2<i32>(position.xy), 0);
+    var color = textureLoad(source, vec2<i32>(position.xy + settings.numbers.zw), 0);
 
-    if settings.y == 1.0 {
+    if settings.numbers.y == 1.0 {
         color = vec4<f32>(color.rgb * color.a, color.a);
     }
 
-    return color * settings.x;
+    let distance = distance_to_rounded_rectangle(
+        position.xy,
+        settings.clip_position,
+        settings.clip_size,
+        settings.clip_radius,
+    );
+
+    return color * settings.numbers.x * coverage(distance);
 }
 
 /*
  * averages a pixel with its neighbours along one direction,
- * settings xy is one step towards a neighbour, z is how many steps each pixel reaches
+ * numbers xy is one step towards a neighbour, z is how many steps each pixel reaches
  */
 @fragment
 fn box_blur(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(position.xy);
-    let step = vec2<i32>(settings.xy);
-    let reach = i32(settings.z);
+    let step = vec2<i32>(settings.numbers.xy);
+    let reach = i32(settings.numbers.z);
 
     let last = vec2<i32>(textureDimensions(source)) - 1;
 

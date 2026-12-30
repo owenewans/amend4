@@ -44,6 +44,11 @@ zune-jpeg = "0.5"
 
 [workspace]
 members = ["vendor/amane"]
+exclude = ["vendor/vello_encoding"]
+
+# with a change of our own, see vendor/vello_encoding/changes.md
+[patch.crates-io]
+vello_encoding = { path = "vendor/vello_encoding" }
 
 [profile.release]
 opt-level = 3

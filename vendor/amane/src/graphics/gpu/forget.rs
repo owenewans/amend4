@@ -1,46 +1,77 @@
 use std::sync::Arc;
 
-use crate::graphics::image::{self, Bitmap};
+use crate::graphics::image::{self, Picture};
 
-use super::Gpu;
+use super::Painter;
+
+// an image on screen, and how many windows it is in
+pub(super) struct Shown {
+    image: Arc<Picture>,
+    windows: usize,
+}
 
 /*
  * a window draws everything it shows every frame, so an image it
  * didn't draw this frame is gone from it, like an old wallpaper
  */
-impl Gpu {
-    // keeps the image alive while this window's copies of it are kept
-    pub(super) fn note_shown(&mut self, image: &Arc<Bitmap>) {
-        let key = Arc::as_ptr(image) as usize;
+impl Painter {
+    pub(super) fn note_shown(&mut self, image: &Arc<Picture>) {
+        let key = image.key();
 
-        self.shown.entry(key).or_insert_with(|| Arc::clone(image));
+        self.own.drawn.insert(key);
 
-        self.drawn.insert(key);
+        if !self.own.shown.insert(key) {
+            return;
+        }
+
+        self.shown
+            .entry(key)
+            .or_insert_with(|| Shown {
+                image: Arc::clone(image),
+                windows: 0,
+            })
+            .windows += 1;
     }
 
     pub(super) fn forget_unshown(&mut self) {
-        let unshown: Vec<usize> = self
-            .shown
-            .keys()
-            .filter(|key| !self.drawn.contains(key))
-            .copied()
-            .collect();
+        let drawn = std::mem::take(&mut self.own.drawn);
+
+        let unshown: Vec<usize> = self.own.shown.difference(&drawn).copied().collect();
 
         for key in unshown {
-            let Some(image) = self.shown.remove(&key) else {
-                continue;
-            };
+            self.own.shown.remove(&key);
 
-            self.images.remove(&key);
-
-            self.quads.forget(key);
-
-            // held only here and by the loader, so no other window shows it either
-            if Arc::strong_count(&image) == 2 {
-                image::forget(&image);
-            }
+            self.forget(key);
         }
 
-        self.drawn.clear();
+        // emptied but not freed, the next frame fills it again
+        self.own.drawn = drawn;
+
+        self.own.drawn.clear();
+    }
+
+    // one window less shows it, and after the last one nothing of it stays here
+    fn forget(&mut self, key: usize) {
+        let Some(shown) = self.shown.get_mut(&key) else {
+            return;
+        };
+
+        shown.windows -= 1;
+
+        if shown.windows > 0 {
+            return;
+        }
+
+        let Some(shown) = self.shown.remove(&key) else {
+            return;
+        };
+
+        if let Some(image) = self.images.remove(&key) {
+            self.vello().unregister_texture(image);
+        }
+
+        self.quads.forget(key);
+
+        image::leave(&shown.image);
     }
 }

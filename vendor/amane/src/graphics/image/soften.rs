@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use super::Bitmap;
 
 /*
@@ -12,54 +10,90 @@ pub fn soften(mut image: Bitmap, radius: u32) -> Bitmap {
         return image;
     }
 
+    let width = image.width as usize;
+    let radius = radius as usize;
+
+    let mut blurred = vec![0; image.pixels.len()];
+
     for _ in 0..3 {
-        image.pixels = Arc::new(pass(&image, radius, 1, 0));
-        image.pixels = Arc::new(pass(&image, radius, 0, 1));
+        let rows = image.pixels.chunks_exact(width * 4);
+
+        for (row, blurred) in rows.zip(blurred.chunks_exact_mut(width * 4)) {
+            along_row(row.as_chunks().0, blurred.as_chunks_mut().0, radius);
+        }
+
+        along_columns(&blurred, &mut image.pixels, width * 4, radius);
     }
 
     image
 }
 
-// one box blur along x when step_x is 1, or along y when step_y is 1
-fn pass(image: &Bitmap, radius: u32, step_x: u32, step_y: u32) -> Vec<u8> {
-    let width = image.width as i64;
-    let height = image.height as i64;
-    let radius = radius as i64;
+/*
+ * the sum over the neighbours moves along with the pixel: one comes in, one
+ * goes out, so a wide blur costs no more than a small one; past the edge,
+ * the edge pixel repeats
+ */
+fn along_row(row: &[[u8; 4]], blurred: &mut [[u8; 4]], radius: usize) {
+    let last = row.len() - 1;
+    let count = (radius * 2 + 1) as u32;
 
-    let mut blurred = vec![0; image.pixels.len()];
+    let mut total = row[0].map(|channel| u32::from(channel) * (radius as u32 + 1));
 
-    for y in 0..height {
-        for x in 0..width {
-            let mut total = [0u32; 4];
-            let mut count = 0;
-
-            for offset in -radius..=radius {
-                // past the edge, the edge pixel repeats
-                let sample_x = (x + offset * step_x as i64).clamp(0, width - 1);
-                let sample_y = (y + offset * step_y as i64).clamp(0, height - 1);
-
-                let index = ((sample_y * width + sample_x) * 4) as usize;
-
-                for channel in 0..4 {
-                    total[channel] += u32::from(image.pixels[index + channel]);
-                }
-
-                count += 1;
-            }
-
-            let index = ((y * width + x) * 4) as usize;
-
-            for channel in 0..4 {
-                blurred[index + channel] = (total[channel] / count) as u8;
-            }
+    for ahead in 1..=radius {
+        for (sum, channel) in total.iter_mut().zip(row[ahead.min(last)]) {
+            *sum += u32::from(channel);
         }
     }
 
-    blurred
+    for (x, blurred) in blurred.iter_mut().enumerate() {
+        *blurred = total.map(|sum| (sum / count) as u8);
+
+        let comes = row[(x + radius + 1).min(last)];
+        let goes = row[x.saturating_sub(radius)];
+
+        for channel in 0..4 {
+            total[channel] += u32::from(comes[channel]);
+            total[channel] -= u32::from(goes[channel]);
+        }
+    }
+}
+
+// the same for all columns at once, row after row, the way the pixels lie in memory
+fn along_columns(pixels: &[u8], blurred: &mut [u8], row_bytes: usize, radius: usize) {
+    let last = pixels.len() / row_bytes - 1;
+    let count = (radius * 2 + 1) as u32;
+
+    let row = |y: usize| &pixels[y * row_bytes..(y + 1) * row_bytes];
+
+    let mut totals: Vec<u32> = row(0)
+        .iter()
+        .map(|&channel| u32::from(channel) * (radius as u32 + 1))
+        .collect();
+
+    for ahead in 1..=radius {
+        for (sum, &channel) in totals.iter_mut().zip(row(ahead.min(last))) {
+            *sum += u32::from(channel);
+        }
+    }
+
+    for (y, blurred) in blurred.chunks_exact_mut(row_bytes).enumerate() {
+        for (blurred, sum) in blurred.iter_mut().zip(&totals) {
+            *blurred = (sum / count) as u8;
+        }
+
+        let comes = row((y + radius + 1).min(last));
+        let goes = row(y.saturating_sub(radius));
+
+        for (sum, (&comes, &goes)) in totals.iter_mut().zip(comes.iter().zip(goes)) {
+            *sum += u32::from(comes);
+            *sum -= u32::from(goes);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::noise;
     use super::*;
 
     // a hard black to white edge turns into a ramp, and flat areas stay flat
@@ -79,7 +113,7 @@ mod tests {
             Bitmap {
                 width,
                 height: 1,
-                pixels: Arc::new(pixels),
+                pixels,
             },
             2,
         );
@@ -98,5 +132,51 @@ mod tests {
             red.windows(2).all(|pair| pair[0] <= pair[1]),
             "should only rise: {red:?}"
         );
+    }
+
+    // one box blur, each pixel summed up on its own
+    fn slowly(image: &Bitmap, radius: i64, step_x: i64, step_y: i64) -> Vec<u8> {
+        let width = i64::from(image.width);
+        let height = i64::from(image.height);
+
+        let mut blurred = Vec::new();
+
+        for y in 0..height {
+            for x in 0..width {
+                for channel in 0..4 {
+                    let mut total = 0u32;
+
+                    for offset in -radius..=radius {
+                        let sample_x = (x + offset * step_x).clamp(0, width - 1);
+                        let sample_y = (y + offset * step_y).clamp(0, height - 1);
+
+                        let index = (sample_y * width + sample_x) * 4 + channel;
+
+                        total += u32::from(image.pixels[index as usize]);
+                    }
+
+                    blurred.push((total / (radius as u32 * 2 + 1)) as u8);
+                }
+            }
+        }
+
+        blurred
+    }
+
+    #[test]
+    fn a_moving_sum_gives_the_same_pixels() {
+        // the last one is narrower than the blur reaches
+        for (width, height, radius) in [(40, 23, 1), (31, 64, 6), (5, 7, 9)] {
+            let mut expected = noise(width, height);
+
+            for _ in 0..3 {
+                expected.pixels = slowly(&expected, i64::from(radius), 1, 0);
+                expected.pixels = slowly(&expected, i64::from(radius), 0, 1);
+            }
+
+            let blurred = soften(noise(width, height), radius);
+
+            assert_eq!(blurred.pixels, expected.pixels);
+        }
     }
 }

@@ -1,20 +1,10 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use crate::animation::moving;
-use crate::graphics::{Area, Corners, Renderer, image};
+use crate::graphics::{Area, Corners, Renderer, image, reads_time};
 use crate::input::Target;
 use crate::style::Kind;
 use crate::{Fill, Image, Size, Widget};
 
 use super::{Rectangle, child, corners, targets, transform};
-
-thread_local! {
-    // read once per shader file, a shader's source doesn't change while the shell runs
-    static READS_TIME: RefCell<HashMap<PathBuf, bool>> = RefCell::new(HashMap::new());
-}
 
 impl Widget for Rectangle {
     fn width(&self) -> Size {
@@ -146,28 +136,4 @@ pub fn inner_shadow(rectangle: &Rectangle, renderer: &mut Renderer, area: Area, 
     let hole = shadow.place(area);
 
     renderer.inner_shadow(area, hole, radius, shadow.tint(), shadow.blur);
-}
-
-/*
- * only a shader that reads time changes between frames, so only that
- * one keeps the window drawing; any `time` word counts, even in a comment
- */
-pub fn reads_time(shader: &Path) -> bool {
-    READS_TIME.with_borrow_mut(|known| {
-        if let Some(&reads) = known.get(shader) {
-            return reads;
-        }
-
-        let source = fs::read_to_string(shader).unwrap_or_default();
-
-        let is_name_part = |character: char| character.is_alphanumeric() || character == '_';
-
-        let reads = source
-            .split(|character| !is_name_part(character))
-            .any(|word| word == "time");
-
-        known.insert(shader.to_path_buf(), reads);
-
-        reads
-    })
 }

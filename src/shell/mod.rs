@@ -18,9 +18,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
-use amane::{Layer, LayerWindow, Monitor, Rectangle, Zone};
+use amane::{Layer, LayerWindow, Monitor, Rectangle, Service, Zone};
 
 static MONITORS: Mutex<Vec<(String, (f32, f32))>> = Mutex::new(Vec::new());
+
+/// Changes along with the monitors, for those who wait for that.
+pub struct Monitors;
+
+impl Service for Monitors {
+    fn new() -> Self {
+        Self
+    }
+
+    fn listen() {}
+}
 
 /// Remembers a monitor, for what runs outside of a window and has to know them all.
 fn note(monitor: &Monitor) {
@@ -29,9 +40,14 @@ fn note(monitor: &Monitor) {
     let size = (monitor.width as f32, monitor.height as f32);
 
     match known.iter_mut().find(|(name, _)| *name == monitor.name) {
-        Some(entry) => entry.1 = size,
+        Some((_, before)) if *before == size => return,
+        Some((_, before)) => *before = size,
         None => known.push((monitor.name.clone(), size)),
     }
+
+    drop(known);
+
+    drop(Monitors::write());
 }
 
 /// The monitors by name, with the size they have for widgets.
@@ -54,7 +70,7 @@ thread_local! {
 pub fn keep(name: &'static str, view: fn(&Monitor) -> LayerWindow, monitor: &Monitor) -> LayerWindow {
     AWAY.set(false);
 
-    let window = crate::ui::motion::settled(&format!("{name} {}", monitor.name), || view(monitor));
+    let window = view(monitor);
 
     OPENED.with_borrow_mut(|opened| {
         let id = (name, monitor.name.clone());
