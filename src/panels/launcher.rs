@@ -187,6 +187,32 @@ fn score(name: &str, query: &str) -> Option<i32> {
     (typed > 2 && typed * 2 >= whole && fits).then_some(15)
 }
 
+const LATIN: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.";
+const CYRILLIC: &str = "ёйцукенгшщзхъфывапролджэячсмитьбю";
+
+fn other_layout(typed: &str) -> Option<String> {
+    let is_cyrillic = typed.chars().any(|letter| CYRILLIC.contains(letter));
+
+    let (from, to) = if is_cyrillic { (CYRILLIC, LATIN) } else { (LATIN, CYRILLIC) };
+
+    let turned: String = typed
+        .chars()
+        .map(|letter| from.chars().position(|known| known == letter).and_then(|place| to.chars().nth(place)).unwrap_or(letter))
+        .collect();
+
+    (turned != typed).then_some(turned)
+}
+
+fn score_app(app: &DesktopApp, wanted: &str) -> Option<i32> {
+    let program = app.exec().split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("");
+
+    let other = [score(program, wanted), app.description().and_then(|text| score(text, wanted))].into_iter().flatten().max();
+
+    let word = app.words().iter().filter_map(|word| score(word, wanted)).filter(|score| *score >= 40).max();
+
+    score(app.name(), wanted).max(other.max(word).map(|score| score / 2))
+}
+
 fn commands() -> Vec<Entry> {
     fn panel(panel: Panel) {
         Panels::show(panel, &focused_output());
@@ -244,7 +270,13 @@ fn entries(query: &str) -> Vec<Entry> {
     if let Some(wanted) = rest("/") {
         let wanted = wanted.to_lowercase();
 
-        return commands().into_iter().filter(|entry| wanted.is_empty() || score(&entry.title, &wanted).is_some()).collect();
+        let fitting = |wanted: &str| -> Vec<Entry> {
+            commands().into_iter().filter(|entry| wanted.is_empty() || score(&entry.title, wanted).is_some()).collect()
+        };
+
+        let found = fitting(&wanted);
+
+        return if found.is_empty() { other_layout(&wanted).map(|turned| fitting(&turned)).unwrap_or_default() } else { found };
     }
 
     if let Some(wanted) = rest("?") {
@@ -428,24 +460,24 @@ fn everything(query: &str, plugged: Vec<Entry>) -> Vec<Entry> {
 
     let mut found: Vec<Entry> = if calc::is_sum(query) || calc::conversion(query).is_some() { sums(query) } else { Vec::new() };
 
-    let mut ranked: Vec<(i32, Entry)> = apps
-        .list()
-        .iter()
-        .filter_map(|app| {
-            let name = score(app.name(), &wanted);
+    let rank = |typed: &str, turned: Option<&str>| -> Vec<(i32, Entry)> {
+        let best = |fits: &dyn Fn(&str) -> Option<i32>| fits(typed).max(turned.and_then(fits).map(|score| score - 10));
 
-            let program = app.exec().split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("");
+        apps.list()
+            .iter()
+            .filter_map(|app| Some((best(&|wanted| score_app(app, wanted))? + used(app).min(15) as i32, app_entry(app))))
+            .chain(commands().into_iter().filter_map(|entry| Some((best(&|wanted| score(&entry.title, wanted))? - 10, entry))))
+            .collect()
+    };
 
-            let other = [score(program, &wanted), app.description().and_then(|text| score(text, &wanted))]
-                .into_iter()
-                .flatten()
-                .max()
-                .map(|score| score / 2);
+    let turned = other_layout(&wanted);
+    let is_cyrillic = wanted.chars().any(|letter| CYRILLIC.contains(letter));
 
-            Some((name.max(other)? + used(app).min(15) as i32, app_entry(app)))
-        })
-        .chain(commands().into_iter().filter_map(|entry| Some((score(&entry.title, &wanted)? - 10, entry))))
-        .collect();
+    let mut ranked = rank(&wanted, turned.as_deref().filter(|_| is_cyrillic));
+
+    if ranked.is_empty() && let Some(turned) = &turned {
+        ranked = rank(turned, None);
+    }
 
     ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
 
@@ -993,6 +1025,15 @@ mod tests {
         assert_eq!(score("Files", "fls"), Some(15));
         assert_eq!(score("LibreOffice Writer", "fire"), None);
         assert_eq!(score("Screenshot of an area", "set"), None);
+    }
+
+    #[test]
+    fn the_wrong_layout_is_turned() {
+        assert_eq!(other_layout("ашкуащч").as_deref(), Some("firefox"));
+        assert_eq!(other_layout("ыщиук").as_deref(), Some("sober"));
+        assert_eq!(other_layout("yfcnhjqrb").as_deref(), Some("настройки"));
+        assert_eq!(other_layout("123"), None);
+        assert_eq!(LATIN.chars().count(), CYRILLIC.chars().count());
     }
 
     #[test]

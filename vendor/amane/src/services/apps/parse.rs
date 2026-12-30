@@ -43,6 +43,8 @@ pub fn read(id: String, path: &Path, icon_folders: &[Vec<PathBuf>], hidden: bool
         .or(fields.get("GenericName"))
         .map(|description| description.to_string());
 
+    let words = words(&fields, &name);
+
     let class = fields.get("StartupWMClass").map(|class| class.to_string());
 
     Some(DesktopApp {
@@ -53,7 +55,24 @@ pub fn read(id: String, path: &Path, icon_folders: &[Vec<PathBuf>], hidden: bool
         icon,
         icon_path,
         description,
+        words,
     })
+}
+
+fn words(fields: &HashMap<&str, &str>, name: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+
+    let keys = ["Name[ru]", "GenericName", "GenericName[ru]", "Keywords", "Keywords[ru]"];
+
+    for text in keys.iter().filter_map(|key| fields.get(key)) {
+        for word in text.split(';').map(str::trim) {
+            if !word.is_empty() && word != name && !words.iter().any(|known| known == word) {
+                words.push(String::from(word));
+            }
+        }
+    }
+
+    words
 }
 
 // the keys of [Desktop Entry], leaving out translations like Name[de] and the action sections
@@ -98,4 +117,17 @@ fn find_icon(icon: &str, icon_folders: &[Vec<PathBuf>]) -> Option<PathBuf> {
     }
 
     icons::look_up_icon_file(icon, icon_folders)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_goes_by_more_than_its_name() {
+        let text = "[Desktop Entry]\nName=Firefox\nName[ru]=Firefox\nName[de]=Feuerfuchs\nGenericName=Web Browser\n\
+                    GenericName[ru]=Веб-браузер\nKeywords=Internet;WWW;\nKeywords[ru]=Сеть;Internet;\n[Desktop Action new]\nName=New Window";
+
+        assert_eq!(words(&main_section(text), "Firefox"), ["Web Browser", "Веб-браузер", "Internet", "WWW", "Сеть"]);
+    }
 }

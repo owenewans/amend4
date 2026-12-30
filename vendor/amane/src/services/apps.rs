@@ -4,10 +4,10 @@ mod exec;
 mod icons;
 mod parse;
 mod walk;
+mod watch;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::thread;
 use std::time::Duration;
 
 use crate::Service;
@@ -33,6 +33,8 @@ impl Service for Apps {
 
     // scanned outside the lock, so a view reading the list never waits on the disk
     fn listen() {
+        let changes = watch::Changes::new();
+
         loop {
             let list = scan();
 
@@ -46,7 +48,7 @@ impl Service for Apps {
 
             drop(apps);
 
-            thread::sleep(Self::interval());
+            changes.wait(Self::interval());
         }
     }
 }

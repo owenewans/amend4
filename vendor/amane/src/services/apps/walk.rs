@@ -29,3 +29,17 @@ fn add(dir: &Path, found: &mut Vec<PathBuf>) {
         }
     }
 }
+
+pub fn folders(dir: &Path) -> Vec<PathBuf> {
+    let mut found = vec![dir.to_path_buf()];
+
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+
+        if path.is_dir() {
+            found.extend(folders(&path));
+        }
+    }
+
+    found
+}

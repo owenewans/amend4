@@ -11,6 +11,7 @@ pub struct DesktopApp {
     pub(crate) icon: Option<String>,
     pub(crate) icon_path: Option<PathBuf>,
     pub(crate) description: Option<String>,
+    pub(crate) words: Vec<String>,
 }
 
 impl DesktopApp {
@@ -47,6 +48,10 @@ impl DesktopApp {
     // the entry's Comment, or its GenericName like "Web Browser" when it has none
     pub fn description(&self) -> Option<&str> {
         self.description.as_deref()
+    }
+
+    pub fn words(&self) -> &[String] {
+        &self.words
     }
 
     // starts the program and moves on without waiting for it
