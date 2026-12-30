@@ -3,7 +3,10 @@
   <img src="docs/images/todo-ru.svg" alt="В планах: Всё это в main. Готово: Пароль root спрашивает shell, Пароли из KeePassXC, Плоские иконки программ, Программы по умолчанию, Обновления из любой ветки, Загрузка билдов на GitHub и ещё 18" width="100%">
 </picture></a></p>
 
-<p align="center"><a href="readme.md"><img src="docs/images/nav-english.svg" alt="In English"></a></p>
+<p align="center">
+  <a href="https://github.com/owenewans/amend4/releases/latest"><img src="docs/images/nav-download-ru.svg" alt="Скачать"></a>
+  <a href="readme.md"><img src="docs/images/nav-english.svg" alt="In English"></a>
+</p>
 
 <p><img src="docs/images/banner.svg" alt="amend4" width="100%"></p>
 

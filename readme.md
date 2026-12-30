@@ -3,7 +3,10 @@
   <img src="docs/images/todo.svg" alt="To do: Everything here in main. Done: Root password asked by the shell, Passwords from KeePassXC, Flat app icons, Default apps in the settings, Updates from any branch, Builds uploaded to GitHub and 18 more" width="100%">
 </picture></a></p>
 
-<p align="center"><a href="readme.ru.md"><img src="docs/images/nav-russian.svg" alt="На русском"></a></p>
+<p align="center">
+  <a href="https://github.com/owenewans/amend4/releases/latest"><img src="docs/images/nav-download.svg" alt="Download"></a>
+  <a href="readme.ru.md"><img src="docs/images/nav-russian.svg" alt="На русском"></a>
+</p>
 
 <p><img src="docs/images/banner.svg" alt="amend4" width="100%"></p>
 
