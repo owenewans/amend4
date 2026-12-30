@@ -16,7 +16,7 @@ use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, alpha};
 use crate::ui::motion::spring;
 use crate::ui::shapes::{self, Form};
-use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icon, icons, joined, lit, squeezed, strong, tap, text};
+use crate::ui::{self, APART, BODY, Items, Look, SMALL, TITLE, icon, icons, joined, lit, squeezed, strong, tap, text};
 use crate::windows;
 
 const HEADER: f32 = 40.0;
@@ -178,7 +178,7 @@ fn arrow(c: &Scheme, id: &str, symbol: &str, first: bool, action: fn()) -> Recta
         .align_child(Center, Center)
         .child(icon(symbol, 22.0, c.on_surface));
 
-    tap(joined(half, (first, !first), squeezed(id, 18.0, 10.0), 6.0), id, action)
+    tap(joined(half, (first, !first), squeezed(id, ui::corner(), 10.0), squeezed(id, ui::INNER, 4.0)), id, action)
 }
 
 fn day_cell(
@@ -342,7 +342,7 @@ pub fn view(c: &Scheme) -> Rectangle {
             .align_child(Center, Center)
             .child(label);
 
-        let button = joined(button, (index == 0, false), 20.0, squeezed(&id, 8.0, 4.0));
+        let button = joined(button, (index == 0, false), squeezed(&id, ui::corner(), 10.0), squeezed(&id, ui::INNER, 4.0));
 
         Box::new(tap(button, &id, move || Timers::add("", Duration::from_secs(minutes * 60)))) as Box<dyn amane::Widget>
     });
@@ -356,7 +356,9 @@ pub fn view(c: &Scheme) -> Rectangle {
         .align_child(Center, Center)
         .child(icon(icons::ADD, 22.0, c.on_surface));
 
-    row.push(Box::new(tap(joined(more, (false, true), 20.0, squeezed("timer more", 8.0, 4.0)), "timer more", || {
+    let more = joined(more, (false, true), squeezed("timer more", ui::corner(), 10.0), squeezed("timer more", ui::INNER, 4.0));
+
+    row.push(Box::new(tap(more, "timer more", || {
         Panels::close();
         windows::tools::open_at(windows::tools::Page::Timers);
     })));
@@ -373,16 +375,16 @@ pub fn view(c: &Scheme) -> Rectangle {
     let (tasks, tasks_height) = super::todo::of_day(c, day, INSIDE);
 
     // it takes its room with it when the last one goes
-    let gap = 12.0_f32.min(tasks_height);
+    let gap = APART.min(tasks_height);
 
-    let height = HEADLINE + HEIGHT + timers_height + 12.0 * 2.0 + tasks_height + gap + padding * 2.0;
+    let height = HEADLINE + HEIGHT + timers_height + APART * 2.0 + tasks_height + gap + padding * 2.0;
 
     ui::sheet(c, INSIDE + padding * 2.0, height, padding).clip().child(Stack::new(children![
         Column::new(children![
             headline(c, INSIDE),
-            ui::space(1.0, 12.0),
+            ui::space(1.0, APART),
             month(c, "panel", INSIDE, pick),
-            ui::space(1.0, 12.0),
+            ui::space(1.0, APART),
             card,
             ui::space(1.0, gap),
             tasks,

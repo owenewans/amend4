@@ -1,7 +1,6 @@
 // Material Symbols Rounded. The outlined font holds only the glyphs listed here, tools/build-fonts.sh
 // reads this list. The filled one holds all of them, since plugins may ask for any.
 
-pub const AC_UNIT: &str = "\u{eb3b}";
 pub const ADD: &str = "\u{e145}";
 pub const ADD_TASK: &str = "\u{f23a}";
 pub const AIR: &str = "\u{efd8}";
@@ -167,7 +166,7 @@ pub const SWAP_HORIZ: &str = "\u{e8d4}";
 pub const SWAP_VERT: &str = "\u{e8d5}";
 pub const TERMINAL: &str = "\u{eb8e}";
 pub const THERMOSTAT: &str = "\u{f076}";
-pub const PASSWORD_2: &str = "\u{f4a9}";
+pub const ENCRYPTED: &str = "\u{e593}";
 pub const PIN: &str = "\u{f045}";
 pub const TIMER: &str = "\u{e425}";
 pub const TODAY: &str = "\u{e8df}";

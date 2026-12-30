@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use amane::{Apps, Center, Column, Key, Rectangle, Row, Service, Start, children};
 
+use super::inset;
 use super::switcher::{title_of, window_piece};
 use crate::i18n::t;
 use crate::services::held::held;
@@ -14,13 +15,17 @@ use crate::services::windows::{Window, Windows};
 use crate::state::Panels;
 use crate::theme::Scheme;
 use crate::ui::strip::{self, Piece};
-use crate::ui::{self, BODY, Items, Look, icon, icons, segmented, strong};
+use crate::ui::{self, BODY, Ends, Items, icon, icons, segmented, strong, surface};
 
-const PAD: f32 = 20.0;
-const GAP: f32 = 16.0;
+const GAP: f32 = 12.0;
 
 /// The line with the name under the pictures.
-const LINE: f32 = 40.0;
+const LINE: f32 = 44.0;
+
+/// How tall the buttons are under all of it, and how wide together: like the pictures, but from one end
+/// of many pictures to the other there would be nothing to see on them.
+const PRESS: f32 = 48.0;
+const FOOT: (f32, f32) = (560.0, 720.0);
 
 struct Listed {
     source: Source,
@@ -121,10 +126,8 @@ pub fn view(c: &Scheme, screen: (f32, f32)) -> Rectangle {
     let most = screen.0 * 0.76;
 
     let head = headline(c, &share.ask.app, most);
-    let foot = foot(c, &share, list.get(chosen).map(|one| one.source.clone()));
-
     // both pages are there, so that going from one to the other does not move the buttons
-    let least = ui::width_of(&head).max(foot.width).max(560.0);
+    let least = ui::width_of(&head).max(FOOT.0);
 
     let (body, width) = match list.get(chosen) {
         Some(large) => {
@@ -136,17 +139,19 @@ pub fn view(c: &Scheme, screen: (f32, f32)) -> Rectangle {
 
             let width = strip.width.max(least);
 
-            (Column::new(children![strip.drawn, caption(c, large, width)]).gap(4.0).align(Center), width)
+            (Column::new(children![strip.drawn, caption(c, large, width)]).gap(UNDER).align(Center), width)
         }
         None => {
             let nothing = ui::empty(c, icons::WINDOW, t("No open windows", "Нет открытых окон"), "");
 
-            (Column::new(children![ui::boxed(least, height + 4.0 + LINE, nothing)]), least)
+            (Column::new(children![ui::boxed(least, height + UNDER + LINE, nothing)]), least)
         }
     };
 
+    let pad = inset();
+
     let mut parts: Items = vec![Box::new(head)];
-    let mut tall = PAD * 2.0 + HEAD + GAP * 2.0 + height + 4.0 + LINE + ui::BUTTON;
+    let mut tall = pad * 2.0 + HEAD + GAP * 2.0 + height + UNDER + LINE + PRESS;
 
     if share.ask.screens && share.ask.windows {
         let pages =
@@ -158,17 +163,21 @@ pub fn view(c: &Scheme, screen: (f32, f32)) -> Rectangle {
     }
 
     parts.push(Box::new(body));
-    parts.push(Box::new(foot.drawn(width)));
+    parts.push(Box::new(foot(c, &share, list.get(chosen).map(|one| one.source.clone()), width.min(FOOT.1))));
 
-    ui::sheet(c, width + PAD * 2.0, tall, PAD).align_child(Center, Start).child(Column::new(parts).gap(GAP).align(Center))
+    ui::sheet(c, width + pad * 2.0, tall, pad).align_child(Center, Start).child(Column::new(parts).gap(GAP).align(Center))
 }
 
-const HEAD: f32 = 36.0;
+const HEAD: f32 = 44.0;
+const SIGN: f32 = 32.0;
+
+/// Between the pictures and the name under them.
+const UNDER: f32 = 4.0;
 
 /// Who asks.
 fn headline(c: &Scheme, app: &str, most: f32) -> Rectangle {
     if app.is_empty() {
-        let words = strong(t("What to share?", "Что показать?"), 24.0, c.on_surface);
+        let words = strong(t("What to share?", "Что показать?"), 22.0, c.on_surface);
 
         return ui::boxed(ui::width_of(&words), HEAD, words);
     }
@@ -180,58 +189,63 @@ fn headline(c: &Scheme, app: &str, most: f32) -> Rectangle {
         _ => format!("What to share with {name}?"),
     };
 
-    let words = strong(words, 24.0, c.on_surface);
-    let wide = ui::width_of(&words).min(most - HEAD - 12.0);
+    let words = strong(words, 22.0, c.on_surface);
+    let wide = ui::width_of(&words).min(most - SIGN - 12.0);
 
     let words = Rectangle::new().width(wide).height(HEAD).align_child(Start, Center).child(words.elide());
 
-    ui::boxed(HEAD + 12.0 + wide, HEAD, Row::new(children![ui::app(c, app, HEAD), words]).gap(12.0).align(Center))
+    ui::boxed(SIGN + 12.0 + wide, HEAD, Row::new(children![ui::app(c, app, SIGN), words]).gap(12.0).align(Center))
 }
 
-struct Foot {
-    keep: Option<Row>,
-    buttons: Row,
-    /// As much as it needs.
-    width: f32,
-}
-
-impl Foot {
-    fn drawn(self, width: f32) -> Rectangle {
-        let line = Rectangle::new().width(width).height(ui::BUTTON);
-
-        match self.keep {
-            Some(keep) => line.align_child(Start, Center).child(ui::spread(keep, self.buttons)),
-            None => line.align_child(amane::End, Center).child(self.buttons),
-        }
-    }
-}
-
-fn foot(c: &Scheme, share: &Share, large: Option<Source>) -> Foot {
+/// What to do with it, as one bar.
+fn foot(c: &Scheme, share: &Share, large: Option<Source>, width: f32) -> Rectangle {
     let label = match share.marked.len() {
         0 | 1 => String::from(t("Share", "Показать")),
         count => format!("{} {count}", t("Share", "Показать")),
     };
 
-    let nothing = large.is_none() && share.marked.is_empty();
-
-    let cancel = ui::button(c, "share cancel", None, t("Cancel", "Отмена"), Look::Plain, Panels::close);
-
-    let allow = ui::button(c, "share allow", Some(icons::SCREEN_SHARE), label, Look::Filled, move || Share::allow(large.clone()))
-        .opacity(if nothing { 0.4 } else { 1.0 });
-
-    let mut width = ui::width_of(&cancel) + 8.0 + ui::width_of(&allow);
+    let quiet = (surface::inner(c.surface_container_highest), c.on_surface);
 
     let keep = share.ask.keeps.then(|| {
-        let words = strong(t("Do not ask again", "Больше не спрашивать"), BODY, c.on_surface_variant);
+        let words = strong(t("Do not ask again", "Больше не спрашивать"), BODY, quiet.1);
+        let on = share.keep;
 
-        width += 52.0 + 12.0 + ui::width_of(&words) + 32.0;
+        let wide = ui::width_of(&words) + 52.0 + 12.0 + 36.0;
 
-        let switch = ui::switch(c, "share keep", share.keep, |on| Share::write().keep = on);
+        let switch = ui::switch(c, "share keep", on, |on| Share::write().keep = on);
 
-        Row::new(children![switch, words]).gap(12.0).align(Center)
+        (Row::new(children![words, switch]).gap(12.0).align(Center), wide, on)
     });
 
-    Foot { keep, buttons: Row::new(children![cancel, allow]).gap(8.0).align(Center), width }
+    let count = 2 + usize::from(keep.is_some());
+    let ends = |index: usize| Ends::ALL.beside(index, count);
+
+    let mut row: Items = Vec::new();
+    let mut left = width - ui::ROW_GAP * (count - 1) as f32;
+
+    if let Some((line, wide, on)) = keep {
+        left -= wide;
+
+        row.push(Box::new(ui::piece("share keep line", (wide, PRESS), ends(0), quiet, line, move || Share::write().keep = !on)));
+    }
+
+    let each = (left / 2.0).floor();
+
+    let cancel = strong(t("Cancel", "Отмена"), BODY, quiet.1);
+
+    row.push(Box::new(ui::piece("share cancel", (each, PRESS), ends(count - 2), quiet, cancel, Panels::close)));
+
+    let allow = Row::new(children![icon(icons::SCREEN_SHARE, 20.0, c.on_primary), strong(label, BODY, c.on_primary)]).gap(8.0).align(Center);
+
+    let nothing = large.is_none() && share.marked.is_empty();
+
+    let allow = ui::piece("share allow", (each, PRESS), ends(count - 1), (c.primary, c.on_primary), allow, move || {
+        Share::allow(large.clone());
+    });
+
+    row.push(Box::new(allow.opacity(if nothing { 0.4 } else { 1.0 })));
+
+    ui::boxed(width, PRESS, Row::new(row).gap(ui::ROW_GAP))
 }
 
 fn piece_of(c: &Scheme, share: &Share, one: &Listed, chosen: bool) -> Piece {
@@ -268,7 +282,7 @@ fn piece_of(c: &Scheme, share: &Share, one: &Listed, chosen: bool) -> Piece {
         any: snapshot.is_some(),
         shape: snapshot.map_or(1.78, |snapshot| snapshot.shape),
         id,
-        sign: Box::new(move |size| ui::boxed(size, size, icon(icons::MONITOR, size, ink))),
+        sign: Box::new(move |size| ui::boxed(size, size, icon(icons::MONITOR, (size * 0.6).round(), ink))),
         corner,
     }
 }

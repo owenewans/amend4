@@ -4,6 +4,8 @@ use crate::spawn;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesktopApp {
+    pub(crate) id: String,
+    pub(crate) class: Option<String>,
     pub(crate) name: String,
     pub(crate) exec: String,
     pub(crate) icon: Option<String>,
@@ -12,6 +14,17 @@ pub struct DesktopApp {
 }
 
 impl DesktopApp {
+    // the name of its file without the .desktop, which most windows carry as their app id
+    pub fn id(&self) -> &str {
+        // only once, as there is an org.telegram.desktop.desktop
+        self.id.strip_suffix(".desktop").unwrap_or(&self.id)
+    }
+
+    // the app id of its windows, when it says that it is another one
+    pub fn class(&self) -> Option<&str> {
+        self.class.as_deref()
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }

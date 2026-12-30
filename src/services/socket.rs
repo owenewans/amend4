@@ -5,12 +5,17 @@ use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::Value;
+
+/// Nobody waits longer than this for something to be done.
+const PATIENCE: Duration = Duration::from_millis(400);
 
 /// What Sway and i3 call the things they can be asked for.
 #[derive(Clone, Copy)]
 pub enum Sway {
+    Command = 0,
     Subscribe = 2,
     Outputs = 3,
     Tree = 4,
@@ -22,7 +27,7 @@ pub fn niri(what: &str) -> Value {
     let answer = || {
         let mut line = String::new();
 
-        to_niri(what)?.read_line(&mut line).ok()?;
+        to_niri(&format!("\"{what}\""))?.read_line(&mut line).ok()?;
 
         let mut answer: Value = serde_json::from_str(&line).ok()?;
 
@@ -35,13 +40,26 @@ pub fn niri(what: &str) -> Value {
 
 /// Everything that happens in niri, a line each. The first ones say how things are.
 pub fn niri_events() -> impl Iterator<Item = String> {
-    to_niri("EventStream").into_iter().flat_map(|stream| stream.lines().map_while(Result::ok))
+    to_niri("\"EventStream\"").into_iter().flat_map(|stream| stream.lines().map_while(Result::ok))
 }
 
-fn to_niri(what: &str) -> Option<BufReader<UnixStream>> {
+/// Has niri do something and waits until it has.
+pub fn niri_do(action: &Value) {
+    let done = || {
+        let mut stream = to_niri(&serde_json::json!({ "Action": action }).to_string())?;
+
+        stream.get_ref().set_read_timeout(Some(PATIENCE)).ok()?;
+
+        stream.read_line(&mut String::new()).ok()
+    };
+
+    done();
+}
+
+fn to_niri(request: &str) -> Option<BufReader<UnixStream>> {
     let mut stream = UnixStream::connect(env::var_os("NIRI_SOCKET")?).ok()?;
 
-    stream.write_all(format!("\"{what}\"\n").as_bytes()).ok()?;
+    stream.write_all(format!("{request}\n").as_bytes()).ok()?;
 
     Some(BufReader::new(stream))
 }
@@ -55,6 +73,19 @@ pub fn sway(what: Sway) -> Value {
     };
 
     answer().unwrap_or_default()
+}
+
+/// Has Sway do something and waits until it has.
+pub fn sway_do(command: &str) {
+    let done = || {
+        let mut stream = to_sway(Sway::Command, command)?;
+
+        stream.set_read_timeout(Some(PATIENCE)).ok()?;
+
+        from_sway(&mut stream)
+    };
+
+    done();
 }
 
 /// Says each time that something of these kinds has happened.

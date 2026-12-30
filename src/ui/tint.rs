@@ -1,4 +1,5 @@
-//! Program icons redrawn in the colours of the theme.
+//! Program icons fitted to the shell: in the colours of the theme, as tiles that are all alike, or only
+//! what is drawn on them.
 
 use std::collections::HashMap;
 use std::fs;
@@ -6,12 +7,15 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use amane::{Image, Rectangle, Service};
-use resvg::{tiny_skia, usvg};
+use amane::{Center, Color, Image, Rectangle, Service};
 
+use self::drawing::{Look, PART, SIZE, Tone, draw, load};
 use crate::paths;
 use crate::services::held::shared;
-use crate::theme::{Scheme, luminance};
+use crate::theme::{Scheme, luminance, mix};
+
+mod drawing;
+mod plate;
 
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -19,16 +23,21 @@ pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
-const SIZE: u32 = 128;
-
 /// Goes up when icons are redrawn in another way, so that the old ones are left behind.
-const KIND: u32 = 2;
+const KIND: u32 = 3;
 
-type Wanted = (PathBuf, [u8; 3], [u8; 3]);
+#[derive(Clone)]
+enum State {
+    /// It is being made.
+    Soon,
+    /// It cannot be read.
+    Never,
+    /// Where it is, and whether it brings the plate of its tile.
+    Ready(PathBuf, bool),
+}
 
-/// Which icons are ready, and where. None while one is being made, or when it cannot be.
 #[derive(Default)]
-pub struct Tints(HashMap<Wanted, Option<PathBuf>>);
+pub struct Tints(HashMap<(PathBuf, Look), State>);
 
 shared!(Tints);
 
@@ -40,30 +49,82 @@ impl Service for Tints {
     fn listen() {}
 }
 
-/// The icon of a program, `size` wide, tinted when the settings say so.
-pub fn picture(c: &Scheme, path: &Path, size: f32) -> Rectangle {
-    let shown = if ON.load(Ordering::Relaxed) { tinted(c, path) } else { None };
-
-    let detail = (size * 2.0).max(48.0) as u32;
-
-    Rectangle::new()
-        .width(size)
-        .height(size)
-        .fill(Image::contain(shown.unwrap_or_else(|| path.to_path_buf())).thumbnail(detail, detail))
+fn tone(color: Color) -> Tone {
+    [color.red(), color.green(), color.blue()]
 }
 
-fn tinted(c: &Scheme, path: &Path) -> Option<PathBuf> {
-    let tone = |color: amane::Color| [color.red(), color.green(), color.blue()];
+fn boxed(size: f32, picture: &Path) -> Rectangle {
+    let detail = (size * 2.0).max(48.0) as u32;
 
-    // the darker of the two goes where the icon is dark, so it keeps its drawing
-    let (first, second) = (c.primary, c.primary_container);
-    let (dark, light) = if luminance(first) < luminance(second) { (first, second) } else { (second, first) };
+    Rectangle::new().width(size).height(size).fill(Image::contain(picture.to_path_buf()).thumbnail(detail, detail))
+}
 
-    let wanted = (path.to_path_buf(), tone(dark), tone(light));
+/// The icon of a program, `size` wide, tinted when the settings say so.
+pub fn picture(c: &Scheme, path: &Path, size: f32) -> Rectangle {
+    if ON.load(Ordering::Relaxed) {
+        // the darker of the two goes where the icon is dark, so it keeps its drawing
+        let (first, second) = (c.primary, c.primary_container);
+        let (dark, light) = if luminance(first) < luminance(second) { (first, second) } else { (second, first) };
+
+        if let State::Ready(path, _) = fitted(path, Look::Tones(tone(dark), tone(light))) {
+            return boxed(size, &path);
+        }
+    }
+
+    boxed(size, path)
+}
+
+/// The plate of a tile in the colours of the theme and the ink on it. The one in front stands out.
+pub fn accent(c: &Scheme, front: f32) -> (Color, Color) {
+    let ink = if front > 0.5 { c.on_primary } else { c.on_primary_container };
+
+    (mix(c.primary_container, c.primary, front), ink)
+}
+
+/// The icon as a tile. Whatever it stands on, they are all of one size and one shape.
+pub fn tile(c: &Scheme, path: &Path, size: f32, corner: f32, front: f32) -> Rectangle {
+    let place = Rectangle::new().width(size).height(size).radius(corner);
+
+    let (plate, ink) = accent(c, front);
+
+    let (plate, look) = if ON.load(Ordering::Relaxed) {
+        (plate, Look::Tile(Some(tone(ink))))
+    } else {
+        (mix(c.surface_container_highest, c.secondary_container, front), Look::Tile(None))
+    };
+
+    match fitted(path, look) {
+        State::Soon => place.fill(plate),
+        State::Never => place.fill(plate).align_child(Center, Center).child(boxed((size * PART).round(), path)),
+        State::Ready(path, false) => place.fill(plate).child(boxed(size, &path)),
+        State::Ready(path, true) => {
+            let detail = (size * 2.0) as u32;
+
+            place.fill(Image::cover(path).thumbnail(detail, detail))
+        }
+    }
+}
+
+/// Only what is drawn on an icon, for a button, which is a plate already.
+pub fn sign(path: &Path, size: f32, ink: Color) -> Rectangle {
+    match fitted(path, Look::Sign(tone(ink), ON.load(Ordering::Relaxed))) {
+        State::Soon => Rectangle::new().width(size).height(size),
+        State::Never => boxed(size, path),
+        State::Ready(path, _) => boxed(size, &path),
+    }
+}
+
+fn fitted(path: &Path, look: Look) -> State {
+    let wanted = (path.to_path_buf(), look);
 
     if let Some(known) = Tints::read().0.get(&wanted) {
         return known.clone();
     }
+
+    // in another colour it may be there already, and that is better than nothing for a moment
+    let like = |other: &Look| std::mem::discriminant(other) == std::mem::discriminant(&look);
+
+    let old = Tints::read().0.iter().find(|((known, other), state)| known == path && like(other) && matches!(state, State::Ready(..))).map(|(_, state)| state.clone());
 
     // a view may not write to a service while it is being drawn, and drawing takes a while anyway
     std::thread::spawn(move || {
@@ -74,134 +135,44 @@ fn tinted(c: &Scheme, path: &Path) -> Option<PathBuf> {
                 return;
             }
 
-            tints.0.insert(wanted.clone(), None);
+            tints.0.insert(wanted.clone(), State::Soon);
+
+            // nothing looks different yet
+            tints.quiet();
         }
 
-        let made = make(&wanted);
+        let made = make(&wanted.0, look).map_or(State::Never, |(path, full)| State::Ready(path, full));
 
-        if made.is_some() {
-            Tints::write().0.insert(wanted, made);
-        }
+        Tints::write().0.insert(wanted, made);
     });
 
-    None
+    old.unwrap_or(State::Soon)
 }
 
-fn make(wanted: &Wanted) -> Option<PathBuf> {
-    let (path, dark, light) = wanted;
-
+fn make(path: &Path, look: Look) -> Option<(PathBuf, bool)> {
     let changed = fs::metadata(path).and_then(|data| data.modified()).ok();
 
     let mut hasher = DefaultHasher::new();
 
-    (wanted, changed, SIZE, KIND).hash(&mut hasher);
+    (path, look, changed, SIZE, KIND).hash(&mut hasher);
 
-    let target = paths::cache("icons").join(format!("{:016x}.png", hasher.finish()));
+    let file = |full: bool| paths::cache("icons").join(format!("{:016x}{}.png", hasher.finish(), if full { "-full" } else { "" }));
 
-    if target.is_file() {
-        return Some(target);
+    if let Some(full) = [false, true].into_iter().find(|full| file(*full).is_file()) {
+        return Some((file(full), full));
     }
 
-    let mut icon = load(path)?;
+    let (made, full) = draw(&load(path)?, look)?;
 
-    recolor(icon.pixels_mut(), *dark, *light);
+    let target = file(full);
 
     fs::create_dir_all(target.parent()?).ok()?;
 
     // written aside first, so a half-made file is never shown
     let part = target.with_extension("part");
 
-    fs::write(&part, icon.encode_png().ok()?).ok()?;
+    fs::write(&part, made.encode_png().ok()?).ok()?;
     fs::rename(&part, &target).ok()?;
 
-    Some(target)
-}
-
-fn load(path: &Path) -> Option<tiny_skia::Pixmap> {
-    let bytes = fs::read(path).ok()?;
-
-    let mut icon = tiny_skia::Pixmap::new(SIZE, SIZE)?;
-
-    let fit = |width: f32, height: f32| {
-        let scale = SIZE as f32 / width.max(height);
-
-        tiny_skia::Transform::from_scale(scale, scale)
-            .post_translate((SIZE as f32 - width * scale) / 2.0, (SIZE as f32 - height * scale) / 2.0)
-    };
-
-    if bytes.starts_with(b"\x89PNG") {
-        let source = tiny_skia::Pixmap::decode_png(&bytes).ok()?;
-
-        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
-
-        icon.draw_pixmap(0, 0, source.as_ref(), &paint, fit(source.width() as f32, source.height() as f32), None);
-    } else {
-        let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
-
-        let size = tree.size();
-
-        resvg::render(&tree, fit(size.width(), size.height()), &mut icon.as_mut());
-    }
-
-    Some(icon)
-}
-
-/// Lays every pixel on the line between two colours, by how bright it was within this icon.
-fn recolor(pixels: &mut [tiny_skia::PremultipliedColorU8], dark: [u8; 3], light: [u8; 3]) {
-    let brightness = |pixel: tiny_skia::ColorU8| {
-        (0.299 * f32::from(pixel.red()) + 0.587 * f32::from(pixel.green()) + 0.114 * f32::from(pixel.blue())) / 255.0
-    };
-
-    let mut seen: Vec<f32> =
-        pixels.iter().filter(|pixel| pixel.alpha() > 128).map(|pixel| brightness(pixel.demultiply())).collect();
-
-    seen.sort_by(f32::total_cmp);
-
-    // a few stray pixels are not the range of an icon
-    let at = |share: f32| seen.get((seen.len().saturating_sub(1) as f32 * share).round() as usize).copied().unwrap_or(0.0);
-
-    let (low, high) = (at(0.02), at(0.98));
-
-    let flat = high - low < 0.08;
-
-    // dark icons would come out as dull spots, so the middle of each is brought to the same level
-    let middle = ((at(0.5) - low) / (high - low).max(0.01)).clamp(0.05, 0.95);
-    let bend = (0.6_f32.ln() / middle.ln()).clamp(0.4, 1.6);
-
-    for pixel in pixels {
-        let whole = pixel.demultiply();
-
-        // an icon of a single colour is all foreground
-        let part = if flat { 1.0 } else { ((brightness(whole) - low) / (high - low)).clamp(0.0, 1.0).powf(bend) };
-
-        let tone = |index: usize| (f32::from(dark[index]) + (f32::from(light[index]) - f32::from(dark[index])) * part) as u8;
-
-        *pixel = tiny_skia::ColorU8::from_rgba(tone(0), tone(1), tone(2), whole.alpha()).premultiply();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tinting_keeps_light_and_dark_apart() {
-        let pixel = |level: u8, alpha: u8| tiny_skia::ColorU8::from_rgba(level, level, level, alpha).premultiply();
-
-        let mut icon = [pixel(20, 255), pixel(240, 255), pixel(0, 0)];
-
-        recolor(&mut icon, [10, 0, 0], [200, 100, 100]);
-
-        assert_eq!((icon[0].red(), icon[1].red()), (10, 200));
-        assert_eq!(icon[2].alpha(), 0);
-    }
-
-    #[test]
-    fn a_plain_icon_takes_the_light_colour() {
-        let mut icon = [tiny_skia::ColorU8::from_rgba(0, 0, 0, 255).premultiply()];
-
-        recolor(&mut icon, [10, 0, 0], [200, 100, 100]);
-
-        assert_eq!(icon[0].red(), 200);
-    }
+    Some((target, full))
 }

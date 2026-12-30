@@ -4,7 +4,7 @@ use std::env;
 use std::time::{Duration, Instant};
 
 use amane::Service;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::casts::Casts;
 use super::socket::Sway;
@@ -100,8 +100,15 @@ impl Service for Windows {
                 }
             }
             Compositor::Hyprland => {
+                amane::output(&still_layers());
+
                 for event in socket::hyprland_events() {
                     let name = event.split(">>").next().unwrap_or("");
+
+                    // it forgets what it was told whenever its file is read again
+                    if name == "configreloaded" {
+                        amane::output(&still_layers());
+                    }
 
                     if matches!(name, "openwindow" | "closewindow" | "activewindowv2" | "windowtitlev2" | "movewindowv2") {
                         Self::refresh();
@@ -158,6 +165,11 @@ impl Windows {
                 windows.moved = Some(Instant::now());
             }
         }
+    }
+
+    /// For how long all of them have been where they are.
+    pub fn rests(&self) -> Duration {
+        self.moved.map_or(Duration::MAX, |moved| moved.elapsed())
     }
 
     /// Whether what was on the screen at that time is where the compositor says it is now.
@@ -318,12 +330,40 @@ fn parse_sway(node: &Value, workspace: &str, windows: &mut Vec<Window>) {
 }
 
 pub fn focus(id: &str) {
-    match compositor() {
-        Compositor::Niri => amane::spawn(&format!("niri msg action focus-window --id {}", quote(id))),
-        Compositor::Hyprland => hyprland(&format!("focuswindow address:{id}"), &format!("hl.dsp.focus({{ window = \"address:{id}\" }})")),
-        Compositor::Sway => amane::spawn(&format!("swaymsg {}", quote(&format!("[con_id={id}] focus")))),
-        Compositor::Mango | Compositor::Jay | Compositor::Unknown => toplevels::focus_window(id),
-    }
+    focus_and(id, || {});
+}
+
+/// Goes to a window, and does something else as well: after that where the compositor says when it is
+/// done, and before it anywhere else.
+pub fn focus_and(id: &str, then: impl FnOnce() + Send + 'static) {
+    let act = match compositor() {
+        Compositor::Niri => {
+            let action = json!({ "FocusWindow": { "id": id.parse::<u64>().unwrap_or_default() } });
+
+            Box::new(move || socket::niri_do(&action)) as Box<dyn FnOnce() + Send>
+        }
+        Compositor::Sway => {
+            let command = format!("[con_id={id}] focus");
+
+            Box::new(move || socket::sway_do(&command))
+        }
+        // Hyprland gives no window the focus while a panel has the keyboard
+        Compositor::Hyprland => {
+            then();
+
+            return hyprland(&format!("focuswindow address:{id}"), &format!("hl.dsp.focus({{ window = \"address:{id}\" }})"));
+        }
+        Compositor::Mango | Compositor::Jay | Compositor::Unknown => {
+            then();
+
+            return toplevels::focus_window(id);
+        }
+    };
+
+    std::thread::spawn(move || {
+        act();
+        then();
+    });
 }
 
 /// Goes to a window of the shell itself that is open already, and says whether there is one.
@@ -369,6 +409,20 @@ fn hyprland_command(old: &str, lua: &str) -> String {
     format!("[ \"$(hyprctl dispatch {old})\" = ok ] || hyprctl dispatch {}", quote(lua))
 }
 
+/// Tells Hyprland to leave the windows of the shell alone. They move by themselves, and its own
+/// animation on top of that makes them jump. Older and newer versions want it in other words.
+fn still_layers() -> String {
+    const WHICH: &str = "^amend4-.*$";
+
+    let old = [format!("no_anim on, match:namespace {WHICH}"), format!("noanim, {WHICH}")]
+        .map(|rule| format!("[ \"$(hyprctl keyword layerrule {})\" = ok ] || ", quote(&rule)))
+        .concat();
+
+    let lua = format!("hl.layer_rule({{ name = \"amend4\", match = {{ namespace = \"{WHICH}\" }}, no_anim = true }})");
+
+    format!("{old}hyprctl eval {}", quote(&lua))
+}
+
 /// Ends the session, for the power menu.
 pub fn log_out() {
     match compositor() {
@@ -388,7 +442,6 @@ pub fn log_out() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn hyprland_is_asked_both_ways() {
@@ -396,6 +449,14 @@ mod tests {
             hyprland_command("exit", "hl.dsp.exit()"),
             "[ \"$(hyprctl dispatch exit)\" = ok ] || hyprctl dispatch 'hl.dsp.exit()'"
         );
+    }
+
+    #[test]
+    fn layers_of_the_shell_are_not_moved_by_hyprland() {
+        let command = still_layers();
+
+        assert!(command.starts_with("[ \"$(hyprctl keyword layerrule 'no_anim on, match:namespace ^amend4-.*$')\" = ok ] || "));
+        assert!(command.ends_with("hyprctl eval 'hl.layer_rule({ name = \"amend4\", match = { namespace = \"^amend4-.*$\" }, no_anim = true })'"));
     }
 
     #[test]

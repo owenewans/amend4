@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use amane::{
-    Button, Center, Color, Column, Full, Image, Key, Padding, Parent, Point, Pointer, Rectangle, Row, Service, Stack, Start, TextInput,
+    Button, Center, Color, Column, Image, Key, Padding, Parent, Point, Pointer, Rectangle, Row, Service, Stack, Start, TextInput,
     Widget, children,
 };
 
@@ -447,7 +447,7 @@ fn rows(c: &Scheme, list: &[&Clip], heights: &[f32], turn: u64, selected: usize,
                 None => {}
             }
         })
-        .child(scroll::rounded(c, LIST, (inside, view), 18.0, 0.0, content))
+        .child(scroll::rounded(c, LIST, (inside, view), ui::corner(), 0.0, content))
 }
 
 fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
@@ -469,7 +469,7 @@ fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
     }
 
     ui::fill_width(FIELD)
-        .radius(Full)
+        .radius(ui::corner())
         .fill(ui::surface::inner(c.surface_container_highest))
         .padding(Padding { left: 16.0, right: 5.0, ..Default::default() })
         .align_child(Start, Center)
@@ -482,7 +482,7 @@ const SIGN: f32 = 36.0;
 const BUTTON: f32 = 42.0;
 const TALL: f32 = 36.0;
 const APART: f32 = 2.0;
-const INNER: f32 = 6.0;
+const INNER: f32 = ui::INNER;
 
 /// Between the buttons and the end of an entry.
 const EDGE: f32 = 8.0;

@@ -4,7 +4,7 @@
 local ui = amend4.ui
 local t = amend4.t
 
-amend4.plugin { name = "2FA", icon = "password_2" }
+amend4.plugin { name = "2FA", icon = "encrypted" }
 
 local store = amend4.store
 
@@ -546,8 +546,8 @@ end
 
 -- ---- the panel ----
 
-local function digits(of, size)
-    return ui.text(halves(code(of)), { size = size, bold = true, color = copied == of.key and "primary" or "text" })
+local function digits(of)
+    return ui.text(halves(code(of)), { size = 20, bold = true, color = "primary" })
 end
 
 local function line(of)
@@ -559,11 +559,8 @@ local function line(of)
             icon = "delete",
             color = "error",
             ui.row {
-                gap = 4,
                 ui.button {
                     icon = "close",
-                    style = "plain",
-                    size = 36,
                     on_click = function()
                         leaving = nil
                     end,
@@ -571,7 +568,6 @@ local function line(of)
                 ui.button {
                     icon = "check",
                     style = "filled",
-                    size = 36,
                     on_click = function()
                         leaving = nil
                         drop(of.key)
@@ -583,8 +579,10 @@ local function line(of)
 
     return ui.entry {
         id = "account " .. of.key,
+        app = title(of),
         text = title(of),
         detail = detail(of),
+        on = copied == of.key,
         on_click = function()
             copy(of)
         end,
@@ -599,24 +597,45 @@ local function line(of)
         },
         of.period ~= 30 and ui.ring { value = 1 - os.time() % of.period / of.period, size = 26 },
         copied == of.key and ui.icon("check", { size = 20, color = "primary" }),
-        digits(of, 20),
+        digits(of),
     }
 end
 
-local function chooser()
+-- how long the codes are good for, which fills the line, and the way to another account
+local function head()
+    local left = 30 - os.time() % 30
+
+    return ui.row {
+        ui.entry {
+            text = string.format(t("%d s", "%d с"), left),
+            icon = "timer",
+            value = left / 30,
+            color = left <= LATE and "error" or "",
+        },
+        ui.button {
+            icon = adding and "close" or "add",
+            on_click = function()
+                adding, pending = not adding, nil
+            end,
+        },
+    }
+end
+
+-- puts the lines for a new account into the panel
+local function choose(lines)
     if pending then
-        return ui.column {
-            gap = 6,
-            ui.entry {
-                id = "pending",
-                text = t("New key", "Новый ключ"),
-                icon = "key",
-                on_click = function()
-                    copy(pending)
-                end,
-                copied == pending.key and ui.icon("check", { size = 20, color = "primary" }),
-                digits(pending, 20),
-            },
+        table.insert(lines, ui.entry {
+            id = "pending",
+            text = t("New key", "Новый ключ"),
+            icon = "key",
+            on = copied == pending.key,
+            on_click = function()
+                copy(pending)
+            end,
+            digits(pending),
+        })
+
+        table.insert(lines, ui.row {
             ui.input {
                 id = "name",
                 text = t("Name", "Название"),
@@ -631,7 +650,15 @@ local function chooser()
                     end
                 end,
             },
-        }
+            ui.button {
+                icon = "close",
+                on_click = function()
+                    pending = nil
+                end,
+            },
+        })
+
+        return
     end
 
     local found = offered()
@@ -641,9 +668,8 @@ local function chooser()
         names[index] = title(found[index])
     end
 
-    return ui.column {
-        gap = 6,
-        #found > 0 and ui.entry {
+    if #found > 0 then
+        table.insert(lines, ui.entry {
             id = "offer",
             text = #found == 1 and found[1].name == "" and found[1].issuer == "" and t("Copied key", "Скопированный ключ")
                 or table.concat(names, ", ") .. (#found > 3 and " +" .. #found - 3 or ""),
@@ -652,34 +678,33 @@ local function chooser()
             on_click = function()
                 add(seen)
             end,
-        },
-        ui.row {
-            ui.input {
-                id = "key",
-                text = t("Key or otpauth://", "Ключ или otpauth://"),
-                icon = "key",
-                width = 244,
-                on_submit = add,
-            },
-            ui.button {
-                icon = "qr_code_scanner",
-                style = "plain",
-                on_click = function()
-                    -- what it reads is copied, and then it is offered here
-                    adding, scanning = true, true
+        })
+    end
 
-                    offered()
-                    amend4.call("screenshot", "code")
-                end,
-            },
+    table.insert(lines, ui.row {
+        ui.input {
+            id = "key",
+            text = t("Key or otpauth://", "Ключ или otpauth://"),
+            icon = "key",
+            on_submit = add,
         },
-    }
+        ui.button {
+            icon = "qr_code_scanner",
+            on_click = function()
+                -- what it reads is copied, and then it is offered here
+                adding, scanning = true, true
+
+                offered()
+                amend4.call("screenshot", "code")
+            end,
+        },
+    })
 end
 
 item = amend4.item {
     name = "2FA",
     tooltip = "2FA",
-    icon = "password_2",
+    icon = "encrypted",
     width = 320,
 
     -- the last one again, without the panel
@@ -692,36 +717,28 @@ item = amend4.item {
             item:set { icon = "check", text = halves(code(store.accounts[at])) }
 
             amend4.after(2.5, function()
-                item:set { icon = "password_2", text = "" }
+                item:set { icon = "encrypted", text = "" }
             end)
         end
     end,
 
     view = function()
         local empty = #store.accounts == 0
-        local left = 30 - os.time() % 30
+        local lines = {}
 
-        local lines = { gap = 6 }
+        if not empty then
+            table.insert(lines, head())
+        end
+
+        if adding or empty then
+            choose(lines)
+        end
 
         for _, known in ipairs(store.accounts) do
             table.insert(lines, line(known))
         end
 
-        return ui.column {
-            not empty and ui.progress { value = left / 30, color = left <= LATE and "error" or "primary" },
-            not empty and ui.column(lines),
-            (adding or empty) and chooser(),
-            not empty and ui.row {
-                ui.spacer {},
-                ui.button {
-                    icon = adding and "close" or "add",
-                    style = "plain",
-                    on_click = function()
-                        adding, pending = not adding, nil
-                    end,
-                },
-            },
-        }
+        return ui.column(lines)
     end,
 }
 
@@ -762,7 +779,7 @@ amend4.launcher {
             table.insert(entries, {
                 title = title(known) .. "  " .. halves(code(known)),
                 detail = detail(known),
-                icon = "password_2",
+                icon = "encrypted",
                 on_click = function()
                     copy(known)
                 end,

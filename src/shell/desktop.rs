@@ -7,14 +7,14 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Battery, Button, Cap, Center, Color, Column, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin,
+    Animation, Battery, Button, Cap, Center, Color, Column, End, Full, Grab, Horizontal, Keyboard, Layer, LayerWindow, Margin,
     Monitor, Padding, Parent, Path, Point, Rectangle, Row, Service, Shape as _, Stack, Start, Vertical, Watch, Weight, Widget,
     Zone, children, window_size,
 };
 
 use chrono::Timelike;
 
-use crate::config::{Anchor, ClockFace, ClockLook, Config, LoadStyle, Placement, Settings, WidgetKind, default_widgets, keep};
+use crate::config::{Anchor, ClockFace, ClockLook, Config, LoadStyle, Mode, Placement, Settings, WidgetKind, default_widgets, keep};
 use crate::i18n::t;
 use crate::panels::{calendar, media, resources, todo, weather as weather_panel};
 use crate::plugins::scene::{self, Ledge};
@@ -28,7 +28,7 @@ use crate::services::weather::{self, Weather};
 use crate::services::workspaces;
 use crate::shell::background::Backdrop;
 use crate::state::{Panel, Panels};
-use crate::theme::{Scheme, Theme, alpha, luminance, mix, parse_hex};
+use crate::theme::{Scheme, Theme, alpha, contrast, luminance, mix, parse_hex};
 use crate::ui::motion::{QUICK, STEADY};
 use crate::ui::sky::sky;
 use crate::ui::surface::{self, Spot, mounted};
@@ -54,7 +54,7 @@ const CARD: f32 = 12.0;
 /// The width of the weather while there is none to show.
 const PILL: f32 = 210.0;
 
-const WEATHER: f32 = CARD * 2.0 + weather_panel::NOW + 8.0 + HOURS;
+const WEATHER: f32 = CARD * 2.0 + weather_panel::NOW + ui::ROW_GAP + HOURS;
 const HOURS: f32 = 92.0;
 
 /// The least height the four rings need.
@@ -302,7 +302,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
         let area = travelling(&monitor.name, kind, area, time);
 
-        let body = build(&c, kind, scale, area, monitor, (width, height), false);
+        let body = build(&Theme::of_widget(kind), kind, scale, area, monitor, (width, height), false);
 
         let mut layered: Items = vec![Box::new(body)];
 
@@ -390,7 +390,7 @@ fn note_ledges(output: &str, areas: &[Placed]) {
         match kind {
             // nothing can lie on digits
             WidgetKind::Clock => {}
-            WidgetKind::Resources => {
+            WidgetKind::Resources if Settings::read().config.load_style != LoadStyle::Card => {
                 let each = (area.width - TIGHT * scale) / 2.0;
 
                 ledges.extend([ledge(0.0, each), ledge(each + TIGHT * scale, each)]);
@@ -603,7 +603,7 @@ fn alone(monitor: &Monitor, kind: WidgetKind, namespace: &'static str) -> LayerW
         note_drawn(&name, true);
     }
 
-    let c = Theme::colors();
+    let c = Theme::of_widget(kind);
 
     let config = &settings.config;
 
@@ -945,6 +945,20 @@ pub fn exists(kind: WidgetKind) -> bool {
     }
 }
 
+/// Makes a widget light or dark, or all of them. No mode means they go along with the theme.
+pub fn set_mode(kind: Option<WidgetKind>, mode: Option<Mode>) {
+    Settings::change(|config| {
+        for placement in config.widgets.iter_mut().filter(|placement| kind.is_none_or(|kind| placement.kind == kind)) {
+            placement.mode = mode;
+        }
+    });
+}
+
+/// The mode a widget has of its own.
+pub fn mode_of(config: &Config, kind: WidgetKind) -> Option<Mode> {
+    config.widgets.iter().find(|placement| placement.kind == kind)?.mode
+}
+
 pub fn toggle_widget(kind: WidgetKind) {
     Settings::change(|config| {
         for placement in config.widgets.iter_mut().filter(|placement| placement.kind == kind) {
@@ -953,34 +967,37 @@ pub fn toggle_widget(kind: WidgetKind) {
     });
 }
 
+/// Which widgets there are, the grid, and the way out, as two bars on one.
 fn toolbar(c: &Scheme, widgets: &[Placement], lined: bool, width: f32, amount: f32) -> Rectangle {
-    let mut row: Items = Vec::new();
+    const PAD: f32 = 8.0;
 
-    for placement in widgets.iter().filter(|placement| exists(placement.kind)) {
-        let kind = placement.kind;
+    let quiet = (surface::inner(c.surface_container_highest), c.on_surface);
+    let tonal = (c.secondary_container, c.on_secondary_container);
 
-        let look = if placement.shown { Look::Tonal } else { Look::Plain };
-        let symbol = if placement.shown { icons::CHECK } else { icons::ADD };
+    let kinds: Vec<&Placement> = widgets.iter().filter(|placement| exists(placement.kind)).collect();
 
-        row.push(Box::new(ui::button(
-            c,
-            &format!("widget {}", name_of(kind)),
-            Some(symbol),
-            name_of(kind),
-            look,
-            move || toggle_widget(kind),
-        )));
-    }
+    let count = kinds.len();
 
-    row.push(Box::new(ui::space(10.0, 1.0)));
+    let shown = kinds.into_iter().enumerate().map(|(index, placement)| {
+        let (kind, on) = (placement.kind, placement.shown);
 
-    let (symbol, look) = if lined { (icons::GRID_ON, Look::Tonal) } else { (icons::GRID_OFF, Look::Plain) };
+        let name = format!("widget {}", name_of(kind));
+        let symbol = if on { icons::CHECK } else { icons::ADD };
 
-    row.push(Box::new(ui::icon_button(c, "widgets grid", symbol, 38.0, look, || {
+        let button = tool(&name, Some(symbol), name_of(kind), if on { tonal } else { quiet });
+
+        Box::new(tap(ui::chosen_round(&name, button, (index == 0, index + 1 == count), on, ui::BUTTON), &name, move || toggle_widget(kind))) as Box<dyn Widget>
+    });
+
+    let grid = tool("widgets grid", Some(if lined { icons::GRID_ON } else { icons::GRID_OFF }), "", if lined { tonal } else { quiet });
+
+    let grid = tap(ui::chosen_round("widgets grid", grid, (true, false), lined, ui::BUTTON), "widgets grid", || {
         Settings::change(|config| config.widget_grid.on = !config.widget_grid.on);
-    })));
+    });
 
-    row.push(Box::new(ui::button(c, "widgets reset", None, t("Reset", "Сбросить"), Look::Plain, || {
+    let reset = tool("widgets reset", None, t("Reset", "Сбросить"), quiet);
+
+    let reset = tap(ui::chosen_round("widgets reset", reset, (false, false), false, ui::BUTTON), "widgets reset", || {
         Settings::change(|config| {
             // those of the plugins go back to where they came up
             let brought = config.widgets.iter().filter(|placement| matches!(placement.kind, WidgetKind::Plugin(_)));
@@ -991,24 +1008,42 @@ fn toolbar(c: &Scheme, widgets: &[Placement], lined: bool, width: f32, amount: f
             config.widgets = default_widgets();
             config.widgets.extend(brought);
         });
-    })));
+    });
 
-    row.push(Box::new(ui::button(c, "widgets done", None, t("Done", "Готово"), Look::Filled, || set_editing(false))));
+    let done = tool("widgets done", None, t("Done", "Готово"), (c.primary, c.on_primary));
+    let done = tap(ui::chosen_round("widgets done", done, (false, true), false, ui::BUTTON), "widgets done", || set_editing(false));
 
-    let row = Row::new(row).gap(4.0).align(Center);
+    let row = Row::new(children![Row::new(shown.collect()).gap(ui::ROW_GAP), Row::new(children![grid, reset, done]).gap(ui::ROW_GAP)]).gap(ui::APART);
 
-    let size = ui::width_of(&row) + 20.0;
+    let size = ui::width_of(&row) + PAD * 2.0;
 
     Rectangle::new()
         .width(size)
-        .height(58.0)
-        .radius(Full)
+        .height(ui::BUTTON + PAD * 2.0)
+        .radius(ui::corner() + PAD)
         .fill(c.surface_container)
         .opacity(amount)
         .translate((width - size) / 2.0, 24.0 - 16.0 * (1.0 - amount))
         .align_child(Center, Center)
         .on_click(|_| {})
         .child(row)
+}
+
+/// A button of that bar, before it gets its corners.
+fn tool(id: &str, symbol: Option<&str>, label: &str, (fill, ink): (Color, Color)) -> Rectangle {
+    let mut row: Items = Vec::new();
+
+    row.extend(symbol.map(|symbol| Box::new(icon(symbol, 20.0, ink)) as Box<dyn Widget>));
+
+    if !label.is_empty() {
+        row.push(Box::new(strong(label, BODY, ink)));
+    }
+
+    let row = Row::new(row).gap(8.0).align(Center);
+
+    let wide = ui::width_of(&row) + if label.is_empty() { 24.0 } else { 32.0 };
+
+    Rectangle::new().width(wide).height(ui::BUTTON).fill(ui::lit(id, fill, ink)).align_child(Center, Center).child(row)
 }
 
 /// Makes a widget smaller or larger, hides it, or changes how it draws. Lies over the widget while
@@ -1039,8 +1074,9 @@ fn controls(c: &Scheme, kind: WidgetKind, (width, height): (f32, f32), anchor: A
 
     if kind == WidgetKind::Resources {
         let (symbol, next) = match config.load_style {
+            LoadStyle::Card => (icons::DATA_USAGE, LoadStyle::Rings),
             LoadStyle::Rings => (icons::WATER_DROP, LoadStyle::Liquid),
-            LoadStyle::Liquid => (icons::DATA_USAGE, LoadStyle::Rings),
+            LoadStyle::Liquid => (icons::DASHBOARD_CUSTOMIZE, LoadStyle::Card),
         };
 
         add(button("style", symbol), Box::new(move || Settings::change(|config| config.load_style = next)));
@@ -1057,6 +1093,16 @@ fn controls(c: &Scheme, kind: WidgetKind, (width, height): (f32, f32), anchor: A
         add(button("look", icons::STYLE), Box::new(move || set_clock(next)));
     }
 
+    let (symbol, other) = match mode_of(config, kind).unwrap_or(config.theme.mode) {
+        Mode::Light => (icons::DARK_MODE, Mode::Dark),
+        Mode::Dark => (icons::LIGHT_MODE, Mode::Light),
+    };
+
+    // back to the mode of the theme is back to following it
+    let wanted = (other != config.theme.mode).then_some(other);
+
+    add(button("mode", symbol), Box::new(move || set_mode(Some(kind), wanted)));
+
     add(button("hide", icons::CLOSE), Box::new(move || toggle_widget(kind)));
 
     let whole = row.len() as f32 * SIZE + 8.0;
@@ -1072,7 +1118,7 @@ fn controls(c: &Scheme, kind: WidgetKind, (width, height): (f32, f32), anchor: A
     Rectangle::new()
         .width(whole)
         .height(SIZE + 8.0)
-        .radius(Full)
+        .radius(ui::tile_corner(SIZE) + 4.0)
         .fill(c.surface_container_highest)
         .align_child(Center, Center)
         .translate(x, y)
@@ -1185,12 +1231,21 @@ fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
 
     let light_theme = luminance(c.surface) > 0.5;
 
+    let ink = (mix(c.on_surface, c.primary, 0.35), c.primary);
+    let pale = (mix(c.surface, c.primary, 0.12), c.primary_container);
+
     // the clock lies on the wallpaper itself, so that decides between light and dark digits
     // a scene has the tones of the theme
-    let (ink, accent) = if !Backdrop::read().is_picture() || under.is_none_or(|under| (under > 0.3) == light_theme) {
-        (mix(c.on_surface, c.primary, 0.35), c.primary)
-    } else {
-        (mix(c.surface, c.primary, 0.12), c.primary_container)
+    let on_light = match under.filter(|_| Backdrop::read().is_picture()) {
+        Some(under) => under > 0.3,
+        None => luminance(Theme::colors().surface) > 0.5,
+    };
+
+    let (ink, accent) = match mode_of(&Settings::read().config, WidgetKind::Clock) {
+        // one that was chosen is what the digits themselves are, whatever they lie on
+        Some(_) => pale,
+        None if on_light == light_theme => ink,
+        None => pale,
     };
 
     let face = Settings::read().config.clock.clone();
@@ -1431,7 +1486,9 @@ fn weather(c: &Scheme, (width, height): (f32, f32), moving: bool) -> Rectangle {
         .align_child(Start, Center)
         .child(Row::new(hours).width(Parent).justify(amane::SpaceBetween));
 
-    let body = Column::new(children![weather_panel::current(c, now, inside, moving), hours]).gap(8.0);
+    let hours = ui::Ends::ALL.below(1, 2).on(hours);
+
+    let body = Column::new(children![weather_panel::current(c, now, inside, ui::Ends::ALL.below(0, 2), moving), hours]).gap(ui::ROW_GAP);
 
     tap(card.child(body), "desk weather", || Panels::toggle(Panel::Weather, &crate::state::focused_output()))
 }
@@ -1522,26 +1579,102 @@ fn tiles(c: &Scheme) -> [Tile; 4] {
     ]
 }
 
-/// Four shares, each on its own card.
+/// The processor with its last minutes, and under it the others as a line each.
+fn load_card(c: &Scheme, (width, height): (f32, f32), moving: bool) -> Rectangle {
+    const SIDE: f32 = 18.0;
+    const HEAD: f32 = 52.0;
+    const GRAPH: f32 = 78.0;
+
+    /// The words of a line, and the line under them.
+    const WORDS: f32 = 24.0;
+    const LINE: f32 = 10.0;
+
+    let inside = width - SIDE * 2.0;
+
+    let [processor, others @ ..] = tiles(c);
+
+    let front = |tile: &Tile| if tile.alarming() { c.error } else { tile.color };
+
+    let number = Row::new(children![
+        text(format!("{:.0}", processor.level * 100.0), 44.0, c.on_surface).weight(Weight::SemiBold),
+        Rectangle::new().width(20.0).height(24.0).translate(0.0, 7.0).child(strong("%", TITLE, c.on_surface_variant)),
+    ])
+    .gap(3.0)
+    .align(Center);
+
+    let badge = ui::badge(processor.symbol, ui::shapes::Form::Cookie(9), 48.0, c.primary_container, c.on_primary_container);
+
+    let words = ui::fill_width(HEAD).align_child(Start, Center).child(ui::two_lines(c, &processor.title, &processor.detail));
+
+    let head = ui::fill_width(HEAD).child(Row::new(children![badge, words, number]).gap(12.0).align(Center).width(Parent));
+
+    let history: Vec<f32> = Stats::read().cpu_history.iter().copied().collect();
+
+    let color = front(&processor);
+
+    let graph = Rectangle::new()
+        .width(inside)
+        .height(GRAPH)
+        .radius(12.0)
+        .clip()
+        .fill(surface::inner(c.surface_container_high))
+        .child(ui::shapes::graph(&history, inside, GRAPH, color, alpha(color, 0.22)));
+
+    let mut lines: Items = Vec::new();
+
+    for tile in &others {
+        let level = ui::motion::level(format!("load card {}", tile.title), tile.level.clamp(0.0, 1.0), if moving { 900 } else { 0 }, inside);
+
+        let share = strong(format!("{:.0}%", tile.level * 100.0), BODY, if tile.alarming() { c.error } else { c.on_surface });
+
+        let words = Row::new(children![
+            icon(tile.symbol, 20.0, c.on_surface_variant),
+            ui::fill_width(WORDS).align_child(Start, Center).child(strong(tile.title.as_str(), BODY, c.on_surface).elide()),
+            text(tile.detail.as_str(), SMALL, c.on_surface_variant),
+            Rectangle::new().width(44.0).height(WORDS).align_child(End, Center).child(share),
+        ]);
+
+        lines.push(Box::new(
+            Column::new(children![
+                ui::fill_width(WORDS).child(words.gap(8.0).align(Center).width(Parent)),
+                ui::meter(level, inside, LINE, front(tile), ui::track(c, front(tile))),
+            ])
+            .gap(8.0)
+            .width(Parent),
+        ));
+    }
+
+    let lines = Column::new(lines).gap(11.0).width(Parent);
+
+    card(c, width, height).padding(SIDE).child(Column::new(children![head, ui::space(1.0, 10.0), graph, ui::space(1.0, 14.0), lines]).width(Parent))
+}
+
+/// Four shares, on one card or each on its own.
 fn system(c: &Scheme, (width, height): (f32, f32), spot: Spot, moving: bool) -> Rectangle {
     let size = ((width - TIGHT) / 2.0, (height - TIGHT) / 2.0);
 
     let style = Settings::read().config.load_style;
 
+    let open = |whole: Rectangle| {
+        whole.cursor(amane::Pointer).on_click(|_| Panels::toggle(Panel::Resources, &crate::state::focused_output()))
+    };
+
+    if style == LoadStyle::Card {
+        return open(mounted(c, load_card(c, (width, height), moving), spot, 28.0, false));
+    }
+
     let cards = tiles(c).into_iter().enumerate().map(|(index, tile)| {
         let (x, y) = ((index % 2) as f32 * (size.0 + TIGHT), (index / 2) as f32 * (size.1 + TIGHT));
 
         let card = match style {
-            LoadStyle::Rings => ring_card(c, &tile, size, moving),
             LoadStyle::Liquid => liquid_card(c, &tile, size, moving, index),
+            _ => ring_card(c, &tile, size, moving),
         };
 
         Box::new(ui::at(x, y, mounted(c, card, spot.moved(x, y), 28.0, false))) as Box<dyn Widget>
     });
 
-    let whole = Rectangle::new().width(width).height(height).child(Stack::new(cards.collect()));
-
-    whole.cursor(amane::Pointer).on_click(|_| Panels::toggle(Panel::Resources, &crate::state::focused_output()))
+    open(Rectangle::new().width(width).height(height).child(Stack::new(cards.collect())))
 }
 
 fn ring_card(c: &Scheme, tile: &Tile, (width, height): (f32, f32), moving: bool) -> Rectangle {
@@ -1555,7 +1688,7 @@ fn ring_card(c: &Scheme, tile: &Tile, (width, height): (f32, f32), moving: bool)
     };
 
     let mut lines: Items = vec![
-        Box::new(load_ring(c, &tile.title, tile.level, 96.0, (front, c.surface_container_highest), moving)),
+        Box::new(load_ring(c, &tile.title, tile.level, 96.0, (front, ui::track(c, front)), moving)),
         Box::new(ui::space(1.0, 6.0)),
         line(strong(tile.title.as_str(), BODY, c.on_surface)),
     ];
@@ -1567,13 +1700,20 @@ fn ring_card(c: &Scheme, tile: &Tile, (width, height): (f32, f32), moving: bool)
     card(c, width, height).padding(CARD).align_child(Center, Center).child(Column::new(lines).align(Center).width(Parent))
 }
 
+/// The water in a colour and the wave behind it, as deep as the text on both can still be read.
+fn waters(c: &Scheme, color: Color) -> (Color, Color) {
+    let deep = |amount: f32| mix(c.surface_container, color, amount);
+
+    let most = (4..=12).rev().map(|step| step as f32 * 0.05).find(|&amount| contrast(c.on_surface, deep(amount)) >= 4.6).unwrap_or(0.2);
+
+    (deep(most), deep(most * 0.5))
+}
+
 /// A card that fills up like a glass, with waves on the surface.
 fn liquid_card(c: &Scheme, tile: &Tile, (width, height): (f32, f32), moving: bool, index: usize) -> Rectangle {
-    let alarming = tile.alarming();
+    let (front, behind) = waters(c, if tile.alarming() { c.error } else { tile.color });
 
-    let (water, ink) = if alarming { (c.error_container, c.on_error_container) } else { (c.secondary_container, c.on_surface) };
-
-    let muted = if alarming { ink } else { c.on_surface_variant };
+    let ink = c.on_surface;
 
     let level = ui::motion::level(format!("liquid {}", tile.title), tile.level, if moving { 900 } else { 0 }, height);
 
@@ -1588,23 +1728,21 @@ fn liquid_card(c: &Scheme, tile: &Tile, (width, height): (f32, f32), moving: boo
     .align(Center);
 
     let mut lines: Items = vec![Box::new(
-        Row::new(children![icon(tile.symbol, 20.0, muted), strong(tile.title.as_str(), BODY, ink).elide()])
+        Row::new(children![icon(tile.symbol, 20.0, ink), strong(tile.title.as_str(), BODY, ink).elide()])
             .gap(8.0)
             .align(Center)
             .width(Parent),
     )];
 
     if !tile.detail.is_empty() {
-        lines.push(Box::new(text(tile.detail.as_str(), SMALL, muted).elide()));
+        lines.push(Box::new(text(tile.detail.as_str(), SMALL, ink).elide()));
     }
 
     lines.push(Box::new(Rectangle::new().width(Parent).height(Parent)));
     lines.push(Box::new(number));
 
-    let front = mix(water, tile.color, 0.12);
-
     card(c, width, height).clip().child(Stack::new(children![
-        ui::shapes::liquid(width, height, level, phase, front, alpha(front, 0.45)),
+        ui::shapes::liquid(width, height, level, phase, front, behind),
         Rectangle::new()
             .width(width)
             .height(height)
@@ -1626,7 +1764,7 @@ mod tests {
     const SCREEN: (f32, f32) = (1920.0, 1032.0);
 
     fn place(kind: WidgetKind, anchor: Anchor, x: f32, y: f32) -> Placement {
-        Placement { kind, shown: true, anchor, x, y, scale: 1.0, size: None }
+        Placement { kind, shown: true, anchor, x, y, scale: 1.0, size: None, mode: None }
     }
 
     #[test]

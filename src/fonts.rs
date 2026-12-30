@@ -288,6 +288,26 @@ mod tests {
     }
 
     #[test]
+    fn every_icon_is_in_both_fonts() {
+        let names = include_str!("ui/icons.rs").lines().filter_map(|line| line.strip_prefix("pub const ")?.split_once(": &str = \"\\u{"));
+
+        let icons: Vec<(&str, char)> = names
+            .map(|(name, rest)| (name, u32::from_str_radix(rest.split('}').next().unwrap(), 16).ok().and_then(char::from_u32).unwrap()))
+            .collect();
+
+        assert!(icons.len() > 100);
+
+        // tools/build-fonts.sh puts a new one into the outlined font
+        for (file, bytes) in &FONTS[2..] {
+            let font = ttf_parser::Face::parse(bytes, 0).unwrap();
+
+            let missing: Vec<&str> = icons.iter().filter(|(_, icon)| font.glyph_index(*icon).is_none()).map(|(name, _)| *name).collect();
+
+            assert!(missing.is_empty(), "{file} has no {missing:?}");
+        }
+    }
+
+    #[test]
     fn the_preferred_emoji_font_comes_first() {
         let font = |name: &str, file: &str| EmojiFont { name: String::from(name), file: PathBuf::from(file), index: 0 };
 

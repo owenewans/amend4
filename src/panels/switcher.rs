@@ -1,20 +1,20 @@
 //! Open windows as pictures, most recently used first.
 
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use amane::{Apps, Center, Column, Held, Key, Rectangle, Service, Start, children};
 
+use super::inset;
 use crate::i18n::t;
 use crate::services::held::{held, shared};
 use crate::services::snapshots::Snapshots;
-use crate::services::windows::{self, Window, Windows, close, focus};
+use crate::services::windows::{self, Window, Windows, close, focus_and};
 use crate::services::window_name;
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::Scheme;
 use crate::ui::strip::{self, Piece};
 use crate::ui::{self, Look, icons, motion};
-
-const PAD: f32 = 16.0;
 
 /// The line under the pictures.
 const LINE: f32 = 44.0;
@@ -29,6 +29,8 @@ pub struct Chosen {
     times: u32,
     /// It came up with a key that is held, and letting go of that one chooses.
     held: bool,
+    /// When that happened the last time.
+    left: Option<Instant>,
 }
 
 shared!(Chosen);
@@ -43,6 +45,14 @@ impl Service for Chosen {
 
 /// Comes up for as long as Alt or whatever else is held with the key.
 pub fn hold() {
+    /// A compositor that repeats the key starts the command again and again, and the last one of
+    /// them may only get here after the key was let go of. It would lead away again.
+    const LATE: Duration = Duration::from_millis(80);
+
+    if Chosen::read().left.is_some_and(|left| left.elapsed() < LATE) {
+        return;
+    }
+
     Panels::show(Panel::Windows, &focused_output());
 
     Chosen::write().held = true;
@@ -52,6 +62,8 @@ pub fn hold() {
 /// before that, there was no time to look at anything, and it goes back to the window before.
 pub fn let_go(keys: Held) {
     if Chosen::read().held && !(keys.alt || keys.logo || keys.ctrl) && Panels::read().is_open(Panel::Windows) {
+        Chosen::write().left = Some(Instant::now());
+
         commit();
     }
 }
@@ -92,9 +104,9 @@ pub fn step(by: isize) {
 }
 
 fn pick(id: &str) {
-    Panels::close();
-
-    focus(id);
+    // the window comes to the front while the panel still has the keyboard. The other way around the
+    // one before it would get that back first and light up for a moment
+    focus_and(id, Panels::close);
 }
 
 /// Goes to the chosen window.
@@ -151,7 +163,7 @@ pub fn view(c: &Scheme, screen: (f32, f32)) -> Rectangle {
             t("This compositor does not list its windows", "Этот композитор не сообщает список окон")
         };
 
-        return ui::sheet(c, 420.0, 200.0, 12.0).child(ui::empty(c, icons::WINDOW, t("No open windows", "Нет открытых окон"), detail));
+        return ui::sheet(c, 420.0, 200.0, inset()).child(ui::empty(c, icons::WINDOW, t("No open windows", "Нет открытых окон"), detail));
     };
 
     let height = (screen.1 * 0.34).clamp(160.0, 460.0).round();
@@ -162,9 +174,9 @@ pub fn view(c: &Scheme, screen: (f32, f32)) -> Rectangle {
 
     let strip = strip::view(c, "windows", pieces, chosen, (height, screen.0 * 0.84), move |index| pick(&order[index]));
 
-    let width = strip.width.max(400.0);
+    let (width, pad) = (strip.width.max(400.0), inset());
 
-    ui::sheet(c, width + PAD * 2.0, height + LINE + 8.0 + PAD * 2.0, PAD).align_child(Center, Start).child(
+    ui::sheet(c, width + pad * 2.0, height + LINE + 8.0 + pad * 2.0, pad).align_child(Center, Start).child(
         Column::new(children![
             strip.drawn,
             strip::caption(c, &window.id, ui::app(c, &window.app, 28.0), title_of(window), &window.workspace, (width, LINE)),

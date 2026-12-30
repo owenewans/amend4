@@ -143,6 +143,9 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .on_key(move |key| panels::key(current, key))
         .on_held(switcher::let_go);
 
+    // on its way out it is not in the way of the pointer any more
+    let window = if panels.open() { window } else { window.click_through() };
+
     if panels.waiting() {
         // the compositor says where the pointer is as soon as this can be reached by it
         let ground = Rectangle::new().width(Parent).height(Parent);

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use std::{env, fs};
 
 use amane::Service;
@@ -21,6 +22,10 @@ use crate::{paths, restart};
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 
 const CAST: &str = "org.freedesktop.impl.portal.ScreenCast";
+
+/// The names of the backends that run `amend4 share`.
+const WLROOTS: &str = "org.freedesktop.impl.portal.desktop.wlr";
+const HYPRLAND: &str = "org.freedesktop.impl.portal.desktop.hyprland";
 
 const OURS: &str = include_str!("../../assets/portal/amend4.portal");
 
@@ -106,31 +111,32 @@ fn leads_here(way: Way) -> bool {
         Way::Wlr => {
             let ours = wlr_file().and_then(|path| fs::read_to_string(path).ok()).is_some_and(|text| {
                 get(&text, "screencast", "chooser_type") == Some("simple")
-                    && get(&text, "screencast", "chooser_cmd").is_some_and(|command| command.contains("amend4"))
+                    && get(&text, "screencast", "chooser_cmd").is_some_and(runs_this)
             });
 
             // everywhere else it is the usual one
             ours && (compositor() != Compositor::Niri || chosen("wlr"))
         }
         Way::Hyprland => {
-            fs::read_to_string(hyprland_file()).is_ok_and(|text| picker(&text).is_some_and(|picker| picker.contains("amend4")))
+            fs::read_to_string(hyprland_file()).is_ok_and(|text| picker(&text).is_some_and(runs_this))
         }
     }
 }
 
 /// Writes the files and has everybody read them. Says what went wrong.
 pub fn set_up() {
+    // asked first, as nothing is to be done any more once the files are there
+    let backend = match Sharing::read().standing {
+        Standing::Ready(Way::Wlr) => WLROOTS,
+        Standing::Ready(Way::Hyprland) => HYPRLAND,
+        _ => "",
+    };
+
     let result = write();
 
     if result.is_ok()
         && let Ok(bus) = Connection::session()
     {
-        let backend = match Sharing::read().standing {
-            Standing::Ready(Way::Wlr) => "org.freedesktop.impl.portal.desktop.wlr",
-            Standing::Ready(Way::Hyprland) => "org.freedesktop.impl.portal.desktop.hyprland",
-            _ => "",
-        };
-
         tell_surroundings(&bus);
 
         // whoever reads the files only does it at the beginning, and is started again when needed
@@ -207,9 +213,39 @@ fn lead_to(backend: &str, put_down: impl Fn(&Path, &str) -> Result<(), String>) 
     put_down(&path, &put(&text, "preferred", CAST, backend))
 }
 
-/// How the shell is started. In the PATH of others it may not be, so with all of its path.
+/// How the shell is started. In the PATH of others it may not be, so with all of its path. There may
+/// also be an older copy of it in ours.
 fn command() -> String {
-    super::find("amend4").unwrap_or_else(restart::program).to_string_lossy().into_owned()
+    super::find("amend4").filter(|path| is_this(path)).unwrap_or_else(restart::program).to_string_lossy().into_owned()
+}
+
+fn is_this(program: &Path) -> bool {
+    let real = |path: &Path| fs::canonicalize(path).ok();
+
+    real(program).is_some_and(|path| real(&restart::program()) == Some(path))
+}
+
+/// Whether a command in one of the files runs the copy of the shell that is running now.
+fn runs_this(command: &str) -> bool {
+    let program = command.split_whitespace().next().unwrap_or("");
+
+    if program.contains('/') { is_this(Path::new(program)) } else { super::find(program).is_some_and(|path| is_this(&path)) }
+}
+
+/// The shell was put somewhere else since the file was written, or this one is another build.
+fn runs_another_of_us(command: &str) -> bool {
+    let program = command.split_whitespace().next().unwrap_or("");
+
+    Path::new(program).file_name().is_some_and(|name| name == "amend4") && !runs_this(command)
+}
+
+/// What a backend runs now to ask what is to be shared.
+fn chosen_command(way: Way) -> Option<String> {
+    match way {
+        Way::Own => None,
+        Way::Wlr => get(&fs::read_to_string(wlr_file()?).ok()?, "screencast", "chooser_cmd").map(String::from),
+        Way::Hyprland => picker(&fs::read_to_string(hyprland_file()).ok()?).map(String::from),
+    }
 }
 
 fn data_file(name: &str) -> Option<PathBuf> {
@@ -426,10 +462,49 @@ fn tell_surroundings(bus: &Connection) {
     }
 }
 
+/// The portal of Hyprland only reads its file when it starts, and may be running since before that.
+fn missed_the_change(bus: &Connection) -> bool {
+    let changed = || fs::metadata(hyprland_file()).ok()?.modified().ok();
+
+    let started = || {
+        let process = DBusProxy::new(bus).ok()?.get_connection_unix_process_id(HYPRLAND.try_into().ok()?).ok()?;
+
+        let uptime = fs::read_to_string("/proc/uptime").ok()?;
+        let age = age(&fs::read_to_string(format!("/proc/{process}/stat")).ok()?, &uptime)?;
+
+        SystemTime::now().checked_sub(age)
+    };
+
+    matches!((changed(), started()), (Some(changed), Some(started)) if started + Duration::from_secs(1) < changed)
+}
+
+/// How long a program has been running, from its line in /proc.
+fn age(stat: &str, uptime: &str) -> Option<Duration> {
+    /// Of the clock, in a second. It is the same on every computer.
+    const TICKS: f64 = 100.0;
+
+    let began: f64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    let now: f64 = uptime.split_whitespace().next()?.parse().ok()?;
+
+    Duration::try_from_secs_f64((now - began / TICKS).max(0.0)).ok()
+}
+
 /// Runs once we have our name on the bus. A portal that was started before that does not know what we
 /// can do, and never asks again.
 pub fn look_after(bus: &Connection) {
     refresh();
+
+    let standing = Sharing::read().standing.clone();
+
+    // it was set up before, so nobody has to be asked again
+    if let Standing::Ready(way) = standing
+        && chosen_command(way).is_some_and(|command| runs_another_of_us(&command))
+    {
+        set_up();
+    } else if compositor() == Compositor::Hyprland && missed_the_change(bus) {
+        portal::restart(bus, HYPRLAND);
+        portal::restart(bus, PORTAL);
+    }
 
     if Sharing::read().standing != Standing::Done || compositor() != Compositor::Niri {
         return;
@@ -499,6 +574,33 @@ mod tests {
 
         // the same name somewhere else is not it
         assert_eq!(put("[a]\nc=1\n[b]\nd=1\n", "b", "c", "2"), "[a]\nc=1\n[b]\nc=2\nd=1\n");
+    }
+
+    #[test]
+    fn another_copy_of_the_shell_is_not_this_one() {
+        let folder = env::temp_dir().join(format!("amend4-sharing-{}", std::process::id()));
+        let copy = folder.join("amend4");
+        let link = folder.join("link");
+
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&copy, "").unwrap();
+        std::os::unix::fs::symlink(restart::program(), &link).unwrap();
+
+        assert!(runs_another_of_us(&copy.to_string_lossy()));
+        assert!(runs_another_of_us(&format!("{} share", copy.display())));
+        assert!(!runs_another_of_us("hyprland-share-picker"));
+        assert!(runs_this(&format!("{} share", link.display())) && !runs_this(&copy.to_string_lossy()));
+        assert!(is_this(Path::new(&command())));
+
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_age_of_a_program_is_known() {
+        let stat = "820602 (a (strange) name) S 817 1 1 0 -1 4194560 1 0 0 0 1 1 0 0 20 0 9 0 5000 1 1";
+
+        assert_eq!(age(stat, "80.50 1.0"), Some(Duration::from_millis(30_500)));
+        assert_eq!(age("nonsense", "80.50 1.0"), None);
     }
 
     #[test]

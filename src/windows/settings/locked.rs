@@ -127,10 +127,9 @@ pub fn page(pen: Pen) -> Vec<Section> {
         section("", vec![preview(pen), places]),
         section(t("Background", "Фон"), background(pen, &config)),
         section(t("Clock", "Часы"), clock),
-        section(t("Password", "Пароль"), vec![forms, signs]),
-        section(t("Animation", "Анимация"), vec![moves]),
         section(t("Shown", "Показывать"), shown),
-        section(t("Locking", "Блокировка"), vec![after]),
+        section(t("Password", "Пароль"), vec![forms, signs]),
+        section(t("Locking", "Блокировка"), vec![after, moves]),
     ]
 }
 

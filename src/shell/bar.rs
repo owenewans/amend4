@@ -1,8 +1,8 @@
 //! The bar: what sits in it, and the six ways it can meet the edge of the screen.
 //!
-//! What belongs together is joined into one group of segments, a Material connected button group:
-//! round where the group ends, tight where it goes on. A segment lights up under the pointer,
-//! and rounds off completely while the panel it opens is there.
+//! The buttons are joined into groups, Material connected button groups: round where the group
+//! ends, tight where it goes on. A segment lights up under the pointer, and rounds off completely
+//! while the panel it opens is there.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -15,7 +15,7 @@ use amane::{
 };
 
 use super::{arrange, frame};
-use crate::config::{Bar, BarItem, BarStyle, Config, Edge, FrameColor, LayoutSign, Numerals, Settings};
+use crate::config::{Bar, BarItem, BarStyle, Config, Edge, FrameColor, Join, LayoutSign, Numerals, Settings};
 use crate::i18n::t;
 use crate::services::capture::{self, Recording, Shot};
 use crate::services::casts::Casts;
@@ -23,6 +23,7 @@ use crate::services::clock::Clock;
 use crate::services::held::held;
 use crate::services::layout::{self, Layout};
 use crate::services::network::Network;
+use crate::services::overview::Overview;
 use crate::services::player::Media;
 use crate::services::stats::Stats;
 use crate::services::todo::Todo;
@@ -30,7 +31,7 @@ use crate::services::track::{Playhead, Track, time_text};
 use crate::services::tray::{self, Tray};
 use crate::services::visualizer::Visualizer;
 use crate::services::weather::{self, Weather};
-use crate::services::windows::{Compositor, Windows, compositor};
+use crate::services::windows::{Compositor, Window, Windows, compositor};
 use crate::services::{app_icon, own_symbol, window_name, workspaces};
 use crate::panels::control;
 use crate::plugins::scene::{self, Ledge};
@@ -504,7 +505,7 @@ fn hanging(rectangle: Rectangle, edge: Edge, first: bool, last: bool) -> Rectang
     }
 }
 
-/// Items of one family that stand next to each other are joined.
+/// What kind of thing an item is.
 #[derive(Clone, Copy, PartialEq)]
 enum Family {
     Start,
@@ -533,6 +534,15 @@ fn family(item: BarItem) -> Family {
 /// The items that only tell the state of the machine. Together they are one button.
 fn is_status(item: BarItem) -> bool {
     matches!(item, BarItem::Network | BarItem::Bluetooth | BarItem::Volume | BarItem::Battery)
+}
+
+/// Whether two items are one piece when they stand next to each other.
+fn are_joined(join: Join, one: BarItem, other: BarItem) -> bool {
+    match join {
+        Join::All => true,
+        Join::Kinds => family(one) == family(other),
+        Join::Never => is_status(one) && is_status(other),
+    }
 }
 
 type Press = Box<dyn Fn(Button)>;
@@ -905,32 +915,26 @@ fn fitting(c: &Scheme, monitor: &Monitor, parts: [&[BarItem]; 3], width: f32, m:
 }
 
 fn segments(c: &Scheme, output: &str, items: &[BarItem], room: &Room) -> Groups {
-    let mut groups: Vec<Vec<Segment>> = Vec::new();
-    let mut at = 0;
+    let join = Settings::read().config.bar.join;
 
-    while at < items.len() {
-        let kind = family(items[at]);
-        let length = items[at..].iter().take_while(|item| family(**item) == kind).count();
-
+    let groups = items.chunk_by(|one, other| are_joined(join, *one, *other)).map(|group| {
         let mut segments: Vec<Segment> = Vec::new();
 
         // what tells the state of the machine is one button for as long as nothing stands between
-        for run in items[at..at + length].chunk_by(|one, other| is_status(*one) && is_status(*other)) {
+        for run in group.chunk_by(|one, other| is_status(*one) && is_status(*other)) {
             if is_status(run[0]) {
                 segments.extend(status(c, output, run));
             } else {
-                segments.extend(build(c, output, run[0], room));
+                for item in run {
+                    segments.extend(build(c, output, *item, room));
+                }
             }
         }
 
-        at += length;
+        segments
+    });
 
-        if !segments.is_empty() {
-            groups.push(segments);
-        }
-    }
-
-    groups
+    groups.filter(|segments| !segments.is_empty()).collect()
 }
 
 fn whole_of(groups: &Groups, m: &Measures) -> f32 {
@@ -1403,18 +1407,31 @@ fn spaces(c: &Scheme, output: &str) -> Option<Segment> {
     Some(segment)
 }
 
+/// The window in use. niri says that there is none while a panel of the shell has the keyboard, and
+/// everything on the bar would move each time one opens.
+fn front(windows: &Windows) -> Option<&Window> {
+    windows.focused().or_else(|| {
+        let last = windows.list.first()?;
+
+        let covered = Panels::read().covers() || Overview::read().covers();
+        let here = |workspace: &workspaces::Workspace| workspace.focused && workspace.id.to_string() == last.workspace;
+
+        (covered && workspaces::list().iter().any(here)).then_some(last)
+    })
+}
+
 /// What the window in use is called in the bar, or nothing.
 fn focused_name() -> String {
     let windows = Windows::read();
 
-    windows.focused().map(|window| window_name(&held::<amane::Apps>(), &window.app, &window.title)).unwrap_or_default()
+    front(&windows).map(|window| window_name(&held::<amane::Apps>(), &window.app, &window.title)).unwrap_or_default()
 }
 
 fn active_window(c: &Scheme, output: &str, room: &Room) -> Option<Segment> {
     let windows = Windows::read();
     let apps = held::<amane::Apps>();
 
-    let window = windows.focused()?;
+    let window = front(&windows)?;
 
     let name = window_name(&apps, &window.app, &window.title);
 
@@ -1427,7 +1444,7 @@ fn active_window(c: &Scheme, output: &str, room: &Room) -> Option<Segment> {
     let known = app_icon(&apps, &window.app).is_some() || own_symbol(&window.app).is_some();
 
     if known || room.window < 1.0 || upright() {
-        row.push(Box::new(ui::app(c, &window.app, sign())));
+        row.push(Box::new(ui::app_sign(c, &window.app, sign(), c.on_surface)));
     }
 
     let id = format!("{output} window");
@@ -1717,9 +1734,11 @@ fn tray_items(c: &Scheme, output: &str) -> Vec<Segment> {
     for item in tray.items.iter().filter(|_| open) {
         let id = format!("{output} tray {}{}", item.service, item.path);
 
+        let ink = if item.wants_attention { c.on_tertiary_container } else { c.on_surface };
+
         let picture: Box<dyn Widget> = match &item.icon {
-            Some(path) => Box::new(ui::tint::picture(c, path, sign())),
-            None => Box::new(icon(icons::APPS_OUTAGE, sign(), c.on_surface)),
+            Some(path) => Box::new(ui::tint::sign(path, sign(), ink)),
+            None => Box::new(icon(icons::APPS_OUTAGE, sign(), ink)),
         };
 
         let (item, target) = (item.clone(), String::from(output));

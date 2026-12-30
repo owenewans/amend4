@@ -16,7 +16,7 @@ use crate::state::{Panel, Panels, focused_output};
 use crate::theme::Theme;
 use crate::ui::grip::{self, Release};
 use crate::ui::motion::{STEADY, glide, glide_from};
-use crate::ui::{self, Items};
+use crate::ui::{self, Corners, Items};
 
 use super::bar;
 
@@ -150,9 +150,9 @@ impl Popups {
 const WIDTH: f32 = 400.0;
 
 /// They lie close together, and are round where the stack ends.
-const GAP: f32 = 4.0;
-const OUTER: f32 = 28.0;
-const INNER: f32 = 8.0;
+const GAP: f32 = ui::ROW_GAP;
+const OUTER: f32 = 24.0;
+const INNER: f32 = ui::INNER;
 
 /// Room beside the popups to throw them into.
 const ROOM: f32 = 180.0;
@@ -250,13 +250,10 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
 
         let (hovered, over) = (name.clone(), name.clone());
 
-        let card = Rectangle::new()
-            .width(WIDTH)
-            .height(height)
-            .radius_top_left(round)
-            .radius_top_right(round)
-            .radius_bottom_left(below)
-            .radius_bottom_right(below)
+        let corners = Corners(round, round, below, below);
+
+        let card = corners
+            .on(Rectangle::new().width(WIDTH).height(height))
             .fill(ui::surface::paint(&c, ui::lit(&name, paper, c.on_surface)))
             .border(1.0, ui::rim(&c))
             .padding(PAD)
@@ -271,7 +268,7 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
 
         let spot = place.moved(aside, down);
 
-        let card = ui::surface::mounted_between(&c, card, spot, (round, below), false)
+        let card = ui::surface::mounted_with(&c, card, spot, corners, false)
             .opacity(come * (1.0 - aside.abs() / WIDTH).clamp(0.0, 1.0).sqrt())
             .translate(aside + if stays_here { from.0 * (1.0 - come) } else { 0.0 }, from.1 * (1.0 - come));
 

@@ -722,12 +722,25 @@ fn sway_windows(node: &Json) -> HashMap<String, String> {
     below.flat_map(sway_windows).chain(own).collect()
 }
 
+fn process(connection: &Connection, name: &str) -> Option<u32> {
+    DBusProxy::new(connection).ok()?.get_connection_unix_process_id(name.try_into().ok()?).ok()
+}
+
 /// Ends the program that has this name on the bus. It is started again when somebody needs it.
 pub fn restart(connection: &Connection, name: &str) {
-    let process = || DBusProxy::new(connection).ok()?.get_connection_unix_process_id(name.try_into().ok()?).ok();
-
-    if let Some(process) = process() {
+    if let Some(process) = process(connection, name) {
         amane::output(&format!("kill {}", quote(&process.to_string())));
+
+        // one that hangs does not hear that
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(100));
+
+            if self::process(connection, name) != Some(process) {
+                return;
+            }
+        }
+
+        amane::output(&format!("kill -9 {}", quote(&process.to_string())));
     }
 }
 

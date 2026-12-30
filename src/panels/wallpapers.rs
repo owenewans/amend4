@@ -324,7 +324,7 @@ pub fn view(c: &Scheme, screen: f32, room: f32) -> Rectangle {
             } else {
                 let tiles = list.iter().map(|path| local(c, path, &current, &favourites, size)).collect();
 
-                Box::new(ui::scroll(c, "wallpapers", room, 0.0, grid(tiles, columns as usize)))
+                Box::new(ui::scroll::rounded(c, "wallpapers", room, ui::corner(), 0.0, grid(tiles, columns as usize)))
             }
         }
         Source::Online => online(c, &current, size, columns as usize, room),
@@ -361,7 +361,7 @@ fn picture(path: &PathBuf, id: &str, (width, height): (f32, f32), selected: bool
     Rectangle::new()
         .width(width)
         .height(height)
-        .radius(20.0)
+        .radius(ui::corner())
         .fill(Image::cover(still(path)).thumbnail(540, 304))
         .border(if selected { 3.0 } else { 2.0 * amount }, if selected { c.primary } else { alpha(c.primary, amount) })
 }
@@ -473,7 +473,7 @@ fn topics(c: &Scheme, chosen: &str, inside: f32) -> Row {
 fn found(c: &Scheme, found: &Online, busy: bool, selected: bool, (width, height): (f32, f32), near: bool) -> Rectangle {
     let id = format!("online {}", found.id);
 
-    let whole = || Rectangle::new().width(width).height(height).radius(20.0);
+    let whole = || Rectangle::new().width(width).height(height).radius(ui::corner());
 
     let hovered = ui::motion::hover(&id);
 
@@ -547,7 +547,7 @@ fn online(c: &Scheme, current: &str, size: (f32, f32), columns: usize, (width, h
         })
         .collect();
 
-    let list = ui::scroll(c, LIST, (width, view), 0.0, grid(tiles, columns));
+    let list = ui::scroll::rounded(c, LIST, (width, view), ui::corner(), 0.0, grid(tiles, columns));
 
     if search.message.is_empty() {
         return Box::new(list);

@@ -41,6 +41,7 @@ pub mod snapshots;
 pub mod socket;
 pub mod sound;
 pub mod stats;
+pub mod strays;
 pub mod timers;
 pub mod todo;
 pub mod toggles;
@@ -60,12 +61,9 @@ use std::env;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use amane::{Apps, Bus, DesktopApp, arguments};
-
-use crate::paths;
 
 /// Where a program is installed.
 pub fn find(program: &str) -> Option<PathBuf> {
@@ -82,51 +80,33 @@ pub fn quote(text: &str) -> String {
 }
 
 /// The icon of a program.
-///
-/// Amane only looks into folders with a list of what is in them. Flatpak has none where
-/// gtk-update-icon-cache is not installed, so its icons are looked for by their names.
 pub fn icon_of(app: &DesktopApp) -> Option<PathBuf> {
-    const AGAIN: Duration = Duration::from_secs(60);
+    app.icon_path().map(PathBuf::from)
+}
 
-    type Known = HashMap<String, (Option<PathBuf>, Instant)>;
+/// The program of an id like org.example.Program. Telegram calls itself org.telegram.desktop.
+pub fn short_id(id: &str) -> &str {
+    id.trim_end_matches(".desktop").rsplit('.').next().unwrap_or(id)
+}
 
-    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+/// Whether two ids mean the same program: "org.gnome.Nautilus" and "nautilus" do.
+pub fn same_app(first: &str, second: &str) -> bool {
+    short_id(first).to_lowercase() == short_id(second).to_lowercase()
+}
 
-    if let Some(path) = app.icon_path() {
-        return Some(path.to_path_buf());
-    }
-
-    let name = app.icon()?;
-
-    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-
-    if let Some((path, since)) = known.get(name)
-        && (path.is_some() || since.elapsed() < AGAIN)
-    {
-        return path.clone();
-    }
-
-    let sizes = ["scalable", "512x512", "256x256", "128x128", "64x64", "48x48"];
-
-    let found = paths::flatpaks()
-        .iter()
-        .flat_map(|folder| sizes.map(|size| folder.join("icons/hicolor").join(size).join("apps")))
-        .flat_map(|folder| ["svg", "png"].map(|kind| folder.join(format!("{name}.{kind}"))))
-        .find(|path| path.is_file());
-
-    known.insert(String::from(name), (found.clone(), Instant::now()));
-
-    found
+/// The icon of an installed program that is in the menus.
+pub fn menu_icon(apps: &Apps, app_id: &str) -> Option<PathBuf> {
+    find_app(apps, app_id).and_then(icon_of)
 }
 
 /// The icon of the program a window belongs to.
 pub fn app_icon(apps: &Apps, app_id: &str) -> Option<PathBuf> {
-    find_app(apps, app_id).and_then(icon_of)
+    menu_icon(apps, app_id).or_else(|| strays::find(app_id).icon)
 }
 
 /// What a program calls itself, for the id its windows carry.
 pub fn app_name(apps: &Apps, app_id: &str) -> Option<String> {
-    find_app(apps, app_id).map(|app| String::from(app.name()))
+    find_app(apps, app_id).map(|app| String::from(app.name())).or_else(|| strays::find(app_id).name)
 }
 
 /// The windows of the shell itself: an id for each, its symbol, and what it is called.
@@ -159,7 +139,20 @@ pub fn window_name(apps: &Apps, app_id: &str, title: &str) -> String {
         return String::from(title);
     }
 
-    app_name(apps, app_id).unwrap_or_else(|| String::from(app_id))
+    app_name(apps, app_id).unwrap_or_else(|| {
+        let nameless = app_id.is_empty() || app_id.starts_with(STEAM);
+
+        String::from(if nameless && !title.is_empty() { title } else { app_id })
+    })
+}
+
+/// How the windows of games from Steam begin, before the number of the game. Its icon has the same
+/// number, and so does the entry in the menus, if there is one.
+const STEAM: &str = "steam_app_";
+
+/// The name of the icon of a game from Steam.
+pub fn game_icon(app_id: &str) -> Option<String> {
+    app_id.strip_prefix(STEAM).map(|number| format!("steam_icon_{number}"))
 }
 
 /// The words every installed program answers to, and what was found with them. The dock and the
@@ -168,9 +161,18 @@ struct Index {
     /// Where the list was that this was made from. A new list is somewhere else.
     list: (*const DesktopApp, usize),
     since: Instant,
-    /// The place in the list, and in small letters the icon, the program and the name.
-    words: Vec<(usize, [String; 3])>,
+    /// The place in the list, and in small letters what it answers to.
+    words: Vec<(usize, Words)>,
     found: HashMap<String, Option<usize>>,
+}
+
+#[derive(Default)]
+struct Words {
+    id: String,
+    class: String,
+    icon: String,
+    program: String,
+    name: String,
 }
 
 impl Index {
@@ -188,7 +190,17 @@ impl Index {
             .iter()
             .enumerate()
             .filter(|(_, app)| icon_of(app).is_some())
-            .map(|(index, app)| (index, [app.icon().unwrap_or("").to_lowercase(), program(app.exec()), app.name().to_lowercase()]))
+            .map(|(index, app)| {
+                let words = Words {
+                    id: app.id().to_lowercase(),
+                    class: app.class().unwrap_or("").to_lowercase(),
+                    icon: app.icon().unwrap_or("").to_lowercase(),
+                    program: program(app.exec()),
+                    name: app.name().to_lowercase(),
+                };
+
+                (index, words)
+            })
             .collect();
 
         Self { list: (apps.as_ptr(), apps.len()), since: Instant::now(), words, found: HashMap::new() }
@@ -212,35 +224,37 @@ impl Index {
 }
 
 /// The program that answers best to a name.
-fn best(words: &[(usize, [String; 3])], app_id: &str) -> Option<usize> {
-    let wanted = app_id.to_lowercase();
+fn best(words: &[(usize, Words)], app_id: &str) -> Option<usize> {
+    let wanted = game_icon(app_id).unwrap_or_else(|| app_id.to_lowercase());
 
     if wanted.is_empty() {
         return None;
     }
 
     // com.example.Editor also answers to "editor"
-    let short = wanted.rsplit('.').next().unwrap_or(&wanted);
+    let short = short_id(&wanted);
 
-    let rank = |[icon, program, name]: &[String; 3]| match () {
+    let rank = |Words { id, class, icon, program, name }: &Words| match () {
+        () if *class == wanted => 7,
+        () if *id == wanted => 6,
         () if *icon == wanted => 5,
         () if *program == wanted => 4,
         () if *name == wanted => 3,
-        () if icon == short || program == short => 2,
+        () if icon == short || program == short || short_id(id) == short => 2,
         () if name == short => 1,
         () => 0,
     };
 
     words
         .iter()
-        .map(|(index, words)| (rank(words), words[2].len(), *index))
+        .map(|(index, words)| (rank(words), words.name.len(), *index))
         .filter(|(rank, ..)| *rank > 0)
         // foot and "Foot Server" run the same program; the plain one has the shorter name
         .max_by_key(|(rank, long, _)| (*rank, std::cmp::Reverse(*long)))
         .map(|(.., index)| index)
 }
 
-fn find_app<'a>(apps: &'a Apps, app_id: &str) -> Option<&'a DesktopApp> {
+pub fn find_app<'a>(apps: &'a Apps, app_id: &str) -> Option<&'a DesktopApp> {
     thread_local! {
         static INDEX: RefCell<Option<Index>> = const { RefCell::new(None) };
     }
@@ -323,18 +337,35 @@ pub fn describe_notifications() {
 mod tests {
     #[test]
     fn a_window_finds_its_program() {
-        let words = |icon: &str, program: &str, name: &str| [icon, program, name].map(String::from);
+        let words = |icon: &str, program: &str, name: &str| {
+            let [icon, program, name] = [icon, program, name].map(String::from);
+
+            super::Words { icon, program, name, ..super::Words::default() }
+        };
 
         let known = [
             (0, words("foot", "footclient", "foot client")),
             (2, words("foot", "foot", "foot")),
             (3, words("org.example.editor", "gedit", "text editor")),
             (7, words("browser", "chrome", "web")),
+            (8, super::Words { id: String::from("chrome-abc-default"), class: String::from("crx_abc"), ..words("abc", "chrome", "a page") }),
+            (9, super::Words { id: String::from("telegram"), ..words("chat", "chat-program", "messages") }),
+            (12, words("steam_icon_620", "steam", "a game")),
         ];
 
-        let found = ["foot", "Foot", "org.example.Editor", "com.other.gedit", "Web", "nothing", ""].map(|name| super::best(&known, name));
+        let found = |name: &str| super::best(&known, name);
 
-        assert_eq!(found, [Some(2), Some(2), Some(3), Some(3), Some(7), None, None]);
+        assert_eq!(["foot", "Foot", "org.example.Editor", "com.other.gedit"].map(found), [Some(2), Some(2), Some(3), Some(3)]);
+        assert_eq!(["Web", "chrome", "chrome-abc-Default", "crx_abc"].map(found), [Some(7), Some(7), Some(8), Some(8)]);
+        assert_eq!(["org.telegram.desktop", "steam_app_620", "steam_app_621"].map(found), [Some(9), Some(12), None]);
+        assert_eq!(["nothing", ""].map(found), [None, None]);
+    }
+
+    #[test]
+    fn ids_of_the_same_program_are_the_same() {
+        assert!(super::same_app("org.gnome.Nautilus", "nautilus"));
+        assert!(super::same_app("org.telegram.desktop", "Telegram"));
+        assert!(!super::same_app("org.telegram.desktop", "org.example.desktop"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-.TH AMEND4-PLUGINS 5 2026-12-29 "amend4 0.1.0"
+.TH AMEND4-PLUGINS 5 2026-12-30 "amend4 0.1.0"
 .SH NAME
 amend4-plugins \- Lua plugins for amend4
 .SH SYNOPSIS
@@ -8,8 +8,9 @@ amend4-plugins \- Lua plugins for amend4
 .SH DESCRIPTION
 A plugin is a Lua 5.4 script.
 It can put items on the bar, open a panel under them, put widgets on the desktop, draw over the whole screen, add results to the launcher, have settings and answer commands.
-Seven come with the shell, and the Plugins page of the settings adds them to the folder:
-.BR 2fa ", " amneziawg ", " newyear ", " pomodoro ", " snow ", " ssh " and " updates .
+Five come with the shell, and the Plugins page of the settings adds them to the folder:
+.BR 2fa ", " amneziawg ", " newyear ", " pomodoro " and " updates .
+A newer shell brings newer ones, and those in the folder are replaced along with it unless they were changed.
 .PP
 The folder is watched: a plugin starts when its file appears and starts again when the file is saved.
 A plugin in a folder of its own can load its other files with
@@ -211,6 +212,13 @@ and
 are left out, so
 .B condition and piece
 works.
+.PP
+Entries, fields, cards, buttons and switches with a text have a ground of their own.
+In a column those that follow each other are joined into one group, and a button is as wide as the column, unless that is aligned to the middle or to the end.
+A row of nothing else is one piece that is cut into parts of the same height, where a button that is only an icon is a square.
+A
+.I gap
+keeps them apart, and so does any other piece between them.
 .TP
 .BR ui.column ", " ui.row ", " ui.card
 .IR gap ", " align " (" start ", " center ", " end ,
@@ -235,18 +243,30 @@ to have them written in one instead.
 .IR path ", " width ", " height .
 .TP
 .B ui.button
-.IR text ", " icon ", " style " (" filled ", " plain "), " size " for one that is only an icon, " on_click .
+.IR text ", " icon ", " style " (" filled ", " quiet ", " plain "), " size " for one that is only an icon, " on_click .
+One that is
+.I quiet
+has the ground of an entry, and one that is
+.I plain
+or has a size is not joined to anything.
 .TP
 .B ui.entry
 A line of a list:
-.IR text ", " detail ", " icon ", " on_click .
+.IR text ", " detail ", " icon ", " color ", " on_click .
+.I app
+is the name of a program, whose icon stands in front, or the first letter of the name where there is no such program.
+.I on
+marks the entry as chosen, and a
+.I value
+from 0 to 1 fills its ground that far.
 Pieces inside it stand at its end, and those with
 .B hover = true
 only come while the pointer is on the entry.
 .TP
 .B ui.switch
 .IR text ", " on ", " on_change(on) .
-Without a text it takes no more room than the switch, for the end of an entry.
+With a text it is a line that can be pressed anywhere.
+Without one it takes no more room than the switch, for the end of an entry.
 .TP
 .B ui.slider
 .IR value " from 0 to 1, " on_change(value) .

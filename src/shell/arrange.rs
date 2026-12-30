@@ -17,7 +17,7 @@ use crate::state::{Panels, focused_output};
 use crate::theme::{Scheme, Theme, alpha, mix};
 use crate::ui::grip::{self, Release};
 use crate::ui::motion::{self, QUICK, STEADY, glide, spring};
-use crate::ui::{self, BODY, Items, Look, at, height_of, icon, lit, strong, width_of};
+use crate::ui::{self, BODY, Ends, Items, at, height_of, icon, lit, strong, width_of};
 
 /// Between the items on the bar.
 const GAP: f32 = 6.0;
@@ -29,7 +29,7 @@ const PAD: f32 = 4.0;
 /// The shelf.
 const SHELF: f32 = 760.0;
 const CHIP: f32 = 40.0;
-const EDGE: f32 = 16.0;
+const EDGE: f32 = 12.0;
 
 pub struct Arranging {
     /// The monitor whose bar it is.
@@ -300,23 +300,32 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         x += wide + 8.0;
     }
 
-    let buttons = Row::new(vec![
-        Box::new(ui::button(&c, "arrange reset", None, t("Reset", "Сбросить"), Look::Plain, || {
-            Settings::change(|config| {
-                let usual = Bar::default();
+    let button = |id: &str, place: usize, label: &str, (fill, ink): (Color, Color), action: fn()| {
+        let label = strong(label, BODY, ink);
+        let wide = width_of(&label) + 36.0;
 
-                (config.bar.left, config.bar.center, config.bar.right) = (usual.left, usual.center, usual.right);
-            });
-        })) as Box<dyn Widget>,
-        Box::new(ui::button(&c, "arrange done", None, t("Done", "Готово"), Look::Filled, || set(false))),
+        Box::new(ui::piece(id, (wide, CHIP), Ends::ALL.beside(place, 2), (fill, ink), label, action)) as Box<dyn Widget>
+    };
+
+    let reset = || {
+        Settings::change(|config| {
+            let usual = Bar::default();
+
+            (config.bar.left, config.bar.center, config.bar.right) = (usual.left, usual.center, usual.right);
+        });
+    };
+
+    let buttons = Row::new(vec![
+        button("arrange reset", 0, t("Reset", "Сбросить"), (c.secondary_container, c.on_secondary_container), reset),
+        button("arrange done", 1, t("Done", "Готово"), (c.primary, c.on_primary), || set(false)),
     ])
-    .gap(8.0);
+    .gap(ui::ROW_GAP);
 
     let buttons_width = width_of(&buttons);
 
     // the buttons stand beside the last chips, or below them when there is no room
     if x + 16.0 + buttons_width > inside {
-        y += CHIP + 12.0;
+        y += CHIP + 8.0;
     }
 
     let shelf_height = glide("arrange shelf", EDGE * 2.0 + y + CHIP, STEADY);
@@ -406,8 +415,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let shelf = Rectangle::new()
         .width(inside + EDGE * 2.0)
         .height(shelf_height)
-        .radius(28.0)
-        .fill(mix(c.surface_container_low, c.primary_container, shelf_light * 0.6))
+        .radius(ui::SHEET)
+        .fill(mix(c.surface_container, c.primary_container, shelf_light * 0.6))
         .shadow(Shadow::drop(Color::BLACK).opacity(0.35).blur(24.0).offset(0.0, 6.0))
         .opacity(shown);
 
@@ -415,8 +424,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     layers.push(Box::new(at(
         shelf_x + inside + EDGE - buttons_width,
-        shelf_y + shelf_height - EDGE - ui::BUTTON,
-        Rectangle::new().width(buttons_width).height(ui::BUTTON).opacity(shown).child(buttons),
+        shelf_y + shelf_height - EDGE - CHIP,
+        Rectangle::new().width(buttons_width).height(CHIP).opacity(shown).child(buttons),
     )));
 
     // every item goes to its place, and the one in hand follows the pointer
@@ -557,7 +566,7 @@ fn chip(c: &Scheme, item: BarItem, id: &str, width: f32, lifted: bool) -> Rectan
     let chip = Rectangle::new()
         .width(width)
         .height(CHIP)
-        .radius(if lifted { CHIP / 2.0 } else { 14.0 })
+        .radius(if lifted { CHIP / 2.0 } else { ui::corner() })
         .fill(lit(id, fill, ink))
         .padding(Padding { left: 14.0, right: 14.0, ..Default::default() })
         .align_child(Start, Center)

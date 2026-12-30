@@ -48,6 +48,8 @@ pub struct Node {
     pub text: String,
     pub detail: String,
     pub icon: Icon,
+    /// The program whose icon stands in front of an entry.
+    pub app: String,
     pub id: String,
     pub style: String,
     pub color: String,
@@ -134,6 +136,7 @@ fn piece(value: &Value, folder: &Path, actions: &mut Vec<Function>, depth: usize
 
     node.text = text("text")?;
     node.detail = text("detail")?;
+    node.app = text("app")?;
     node.id = text("id")?;
     node.style = text("style")?;
     node.color = text("color")?;
@@ -220,6 +223,7 @@ fn blank(kind: Kind) -> Node {
         text: String::new(),
         detail: String::new(),
         icon: Icon::None,
+        app: String::new(),
         id: String::new(),
         style: String::new(),
         color: String::new(),

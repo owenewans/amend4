@@ -21,3 +21,5 @@ What amend4 changed
 - a window that is out of sight for a while gives its memory back
 - a service says with `follows` and `next` what it waits for, and a thread can wait for services with a `Watch`, instead of looking again and again
 - large fonts of the system stay on disk, and only what is drawn of them is read
+- a program tells the id of its file and the app id of its windows, `Apps::find` also finds one that is in no menu, and `Apps::find_icon` any icon by its name
+- icons are also found in themes without an index.theme, like the ones in `~/.local/share/icons`

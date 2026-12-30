@@ -169,13 +169,11 @@ pub fn folder_text() -> String {
 }
 
 /// Plugins that come along: the name, the icon, the title and the code.
-pub const EXAMPLES: [(&str, &str, &str, &str); 7] = [
-    ("2fa", icons::PASSWORD_2, "2FA", include_str!("../../plugins/2fa.lua")),
+pub const EXAMPLES: [(&str, &str, &str, &str); 5] = [
+    ("2fa", icons::ENCRYPTED, "2FA", include_str!("../../plugins/2fa.lua")),
     ("amneziawg", icons::VPN_KEY, "AmneziaWG", include_str!("../../plugins/amneziawg.lua")),
     ("newyear", icons::CELEBRATION, "New Year", include_str!("../../plugins/newyear.lua")),
     ("pomodoro", icons::TIMER, "Pomodoro", include_str!("../../plugins/pomodoro.lua")),
-    ("snow", icons::AC_UNIT, "Snow", include_str!("../../plugins/snow.lua")),
-    ("ssh", icons::TERMINAL, "SSH", include_str!("../../plugins/ssh.lua")),
     ("updates", icons::UPDATE, "Updates", include_str!("../../plugins/updates.lua")),
 ];
 
@@ -199,7 +197,15 @@ pub fn add(name: &str) {
 }
 
 /// What the plugins that come along were in earlier versions, by the sums of their code.
-const EARLIER: [(&str, u64); 1] = [("newyear", 0xc89072543cf77d31)];
+const EARLIER: [(&str, u64); 7] = [
+    ("2fa", 0x2e3b45a1c7c8002b),
+    ("amneziawg", 0x1868fdaa84e5279d),
+    ("amneziawg", 0xe6895f230536383b),
+    ("newyear", 0x616a0a9bbd6da8a2),
+    ("newyear", 0xc89072543cf77d31),
+    ("pomodoro", 0x9e309158868c914d),
+    ("updates", 0xe662c692151f4e9b),
+];
 
 /// A sum that tells one text from another (FNV-1a).
 fn sum(text: &str) -> u64 {

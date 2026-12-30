@@ -15,16 +15,18 @@ use libpulse_binding::stream::{FlagSet, SeekMode, State, Stream};
 use libpulse_binding::time::MicroSeconds;
 
 use crate::config::{Settings, Sound};
+use crate::i18n::t;
 
 use super::held::{held, shared};
 
 const RATE: u32 = 48_000;
 
-/// How loud the loudest moment is, where 1 is all there is.
-const PEAK: f32 = 0.4;
+/// How loud a sound is while it is at its loudest, and what no moment of it goes over. 1 is all there is.
+const LOUD: f32 = 0.12;
+const PEAK: f32 = 0.6;
 
 /// Programs that make a sound of their own, as amane does not tell them that the shell makes one.
-const LOUD: [&str; 5] = ["telegram", "64gram", "ayugram", "discord", "vesktop"];
+const RINGING: [&str; 5] = ["telegram", "64gram", "ayugram", "discord", "vesktop"];
 
 /// How many sounds are being played.
 static PLAYING: AtomicUsize = AtomicUsize::new(0);
@@ -76,7 +78,7 @@ fn is_heard(arguments: &[Value]) -> bool {
 fn is_loud(program: &str) -> bool {
     let program = program.to_lowercase();
 
-    LOUD.iter().any(|name| program.contains(name))
+    RINGING.iter().any(|name| program.contains(name))
 }
 
 /// Unimportant ones only show up, and the urgent ones are never held back.
@@ -84,26 +86,36 @@ fn rings(urgency: f64, quiet: bool) -> bool {
     urgency >= 2.0 || (urgency >= 1.0 && !quiet)
 }
 
+/// The sounds there are, as the settings call them.
+pub fn names() -> [(Sound, &'static str); 8] {
+    [
+        (Sound::Off, t("Off", "Нет")),
+        (Sound::Bloom, t("Bloom", "Бутон")),
+        (Sound::Chime, t("Chime", "Перезвон")),
+        (Sound::Kalimba, t("Kalimba", "Калимба")),
+        (Sound::Wood, t("Wood", "Дерево")),
+        (Sound::Glass, t("Glass", "Стекло")),
+        (Sound::Pop, t("Drop", "Капля")),
+        (Sound::Knock, t("Knock", "Стук")),
+    ]
+}
+
 pub fn play(sound: Sound) {
-    start(match sound {
-        Sound::Off => return,
-        Sound::Pop => pop(),
-        Sound::Chime => chime(),
-        Sound::Glass => glass(),
-        Sound::Wood => wood(),
-    });
+    if sound != Sound::Off {
+        start(move || made(sound));
+    }
 }
 
 /// For a timer that is over. It is heard whatever the settings for notifications are.
 pub fn alarm() {
-    start(ringing());
+    start(ringing);
 }
 
-fn start(samples: Vec<f32>) {
+fn start(make: impl FnOnce() -> Vec<f32> + Send + 'static) {
     std::thread::spawn(move || {
         PLAYING.fetch_add(1, Ordering::Relaxed);
 
-        let _ = send(&samples);
+        let _ = send(&make());
 
         PLAYING.fetch_sub(1, Ordering::Relaxed);
     });
@@ -113,7 +125,7 @@ fn start(samples: Vec<f32>) {
 fn send(samples: &[f32]) -> Option<()> {
     const PATIENCE: Duration = Duration::from_secs(3);
 
-    let end = Instant::now() + PATIENCE + Duration::from_secs_f32(samples.len() as f32 / RATE as f32);
+    let end = Instant::now() + PATIENCE + Duration::from_secs_f32(samples.len() as f32 / (RATE * 2) as f32);
 
     let mut mainloop = Mainloop::new()?;
 
@@ -140,7 +152,7 @@ fn send(samples: &[f32]) -> Option<()> {
         }
     }
 
-    let spec = Spec { format: Format::FLOAT32NE, channels: 1, rate: RATE };
+    let spec = Spec { format: Format::FLOAT32NE, channels: 2, rate: RATE };
 
     let mut stream = Stream::new_with_proplist(&mut context, "notification", &spec, None, &mut about)?;
 
@@ -171,35 +183,68 @@ fn send(samples: &[f32]) -> Option<()> {
 /// seconds there is a third of it left.
 type Partial = (f32, f32, f32);
 
-/// One struck tone, `at` seconds after the start.
+/// Something that is struck.
+struct Voice {
+    partials: &'static [Partial],
+    /// Seconds until a tone is at its loudest. What starts slower sounds softer.
+    rise: f32,
+    /// How loud the mallet itself is.
+    knock: f32,
+    /// How far the two halves of a tone are apart in Hz, which makes it shimmer.
+    beat: f32,
+}
+
+const BELL: Voice = Voice { partials: &[(1.0, 1.0, 0.42), (2.0, 0.16, 0.22), (3.0, 0.05, 0.1), (4.2, 0.03, 0.05)], rise: 0.004, knock: 0.03, beat: 0.7 };
+
+/// The tines of a kalimba, which have a short overtone that belongs to no chord.
+const TINE: Voice = Voice { partials: &[(1.0, 1.0, 0.34), (2.0, 0.1, 0.2), (5.9, 0.07, 0.03)], rise: 0.0025, knock: 0.16, beat: 0.4 };
+
+/// The bars of a marimba are cut so that their overtone is two octaves up.
+const BAR: Voice = Voice { partials: &[(1.0, 1.0, 0.17), (4.0, 0.2, 0.045), (9.8, 0.05, 0.012)], rise: 0.0025, knock: 0.24, beat: 0.0 };
+
+const GLASS: Voice = Voice { partials: &[(1.0, 1.0, 0.75), (2.32, 0.13, 0.3), (4.25, 0.045, 0.1)], rise: 0.012, knock: 0.0, beat: 1.3 };
+
+/// No more than a breath of a tone, to lie under the others.
+const AIR: Voice = Voice { partials: &[(1.0, 1.0, 0.4), (2.0, 0.12, 0.3)], rise: 0.09, knock: 0.0, beat: 0.9 };
+
+/// One tone, so many seconds after the start, heard from the left at -1 and from the right at 1.
 struct Tone {
     at: f32,
     pitch: f32,
     loud: f32,
-    partials: &'static [Partial],
+    side: f32,
+    voice: &'static Voice,
 }
 
-const BELL: &[Partial] = &[(1.0, 1.0, 0.24), (2.0, 0.22, 0.14), (3.0, 0.07, 0.08)];
-const GLASS: &[Partial] = &[(1.0, 1.0, 0.3), (2.76, 0.3, 0.16), (5.4, 0.12, 0.07)];
-const BAR: &[Partial] = &[(1.0, 1.0, 0.13), (3.93, 0.28, 0.035), (9.2, 0.08, 0.012)];
-
-fn chime() -> Vec<f32> {
-    mix(&[
-        Tone { at: 0.0, pitch: 783.99, loud: 0.8, partials: BELL },
-        Tone { at: 0.11, pitch: 1174.66, loud: 1.0, partials: BELL },
-    ])
+fn tone(voice: &'static Voice, at: f32, pitch: f32, loud: f32, side: f32) -> Tone {
+    Tone { at, pitch, loud, side, voice }
 }
 
-fn glass() -> Vec<f32> {
-    mix(&[Tone { at: 0.0, pitch: 1318.51, loud: 1.0, partials: GLASS }])
-}
-
-fn wood() -> Vec<f32> {
-    mix(&[
-        Tone { at: 0.0, pitch: 523.25, loud: 0.8, partials: BAR },
-        Tone { at: 0.09, pitch: 659.26, loud: 0.9, partials: BAR },
-        Tone { at: 0.18, pitch: 783.99, loud: 1.0, partials: BAR },
-    ])
+fn made(sound: Sound) -> Vec<f32> {
+    match sound {
+        Sound::Off => Vec::new(),
+        Sound::Bloom => mixed(0.3, &[
+            tone(&AIR, 0.0, 329.63, 0.35, 0.0),
+            tone(&BELL, 0.0, 659.26, 0.75, -0.35),
+            tone(&BELL, 0.1, 987.77, 0.85, 0.3),
+            tone(&BELL, 0.22, 1318.51, 0.6, -0.1),
+        ]),
+        Sound::Chime => mixed(0.28, &[tone(&BELL, 0.0, 783.99, 0.8, -0.3), tone(&BELL, 0.13, 1174.66, 1.0, 0.3)]),
+        Sound::Kalimba => mixed(0.2, &[
+            tone(&TINE, 0.0, 587.33, 0.9, -0.3),
+            tone(&TINE, 0.1, 880.0, 0.8, 0.35),
+            tone(&TINE, 0.2, 739.99, 0.75, -0.1),
+            tone(&TINE, 0.34, 1174.66, 0.9, 0.15),
+        ]),
+        Sound::Wood => mixed(0.16, &[
+            tone(&BAR, 0.0, 523.25, 0.8, -0.35),
+            tone(&BAR, 0.09, 659.26, 0.9, 0.0),
+            tone(&BAR, 0.18, 783.99, 1.0, 0.35),
+        ]),
+        Sound::Glass => mixed(0.32, &[tone(&GLASS, 0.0, 987.77, 1.0, -0.15), tone(&GLASS, 0.02, 1479.98, 0.45, 0.25)]),
+        Sound::Pop => drops(),
+        Sound::Knock => mixed(0.14, &[tone(&BAR, 0.0, 246.94, 0.8, -0.2), tone(&BAR, 0.12, 329.63, 1.0, 0.2)]),
+    }
 }
 
 fn ringing() -> Vec<f32> {
@@ -208,92 +253,276 @@ fn ringing() -> Vec<f32> {
 
     let tones: Vec<Tone> = (0..TIMES)
         .flat_map(|time| {
-            [(0.0, 880.0), (0.13, 1108.73), (0.26, 1318.51)].map(|(at, pitch)| Tone {
-                at: f32::from(time) * EVERY + at,
-                pitch,
-                loud: 1.0,
-                partials: BELL,
-            })
+            let start = f32::from(time) * EVERY;
+
+            [(0.0, 880.0, -0.3), (0.13, 1108.73, 0.0), (0.26, 1318.51, 0.3)].map(|(at, pitch, side)| tone(&BELL, start + at, pitch, 1.0, side))
         })
         .collect();
 
-    mix(&tones)
+    mixed(0.25, &tones)
 }
 
-/// A drop: one tone that quickly slides up.
-fn pop() -> Vec<f32> {
-    const LONG: f32 = 0.22;
-    const LOW: f32 = 380.0;
-    const HIGH: f32 = 980.0;
+/// Both sides of a sound.
+type Sides = [Vec<f32>; 2];
 
-    let mut turn = 0.0;
+fn silence(seconds: f32) -> Sides {
+    let long = (seconds * RATE as f32) as usize;
 
-    let samples = (0..(LONG * RATE as f32) as usize)
-        .map(|index| {
-            let time = index as f32 / RATE as f32;
-
-            turn += (HIGH - (HIGH - LOW) * (-time / 0.03).exp()) / RATE as f32;
-
-            (turn * TAU).sin() * struck(time) * (-time / 0.045).exp()
-        })
-        .collect();
-
-    leveled(samples)
+    [vec![0.0; long], vec![0.0; long]]
 }
 
-/// A tone starts within milliseconds, but not at once, which would click.
-fn struck(time: f32) -> f32 {
-    (time / 0.003).min(1.0)
+/// How loud it is on both sides.
+fn panned(side: f32) -> [f32; 2] {
+    let turn = (side + 1.0) * TAU / 16.0;
+
+    [turn.cos(), turn.sin()]
 }
 
-fn mix(tones: &[Tone]) -> Vec<f32> {
+/// The tones in a room, which gives back this much of them.
+fn mixed(room: f32, tones: &[Tone]) -> Vec<f32> {
     // by then a tone is a thousand times quieter
     const GONE: f32 = 7.0;
 
-    let ends = tones.iter().flat_map(|tone| tone.partials.iter().map(|(.., fades)| tone.at + fades * GONE));
+    let ends = tones.iter().flat_map(|tone| tone.voice.partials.iter().map(|(.., fades)| tone.at + tone.voice.rise + fades * GONE));
 
-    let mut samples = vec![0.0; (ends.fold(0.0, f32::max) * RATE as f32) as usize];
+    let mut sides = silence(ends.fold(0.0, f32::max));
 
-    for tone in tones {
-        for (index, sample) in samples.iter_mut().skip((tone.at * RATE as f32) as usize).enumerate() {
-            let time = index as f32 / RATE as f32;
+    // where in its turn each part begins does not matter, but it has to be the same every time
+    let mut chance = Chance(1);
 
-            let sum: f32 = tone
+    for Tone { at, pitch, loud, side, voice } in tones {
+        let shares = panned(*side);
+
+        let mut thud = 0.0;
+
+        for index in (at * RATE as f32) as usize..sides[0].len() {
+            let time = index as f32 / RATE as f32 - at;
+
+            let sum: f32 = voice
                 .partials
                 .iter()
-                .map(|(ratio, loud, fades)| (time * tone.pitch * ratio % 1.0 * TAU).sin() * loud * (-time / fades).exp())
+                .map(|(ratio, part, fades)| {
+                    let wave = |hertz: f32| (time * hertz % 1.0 * TAU).sin();
+
+                    let (low, high) = (pitch * ratio - voice.beat / 2.0, pitch * ratio + voice.beat / 2.0);
+
+                    (wave(low) + wave(high)) / 2.0 * part * (-time / fades).exp()
+                })
                 .sum();
 
-            *sample += sum * tone.loud * struck(time);
+            // the mallet is a short dull noise
+            if voice.knock > 0.0 && time < 0.04 {
+                thud += (chance.next() - thud) * 0.16;
+            } else {
+                thud = 0.0;
+            }
+
+            let sample = (sum + thud * voice.knock * 4.0 * (-time / 0.006).exp()) * loud * risen(time, voice.rise);
+
+            for (side, share) in sides.iter_mut().zip(shares) {
+                side[index] += sample * share;
+            }
         }
     }
 
-    leveled(samples)
+    finished(echoed(sides, room))
 }
 
-fn leveled(mut samples: Vec<f32>) -> Vec<f32> {
-    let most = samples.iter().fold(0.0_f32, |most, sample| most.max(sample.abs())).max(f32::EPSILON);
+/// Two bubbles in water. A bubble gets higher while it goes away.
+fn drops() -> Vec<f32> {
+    let mut sides = silence(0.5);
 
-    for sample in &mut samples {
-        *sample *= PEAK / most;
+    for (at, low, climbs, fades, loud, side) in [(0.0, 540.0, 9.0, 0.045, 1.0, -0.25), (0.105, 860.0, 7.0, 0.038, 0.7, 0.3)] {
+        let shares = panned(side);
+
+        let mut turn = 0.0;
+
+        for index in (at * RATE as f32) as usize..sides[0].len() {
+            let time = index as f32 / RATE as f32 - at;
+
+            // it stops climbing when there is nothing left of it
+            turn += low * (1.0 + climbs * time.min(0.16)) / RATE as f32;
+
+            let sample = ((turn * TAU).sin() + 0.12 * (turn * 2.0 * TAU).sin()) * loud * risen(time, 0.005) * (-time / fades).exp();
+
+            for (side, share) in sides.iter_mut().zip(shares) {
+                side[index] += sample * share;
+            }
+        }
     }
 
-    samples
+    finished(echoed(sides, 0.3))
+}
+
+/// A tone that began at full strength would click.
+fn risen(time: f32, rise: f32) -> f32 {
+    let part = (time / rise).clamp(0.0, 1.0);
+
+    part * part * (3.0 - 2.0 * part)
+}
+
+/// Even noise from -1 to 1.
+struct Chance(u32);
+
+impl Chance {
+    fn next(&mut self) -> f32 {
+        // xorshift
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+
+        self.0 as f32 / u32::MAX as f32 * 2.0 - 1.0
+    }
+}
+
+/// Puts a sound into a small room, after Schroeder: walls that give it back again and again, each
+/// time duller, and two steps that blur what they give back.
+fn echoed(dry: Sides, much: f32) -> Sides {
+    /// Seconds until the room is silent again, and until it answers at all.
+    const TAIL: f32 = 0.75;
+    const FIRST: f32 = 0.011;
+
+    const WALLS: [f32; 4] = [0.0297, 0.0371, 0.0411, 0.0437];
+    const BLURS: [f32; 2] = [0.005, 0.0017];
+
+    let samples = |seconds: f32| (seconds * RATE as f32) as usize;
+
+    let long = dry[0].len() + samples(TAIL);
+
+    let from = |index: usize| {
+        index.checked_sub(samples(FIRST)).and_then(|index| Some((dry[0].get(index)? + dry[1].get(index)?) / 2.0)).unwrap_or(0.0)
+    };
+
+    // the walls are a little further on one side, so the two do not hear the same
+    [0.0, 0.0007].map(|further| {
+        let mut wet = vec![0.0; long];
+
+        for wall in WALLS {
+            let wall = wall + further;
+
+            let back = 0.001_f32.powf(wall / TAIL);
+
+            let mut line = vec![0.0; samples(wall)];
+            let mut dull = 0.0;
+
+            for (index, wet) in wet.iter_mut().enumerate() {
+                let place = index % line.len();
+                let heard = line[place];
+
+                dull += (heard - dull) * 0.55;
+                line[place] = from(index) + dull * back;
+
+                *wet += heard / WALLS.len() as f32;
+            }
+        }
+
+        for blur in BLURS {
+            const KEPT: f32 = 0.6;
+
+            let mut line = vec![0.0; samples(blur + further / 4.0)];
+
+            for (index, wet) in wet.iter_mut().enumerate() {
+                let place = index % line.len();
+                let heard = line[place];
+
+                line[place] = *wet + heard * KEPT;
+                *wet = heard - *wet * KEPT;
+            }
+        }
+
+        wet
+    })
+    .into_iter()
+    .zip(dry)
+    .map(|(wet, dry)| wet.into_iter().enumerate().map(|(index, wet)| wet * much * 2.0 + dry.get(index).copied().unwrap_or(0.0)).collect())
+    .collect::<Vec<Vec<f32>>>()
+    .try_into()
+    .unwrap_or_else(|_| silence(0.0))
+}
+
+/// As loud as the others, whatever it is made of, with both sides in turns as the server wants them.
+fn finished(sides: Sides) -> Vec<f32> {
+    /// What the ear puts together into one loudness, in seconds.
+    const HEARD: f32 = 0.06;
+
+    /// Low tones seem quieter than they are.
+    const LOW: f32 = 500.0;
+
+    let window = (HEARD * RATE as f32) as usize;
+    let less = 1.0 - (-TAU * LOW / RATE as f32).exp();
+
+    let mut low = [0.0; 2];
+    let mut strengths = Vec::new();
+
+    for (index, (left, right)) in sides[0].iter().zip(&sides[1]).enumerate() {
+        if index % window == 0 {
+            strengths.push(0.0);
+        }
+
+        for (low, sample) in low.iter_mut().zip([left, right]) {
+            *low += (sample - *low) * less;
+
+            if let Some(strength) = strengths.last_mut() {
+                *strength += (sample - *low).powi(2) / (window * 2) as f32;
+            }
+        }
+    }
+
+    let loudest = strengths.into_iter().fold(0.0_f32, f32::max).sqrt().max(f32::EPSILON);
+    let most = sides.iter().flatten().fold(0.0_f32, |most, sample| most.max(sample.abs())).max(f32::EPSILON);
+
+    let gain = (LOUD / loudest).min(PEAK / most);
+
+    // the very end is let down to nothing
+    let (long, end) = (sides[0].len(), (0.05 * RATE as f32) as usize);
+
+    let [left, right] = sides;
+
+    left.into_iter()
+        .zip(right)
+        .enumerate()
+        .flat_map(|(index, (left, right))| {
+            let gain = gain * ((long - index) as f32 / end as f32).min(1.0);
+
+            [left * gain, right * gain]
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn all() -> Vec<(String, Vec<f32>)> {
+        let sounds = names().into_iter().filter(|(sound, _)| *sound != Sound::Off).map(|(sound, _)| (format!("{sound:?}"), made(sound)));
+
+        sounds.chain([(String::from("alarm"), ringing())]).collect()
+    }
+
     #[test]
     fn sounds_start_and_end_quietly() {
-        for (name, samples) in [("pop", pop()), ("chime", chime()), ("glass", glass()), ("wood", wood()), ("alarm", ringing())] {
+        for (name, samples) in all() {
             let most = samples.iter().fold(0.0_f32, |most, sample| most.max(sample.abs()));
 
-            assert!((most - PEAK).abs() < 1e-4, "{name} is {most} loud");
-            assert!(samples[0].abs() < 1e-3, "{name} starts with a click");
-            assert!(samples[samples.len() - 48..].iter().all(|sample| sample.abs() < 0.01), "{name} is cut off");
-            assert!(samples.len() < RATE as usize * 5, "{name} is too long");
+            assert!(samples.iter().all(|sample| sample.is_finite()), "{name} is broken");
+            assert!((0.15..=PEAK + 1e-4).contains(&most), "{name} is {most} loud");
+            assert!(samples[0].abs() < 1e-3 && samples[1].abs() < 1e-3, "{name} starts with a click");
+            assert!(samples[samples.len() - 96..].iter().all(|sample| sample.abs() < 0.002), "{name} is cut off");
+            assert!(samples.len() < RATE as usize * 2 * 8, "{name} is too long");
+        }
+    }
+
+    #[test]
+    fn a_sound_does_not_jump() {
+        for (name, samples) in all() {
+            let sides = [0, 1].map(|side| samples.iter().skip(side).step_by(2).copied().collect::<Vec<f32>>());
+
+            for side in sides {
+                let step = side.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0, f32::max);
+
+                // the highest part that is worth hearing goes from one end to the other in more steps than that
+                assert!(step < 0.25, "{name} jumps by {step}");
+            }
         }
     }
 
@@ -315,7 +544,7 @@ mod tests {
     fn heard() {
         let start = Instant::now();
 
-        let played = send(&chime()).is_some();
+        let played = send(&made(Sound::Bloom)).is_some();
 
         println!("played: {played}, after {:?}", start.elapsed());
     }

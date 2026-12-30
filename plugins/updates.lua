@@ -16,6 +16,9 @@ local managers = {
     { "dnf", "dnf -q check-update | awk 'NF == 3 {print $1}'", "%s dnf upgrade" },
 }
 
+-- how many of them are named in the panel
+local SHOWN = 12
+
 local packages = {}
 local checking = true
 local install
@@ -63,21 +66,23 @@ item = amend4.item {
     width = 320,
 
     view = function()
-        local list = { gap = 4 }
+        local names = { gap = 4 }
 
-        for index = 1, math.min(#packages, 12) do
-            table.insert(list, ui.entry { text = packages[index] })
+        for index = 1, math.min(#packages, SHOWN) do
+            table.insert(names, ui.text(packages[index]))
+        end
+
+        if #packages > SHOWN then
+            table.insert(names, ui.text("+" .. #packages - SHOWN, { color = "muted" }))
         end
 
         return ui.column {
             ui.row {
-                ui.text(tostring(#packages), { style = "title" }),
-                ui.spacer {},
-                ui.button { icon = "refresh", style = "plain", on_click = check },
+                ui.entry { text = tostring(#packages), icon = "deployed_code_update" },
+                ui.button { icon = "refresh", on_click = check },
             },
-            ui.column(list),
-            #packages > 12 and ui.text("+" .. #packages - 12, { style = "small" }),
-            ui.button {
+            #packages > 0 and ui.card(names),
+            #packages > 0 and ui.button {
                 text = amend4.t("Update", "Обновить"),
                 style = "filled",
                 on_click = function()

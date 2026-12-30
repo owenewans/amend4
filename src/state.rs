@@ -143,6 +143,20 @@ impl Panels {
         new
     }
 
+    /// Whether the windows are without the keyboard because of a panel. The compositor takes a moment
+    /// to give it back once that is gone.
+    pub fn covers(&self) -> bool {
+        const MOMENT: Duration = Duration::from_millis(400);
+
+        let lately = !self.open && self.closed.is_some_and(|since| since.elapsed() < MOMENT);
+
+        if lately {
+            motion::once_more();
+        }
+
+        self.open || lately
+    }
+
     /// How much of the time it has for leaving has passed, from 0 to 1.
     pub fn leaving(&self) -> f32 {
         self.leaving.value()

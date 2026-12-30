@@ -54,6 +54,8 @@ pub fn piece(rectangle: Rectangle, id: &str) -> Rectangle {
     let id = String::from(id);
 
     rectangle.on_drag(move |_| {
+        motion::press(&id);
+
         HAND.with_borrow_mut(|hand| {
             if hand.lost || hand.held.is_some() {
                 return;

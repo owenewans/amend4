@@ -214,6 +214,18 @@ fn items_from_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<BarI
         .collect())
 }
 
+/// Which buttons of the bar are one piece with those next to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Join {
+    /// All that stand in one part of the bar.
+    #[default]
+    All,
+    /// Those of one kind.
+    Kinds,
+    Never,
+}
+
 /// How the bar tells the keyboard layouts apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -318,8 +330,13 @@ pub enum FrameColor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LoadStyle {
-    /// Rings with a rippling edge.
+    /// The processor with its last minutes, and a line for each of the others.
+    // "rings" is what the file says where nobody has ever chosen, from when they were the usual look
     #[default]
+    #[serde(alias = "rings")]
+    Card,
+    /// Rings with a rippling edge.
+    #[serde(rename = "wavy-rings")]
     Rings,
     /// Cards that fill up like a glass.
     Liquid,
@@ -583,10 +600,13 @@ pub enum Side {
 pub enum Sound {
     Off,
     #[default]
-    Pop,
+    Bloom,
     Chime,
-    Glass,
+    Kalimba,
     Wood,
+    Glass,
+    Pop,
+    Knock,
 }
 
 /// What the clipboard keeps.
@@ -613,6 +633,9 @@ pub struct Placement {
     /// The size it was pulled to, for the ones that can be stretched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<(f32, f32)>,
+    /// Light or dark whatever the rest is, or nothing to go along with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
 }
 
 fn whole() -> f32 {
@@ -638,6 +661,7 @@ pub struct Bar {
     /// The space over the buttons, and under them.
     pub above: f32,
     pub below: f32,
+    pub join: Join,
     /// The space at both ends, and between groups of buttons.
     pub sides: f32,
     pub apart: f32,
@@ -864,6 +888,7 @@ impl Default for Bar {
             size: 32.0,
             above: 4.0,
             below: 4.0,
+            join: Join::All,
             sides: 6.0,
             apart: 6.0,
             fold_tray: false,
@@ -1035,7 +1060,7 @@ impl Default for Config {
             pace: Pace::Normal,
             waves: true,
             waves_covered: false,
-            load_style: LoadStyle::Rings,
+            load_style: LoadStyle::Card,
             clock: ClockFace::default(),
             lock: LockScreen::default(),
             level: Level::default(),
@@ -1070,7 +1095,7 @@ impl Default for Config {
 }
 
 pub fn default_widgets() -> Vec<Placement> {
-    let place = |kind, shown, anchor, x, y| Placement { kind, shown, anchor, x, y, scale: 1.0, size: None };
+    let place = |kind, shown, anchor, x, y| Placement { kind, shown, anchor, x, y, scale: 1.0, size: None, mode: None };
 
     vec![
         place(WidgetKind::Weather, true, Anchor::TopRight, 24.0, 24.0),
@@ -1427,5 +1452,31 @@ mod tests {
     #[test]
     fn a_broken_file_is_refused() {
         assert_eq!(parse("{", Path::new("test")), None);
+    }
+
+    #[test]
+    fn every_widget_can_be_light_or_dark() {
+        let mode = |more: &str| {
+            let text = format!(r#"{{"widgets":[{{"kind":"clock","shown":true,"anchor":"top-left","x":1,"y":1{more}}}]}}"#);
+
+            parse(&text, Path::new("test")).unwrap().widgets[0].mode
+        };
+
+        assert_eq!(mode(""), None);
+        assert_eq!(mode(r#","mode":"light""#), Some(Mode::Light));
+        assert_eq!(mode(r#","mode":"dark""#), Some(Mode::Dark));
+    }
+
+    #[test]
+    fn the_card_takes_the_place_of_rings_nobody_chose() {
+        let style = |name: &str| parse(&format!(r#"{{"load_style":"{name}"}}"#), Path::new("test")).unwrap().load_style;
+
+        assert_eq!(style("rings"), LoadStyle::Card);
+        assert_eq!(style("liquid"), LoadStyle::Liquid);
+
+        // one that is chosen now stays
+        let saved = serde_json::to_value(LoadStyle::Rings).unwrap();
+
+        assert_eq!(style(saved.as_str().unwrap()), LoadStyle::Rings);
     }
 }

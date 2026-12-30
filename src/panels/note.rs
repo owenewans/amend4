@@ -14,7 +14,7 @@ use amane::{
 use crate::i18n::t;
 use crate::picture;
 use crate::services::held::held;
-use crate::services::{app_icon, app_name, web};
+use crate::services::{app_icon, app_name, menu_icon, web};
 use crate::theme::{Scheme, alpha};
 use crate::ui::motion::{self, QUICK, STEADY, glide};
 use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, strong, text, tint};
@@ -22,9 +22,12 @@ use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, strong, text, tint}
 /// Around what is on a card.
 pub const PAD: f32 = 16.0;
 
-/// The round picture of the sender, and the room between it and the words.
+/// The picture of the sender, and the room between it and the words.
 const FACE: f32 = 40.0;
 const BESIDE: f32 = 12.0;
+
+/// How round what lies on a card is.
+const ROUND: f32 = 12.0;
 
 /// The line with the sender and the time, and the one with the title.
 const LINE: f32 = 20.0;
@@ -156,7 +159,7 @@ pub fn contents(c: &Scheme, note: &Notification, name: &str, place: &Place) -> (
             let whole = (place.width * high as f32 / wide as f32).clamp(96.0, 210.0).round();
             let tall = whole * grown;
 
-            let large = Rectangle::new().width(place.width).height(tall).radius(16.0).fill(Image::cover(&path).thumbnail(800, 480));
+            let large = Rectangle::new().width(place.width).height(tall).radius(ROUND).fill(Image::cover(&path).thumbnail(800, 480));
 
             y = y.max(FACE);
 
@@ -228,7 +231,7 @@ pub fn heading(c: &Scheme, notes: &[&Notification], name: &str, key: &str, place
     let (tools, taken) = tools(c, notes[0], name, Some((key, Some(notes.len()))));
 
     let parts: Items = vec![
-        Box::new(ui::boxed(FACE, HEADING, sign(c, notes[0], HEADING, Color::TRANSPARENT))),
+        Box::new(ui::boxed(FACE, HEADING, sign(c, notes[0], HEADING))),
         Box::new(ui::at(
             FACE + BESIDE,
             0.0,
@@ -387,7 +390,7 @@ fn buttons(c: &Scheme, note: &Notification, name: &str, width: f32) -> Option<Re
             .padding(amane::Padding { top: 0.0, right: SIDE - 1.0, bottom: 0.0, left: SIDE - 1.0 })
             .align_child(Center, Center);
 
-        let button = ui::joined(button, (index == 0, index == last), ui::squeezed(&name, BUTTON / 2.0, 10.0), 6.0);
+        let button = ui::joined(button, (index == 0, index == last), ui::squeezed(&name, ROUND, 8.0), ui::squeezed(&name, ui::INNER, 4.0));
 
         let words = label(action.label());
 
@@ -424,12 +427,12 @@ fn shared_out(wanted: &[f32], room: f32) -> Vec<f32> {
     wanted.iter().map(|wide| wide.min(most)).collect()
 }
 
-/// The round picture at the left: a person with the program in the corner, or the program alone.
+/// The picture at the left: a person with the program in the corner, or the program alone.
 fn face(c: &Scheme, note: &Notification, place: &Place) -> Rectangle {
     const BADGE: f32 = 20.0;
 
     let Some(path) = portrait(note) else {
-        return sign(c, note, FACE, raised(c));
+        return sign(c, note, FACE);
     };
 
     let round = Rectangle::new().width(FACE).height(FACE).radius(FACE / 2.0).fill(Image::cover(path).thumbnail(96, 96));
@@ -442,32 +445,30 @@ fn face(c: &Scheme, note: &Notification, place: &Place) -> Rectangle {
     let badge = Rectangle::new()
         .width(BADGE)
         .height(BADGE)
-        .radius(BADGE / 2.0)
+        .radius(ui::tile_corner(BADGE - 4.0) + 2.0)
         .fill(place.paper)
         .align_child(Center, Center)
-        .child(sign(c, note, BADGE - 4.0, Color::TRANSPARENT));
+        .child(sign(c, note, BADGE - 4.0));
 
     let badge = ui::at(FACE - BADGE + 4.0, FACE - BADGE + 4.0, badge);
 
     Rectangle::new().width(FACE).height(FACE).child(Stack::new(children![round, badge]).width(FACE).height(FACE))
 }
 
-/// The program that sent it. Its icon lies on a circle, whatever its own shape is.
-fn sign(c: &Scheme, note: &Notification, size: f32, back: Color) -> Rectangle {
-    let round = |fill: Color| Rectangle::new().width(size).height(size).radius(size / 2.0).fill(fill).align_child(Center, Center);
+/// The program that sent it, as a tile like everywhere else.
+fn sign(c: &Scheme, note: &Notification, size: f32) -> Rectangle {
+    let corner = ui::tile_corner(size);
 
     let urgent = note.urgency() == Urgency::Critical;
 
     match program(note) {
-        Some(path) if !urgent => {
-            let drawn = if back.alpha() == 0 { size } else { (size * 0.65).round() };
-
-            round(back).child(tint::picture(c, &path, drawn))
-        }
+        Some(path) if !urgent => tint::tile(c, &path, size, corner, 0.0),
         _ => {
             let (fill, ink) = if urgent { (c.error, c.on_error) } else { (c.secondary_container, c.on_secondary_container) };
 
-            round(fill).child(icon(symbol(note, urgent), (size * 0.55).round(), ink))
+            let tile = Rectangle::new().width(size).height(size).radius(corner).fill(fill);
+
+            tile.align_child(Center, Center).child(icon(symbol(note, urgent), (size * 0.55).round(), ink))
         }
     }
 }
@@ -481,8 +482,18 @@ fn program(note: &Notification) -> Option<PathBuf> {
     }
 
     let apps = held::<Apps>();
+    let all = || names.into_iter().chain([note.app_name()]);
 
-    names.into_iter().chain([note.app_name()]).find_map(|name| app_icon(&apps, name))
+    if let Some(path) = all().find_map(|name| menu_icon(&apps, name)) {
+        return Some(path);
+    }
+
+    // for what a system says there is a symbol, and the picture an icon theme has for it looks foreign
+    if names.into_iter().any(|name| known(name).is_some()) {
+        return None;
+    }
+
+    all().find_map(|name| app_icon(&apps, name))
 }
 
 /// The picture of who wrote it, or the cover of what is playing.
