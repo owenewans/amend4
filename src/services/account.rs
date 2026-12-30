@@ -18,7 +18,7 @@ use super::frames::Frame;
 use super::held::shared;
 use super::password::{self, Changed};
 use super::track::hash;
-use super::{has, web};
+use super::{greet, has, web};
 use crate::i18n::t;
 use crate::paths;
 use crate::picture::decode;
@@ -64,6 +64,10 @@ static ONE: Mutex<()> = Mutex::new(());
 
 impl Service for Account {
     fn new() -> Self {
+        if let Some(person) = greet::person() {
+            return Self { login: person.login, name: person.name, picture: greet::face(), able: false, changing: false, told: None };
+        }
+
         let (login, name) = entry(unsafe { libc::getuid() }).unwrap_or_default();
 
         let login = if login.is_empty() { std::env::var("USER").unwrap_or_default() } else { login };
@@ -73,6 +77,10 @@ impl Service for Account {
 
     fn listen() {
         const AGAIN: Duration = Duration::from_secs(30);
+
+        if greet::active() {
+            return;
+        }
 
         loop {
             let changes = BUS.as_ref().and_then(changes);

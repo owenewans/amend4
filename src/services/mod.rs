@@ -19,12 +19,14 @@ pub mod filling;
 pub mod held;
 pub mod frames;
 pub mod glyph;
+pub mod greet;
 pub mod idle;
 pub mod kdl;
 pub mod keepass;
 pub mod layout;
 pub mod locking;
 pub mod marks;
+pub mod memory;
 pub mod movie;
 pub mod network;
 pub mod niri;
@@ -123,9 +125,10 @@ pub fn app_name(apps: &Apps, app_id: &str) -> Option<String> {
 }
 
 /// The windows of the shell itself: an id for each, its symbol, and what it is called.
-const OWN: [(&str, &str, &str, &str); 3] = [
+const OWN: [(&str, &str, &str, &str); 4] = [
     ("amend4-settings", crate::ui::icons::SETTINGS, "Settings", "Настройки"),
     ("amend4-tasks", crate::ui::icons::MONITORING, "Task manager", "Диспетчер задач"),
+    ("amend4-memory", crate::ui::icons::MEMORY_ALT, "Memory report", "Отчёт о памяти"),
     ("amend4-tools", crate::ui::icons::CONSTRUCTION, "Tools", "Инструменты"),
 ];
 

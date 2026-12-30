@@ -159,6 +159,10 @@ The command does not wait for it, so whatever puts the computer to sleep after i
 .B try
 only shows what the lock screen looks like, until a key is pressed.
 .TP
+.BR memory " [" text ]
+Open the report on the last time the memory was full, or print it, see
+.BR MEMORY .
+.TP
 .B update
 Get and install the newest version of the chosen branch, see
 .BR UPDATES .
@@ -303,6 +307,26 @@ screencopy {
 .RE
 .PP
 Jay asks with a window of its own.
+.SH LOGGING IN
+The lock screen can also be what the computer starts with. The switch is in the settings, under Lock screen, asks for the password of an administrator and counts from the next start on.
+It takes
+.BR greetd (1),
+its
+.BR agreety ,
+systemd, polkit and Hyprland.
+.PP
+The shell copies itself to
+.IR /usr/local/lib/amend4 ,
+which belongs to root, and enables
+.B amend4-greeter.service
+in place of the login screen before, which comes back when the switch is turned off.
+After an update the copy stays as it was until the settings renew it.
+The wallpaper, the clock, the colors, the name and the picture are kept for it in
+.IR /var/lib/amend4-greeter ,
+where every user of the computer can read them.
+With more than one user a press on the name chooses the next one.
+.PP
+Whether a password is right is up to greetd. When the screen does not show within half a minute or breaks down, a text login takes its place, and the other consoles, like Ctrl+Alt+F2, stay as they are.
 .SH LIGHT AND DARK
 .B amend4 mode
 switches the whole shell.
@@ -383,8 +407,19 @@ file managers and browsers look for it, so it holds without the shell too.
 Programs that need a terminal are only offered when
 .B xdg-terminal-exec
 is installed.
+.SH MEMORY
+A computer without free memory stands still. Before that happens, when hardly any memory and swap are left, the shell closes all programs and starts again.
+They are asked to end first and are killed after three seconds, so what was not saved is lost.
+The settings, under General, can also have it close only the largest program or only tell you.
+The compositor, the sound, the portals and the services of the system go on.
+.PP
+A report then says what filled the memory, what had grown or started before, and what the system log has about it.
+It is kept in
+.IR ~/.local/state/amend4/memory ,
+never leaves the computer, and holds the command lines of the programs.
+When the computer froze all the same, the report is made after the next start from what was known last.
 .SH UPDATES
-Every six hours the shell looks for a newer release. The settings, under General, say what happens then:
+Right after the start and every half an hour the shell looks for a newer release. The settings, under General, say what happens then:
 nothing, a notification, or the update itself. A button there lists what the last five releases of the branch brought.
 There the branch is chosen too. Without a choice it is the one the shell was built from.
 .PP

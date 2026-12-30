@@ -115,7 +115,7 @@ fn socket() -> PathBuf {
     PathBuf::from(set("XDG_RUNTIME_DIR", "/run")).join(set("WAYLAND_DISPLAY", "wayland-0"))
 }
 
-fn compositor_process() -> Option<i32> {
+pub(super) fn compositor_process() -> Option<i32> {
     let stream = UnixStream::connect(socket()).ok()?;
 
     let mut other = libc::ucred { pid: 0, uid: 0, gid: 0 };

@@ -3,7 +3,8 @@
 use amane::Shape as _;
 
 use super::*;
-use crate::config::{LockBack, LockForm, LockMove, LockPlace, LockSigns};
+use crate::config::{LockBack, LockForm, LockMove, LockPlace, LockScreen, LockSigns};
+use crate::services::greet::{self, Entrance, State};
 use crate::services::locking::Locking;
 use crate::services::wallpapers::Wallpapers;
 use crate::shell::lock;
@@ -130,7 +131,62 @@ pub fn page(pen: Pen) -> Vec<Section> {
         section(t("Shown", "Показывать"), shown),
         section(t("Password", "Пароль"), vec![forms, signs]),
         section(t("Locking", "Блокировка"), vec![after, moves]),
+        section(t("Logging in", "Вход в систему"), entering(pen, lock)),
     ]
+}
+
+fn entering(pen: Pen, lock: &LockScreen) -> Vec<Part> {
+    let entrance = Entrance::read();
+
+    let name = t("This screen when the computer starts", "Этот экран при включении компьютера");
+
+    if let State::Missing(package) = entrance.state {
+        return vec![pen.fact(icons::LOCK_OPEN_RIGHT, name, &format!("{} {package}", t("It takes", "Нужен пакет")))];
+    }
+
+    let on = matches!(entrance.state, State::On | State::Old);
+
+    let detail = match () {
+        () if entrance.busy => t("Waiting for the password", "Жду пароль"),
+        () if !entrance.told.is_empty() => entrance.told.as_str(),
+        () if on => t("With your wallpaper, clock and picture", "С вашими обоями, часами и аватаркой"),
+        () => t("Asks for the password once, from the next start on", "Один раз спросит пароль, заработает со следующего включения"),
+    };
+
+    let mut rows = vec![pen.switched("entrance", icons::LOCK_OPEN_RIGHT, name, detail, on, greet::set)];
+
+    if entrance.state == State::Old {
+        rows.push(pen.button(
+            "entrance renew",
+            icons::UPDATE,
+            t("It is from another version", "Он от другой версии"),
+            t("Renew", "Обновить"),
+            Look::Tonal,
+            || greet::set(true),
+        ));
+    }
+
+    if on && entrance.sessions.len() > 1 {
+        let chosen = greet::own_session(&lock.session);
+
+        let chips = entrance
+            .sessions
+            .iter()
+            .map(|(id, name)| {
+                let wanted = id.clone();
+
+                ui::choice(pen.c, &format!("entrance session {id}"), name, *id == chosen, move || {
+                    let wanted = wanted.clone();
+
+                    Settings::change(move |config| config.lock.session = wanted);
+                })
+            })
+            .collect();
+
+        rows.push(pen.chips(icons::MONITOR, t("Starts after that", "Что запускать после входа"), chips));
+    }
+
+    rows
 }
 
 /// The clock of the lock screen, which has the same looks as the one on the desktop.

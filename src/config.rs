@@ -335,6 +335,21 @@ pub enum UpdateMode {
     Install,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WhenFull {
+    Tell,
+    Largest,
+    #[default]
+    Everything,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemorySettings {
+    pub full: WhenFull,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateSettings {
@@ -503,6 +518,7 @@ pub struct LockScreen {
     pub signs: LockSigns,
     pub form: LockForm,
     pub movement: LockMove,
+    pub session: String,
     pub weather: bool,
     pub player: bool,
     pub battery: bool,
@@ -891,6 +907,7 @@ pub struct Config {
     pub clipboard: Clipboard,
     pub polkit: Polkit,
     pub updates: UpdateSettings,
+    pub memory: MemorySettings,
     pub corners: Corners,
     pub dock: Dock,
     pub plugins: PluginSettings,
@@ -1014,6 +1031,7 @@ impl Default for LockScreen {
             signs: LockSigns::Shapes,
             form: LockForm::Cookie,
             movement: LockMove::Bloom,
+            session: String::new(),
             weather: true,
             player: true,
             battery: true,
@@ -1150,6 +1168,7 @@ impl Default for Config {
             clipboard: Clipboard::default(),
             polkit: Polkit::default(),
             updates: UpdateSettings::default(),
+            memory: MemorySettings::default(),
             corners: Corners::default(),
             dock: Dock::default(),
             plugins: PluginSettings::default(),

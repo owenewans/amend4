@@ -4,12 +4,13 @@ use super::toasts::is_here;
 use super::{bar, dock};
 use crate::i18n::t;
 use crate::services::counting::{self, Counting};
+use crate::services::memory::{Memory, Report};
 use crate::services::updates::{self, Step, Updates};
 use crate::services::welcome::{self, Reason, Welcome};
 use crate::theme::{Scheme, Theme};
 use crate::ui::shapes::Form;
 use crate::ui::{self, BODY, Items, Look, SMALL, height_of, icon, icons, motion, strong, surface, text, width_of};
-use crate::windows::settings;
+use crate::windows::{memory, settings};
 
 const NAME: &str = "amend4-bubble";
 
@@ -22,26 +23,22 @@ const GAP: f32 = 14.0;
 const AWAY: f32 = 16.0;
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
+    let c = Theme::colors();
+
     let welcome = Welcome::read();
-    let progress = welcome.progress();
+    let memory = Memory::read();
+
+    let greets = welcome.progress();
+    let progress = if greets > 0.0 { greets } else { memory.progress() };
 
     if progress <= 0.0 || !is_here(monitor) {
         return super::away(NAME, Layer::Overlay);
     }
 
-    let c = Theme::colors();
-
-    let asks = Counting::read().answer.agreed.is_none();
-
-    let mut items = vec![Box::new(greeting(&c, welcome.reason)) as Box<dyn amane::Widget>];
-
-    if asks {
-        items.push(Box::new(question(&c)));
-    }
-
-    items.push(Box::new(buttons(&c, welcome.reason, asks)));
-
-    let content = Column::new(items).gap(16.0);
+    let content = match &memory.report {
+        Some(report) if greets <= 0.0 => filled(&c, report),
+        _ => greeted(&c, welcome.reason),
+    };
 
     let height = height_of(&content) + PADDING * 2.0;
 
@@ -76,6 +73,41 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .anchor_vertical(Vertical::Bottom)
         .margin(Margin { top: 0, right: right as i32, bottom: bottom as i32, left: 0 })
         .child(card)
+}
+
+fn greeted(c: &Scheme, reason: Reason) -> Column {
+    let asks = Counting::read().answer.agreed.is_none();
+
+    let mut items: Items = vec![Box::new(greeting(c, reason))];
+
+    if asks {
+        items.push(Box::new(question(c)));
+    }
+
+    items.push(Box::new(buttons(c, reason, asks)));
+
+    Column::new(items).gap(16.0)
+}
+
+fn filled(c: &Scheme, report: &Report) -> Column {
+    let beside = INSIDE - BADGE - GAP;
+
+    let badge = ui::badge(icons::MEMORY_ALT, Form::Clover(4), BADGE, c.error_container, c.on_error_container);
+
+    let words = lines(beside, vec![strong(report.title(), 18.0, c.on_surface), text(report.about(), BODY, c.on_surface_variant)], 4.0);
+
+    let more = ui::button(c, "memory more", None, t("What happened", "Что случилось"), Look::Tonal, || {
+        Memory::close();
+        memory::open();
+    });
+
+    let close = ui::button(c, "memory close", None, t("Got it", "Понятно"), Look::Filled, Memory::close);
+
+    let wide = width_of(&more) + width_of(&close) + 16.0;
+
+    let buttons = Row::new(children![ui::space((INSIDE - wide).max(0.0), 1.0), more, close]).gap(8.0).align(Center);
+
+    Column::new(children![Row::new(children![badge, words]).gap(GAP).align(Center), buttons]).gap(16.0)
 }
 
 fn greeting(c: &Scheme, reason: Reason) -> Row {

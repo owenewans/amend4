@@ -40,6 +40,7 @@ DONE = {"": "Everything done so far", "-ru": "Всё, что уже сделан
 GROUPS = [
     ("passwords", "\ue73c", "#d0bcff", "#381e72", "#bca7ed", {"": "Passwords without typing", "-ru": "Пароли без набора"}),
     ("programs", "\ue40a", "#ffb59c", "#5a1c00", "#eba48c", {"": "Programs in your colors", "-ru": "Программы в ваших цветах"}),
+    ("memory", "\uf7a3", "#9ad97c", "#12380a", "#8ac66d", {"": "Memory without freezes", "-ru": "Память без зависаний"}),
     ("updates", "\uf090", "#8bd0f0", "#00344a", "#7bbdda", {"": "Updates that come ready", "-ru": "Обновления сразу готовые"}),
     ("readme", "\ue873", "#f2b8d0", "#5c1138", "#dfa3bd", {"": "A readme in two languages", "-ru": "Описание на двух языках"}),
 ]

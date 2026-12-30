@@ -10,6 +10,7 @@ use crate::services::capture::{self, Shot};
 use crate::services::{self, filling};
 use crate::services::held::held;
 use crate::services::locking::Locking;
+use crate::services::memory::{Memory, Report};
 use crate::services::player::Media;
 use crate::services::timers::{Timers, parse};
 use crate::services::todo::{Task, Todo};
@@ -400,6 +401,20 @@ pub const COMMANDS: &[Command] = &[
             windows::tasks::open();
 
             ok()
+        },
+    },
+    Command {
+        name: "memory",
+        usage: "memory [text]",
+        does: "open the report about the last time the memory was full, or print it",
+        run: |words| {
+            if first(words) != "text" {
+                windows::memory::open();
+
+                return ok();
+            }
+
+            Memory::read().report.as_ref().map_or_else(|| String::from("the memory has never been full"), Report::text)
         },
     },
     Command {

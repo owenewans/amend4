@@ -19,7 +19,7 @@ use std::{io, ptr};
 
 use amane::Lock;
 
-use super::locking;
+use super::{greet, locking};
 use super::notify::Note;
 use crate::i18n::t;
 use crate::ui::icons;
@@ -415,6 +415,10 @@ fn why(words: &str) -> Option<String> {
 
 /// Whether this is the password of the user.
 fn fits(user: &str, password: &str) -> bool {
+    if greet::active() {
+        return greet::fits(password);
+    }
+
     find().is_some_and(|su| ask(&mut checking(&su, user), Some(password)) == Answer::Right)
 }
 

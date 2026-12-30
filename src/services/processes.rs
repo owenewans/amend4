@@ -170,9 +170,25 @@ fn own_pages(statm: &str) -> Option<u64> {
 }
 
 /// The file a process runs, unless that only runs a script, which then has a name of its own.
-fn program_of(path: &str, name: &str) -> String {
-    const RUNNERS: [&str; 12] =
-        ["python", "node", "bash", "sh", "dash", "fish", "zsh", "perl", "ruby", "java", "electron", "busybox"];
+pub(super) fn program_of(path: &str, name: &str) -> String {
+    const RUNNERS: [&str; 16] = [
+        "python",
+        "node",
+        "bash",
+        "sh",
+        "dash",
+        "fish",
+        "zsh",
+        "perl",
+        "ruby",
+        "java",
+        "electron",
+        "busybox",
+        "wine",
+        "wine-preloader",
+        "wine64",
+        "wine64-preloader",
+    ];
 
     // the kernel marks a program that was replaced while it runs
     let file = path.trim_end_matches(" (deleted)").split(" -").next().unwrap_or("").rsplit('/').next().unwrap_or("").trim_start_matches('.');
@@ -261,11 +277,12 @@ mod tests {
             ("/opt/app/app (deleted)", "app"),
             ("/usr/bin/seatd -g video", "seatd"),
             ("sshd: dev [priv]", "sshd"),
+            ("/opt/wine/bin/wine64-preloader", "RobloxStudioBet"),
         ];
 
         let names = programs.map(|(path, name)| program_of(path, name));
 
-        assert_eq!(names, ["firefox", "backup.py", "app", "seatd", "sshd"]);
+        assert_eq!(names, ["firefox", "backup.py", "app", "seatd", "sshd", "RobloxStudioBet"]);
     }
 
     #[test]

@@ -188,7 +188,7 @@ pub fn set(on: bool) {
 fn follow(forgotten: bool) {
     let mut registry = lock(&REGISTRY);
 
-    let on = Settings::read().config.polkit.agent;
+    let on = Settings::read().config.polkit.agent && !super::greet::active();
 
     if forgotten {
         registry.told = None;

@@ -13,6 +13,7 @@ use crate::config::{ClockLook, LayoutSign, LockPlace, LockScreen, LockSigns, Set
 use crate::i18n::t;
 use crate::services::account::Account;
 use crate::services::clock::Clock;
+use crate::services::greet::Greeting;
 use crate::services::held::held;
 use crate::services::layout::{self, Layout};
 use crate::services::locking::{Locking, Sign};
@@ -242,14 +243,18 @@ impl Front<'_> {
 
             let whole = Column::new(children![ui::avatar(self.c, AVATAR), name]).gap(12.0).align(Center);
 
-            return Rectangle::new().width(MOST).height(PERSON).translate(plan.field.0 - MOST / 2.0, top).align_child(Center, Start).child(whole);
+            return self.other(Rectangle::new().width(MOST).height(PERSON).translate(plan.field.0 - MOST / 2.0, top).align_child(Center, Start).child(whole));
         }
 
         let (wide, name) = name(20.0, self.edge);
 
         let whole = Row::new(children![ui::avatar(self.c, SMALL), name]).gap(12.0).align(Center);
 
-        Rectangle::new().width(SMALL + 12.0 + wide).height(SMALL).translate(EDGE, EDGE - 10.0).align_child(Start, Center).child(whole)
+        self.other(Rectangle::new().width(SMALL + 12.0 + wide).height(SMALL).translate(EDGE, EDGE - 10.0).align_child(Start, Center).child(whole))
+    }
+
+    fn other(&self, person: Rectangle) -> Rectangle {
+        if self.live && Greeting::read().people.len() > 1 { tap(person, "lock person", Greeting::next) } else { person }
     }
 
     /// Whether the shape under the lock is on its way over the screen, where it is not drawn here.

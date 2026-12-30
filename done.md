@@ -15,6 +15,7 @@ What the branch `tv.gif` adds to amend4
 - **Password picker**<br>`amend4 passwords` types any entry into the window in front: the name, the password or both
 - **Guard against the wrong window**<br>Nothing is typed when another window has come to the front
 - **Your user in the settings**<br>Name, picture and password are changed there, and the lock screen shows the name and the picture
+- **The same screen when the computer starts**<br>It is turned on in the settings of the lock screen, and if it does not start, an ordinary text login takes its place
 
 <h3><a name="programs"></a><img src="docs/images/done-programs.svg" alt="Programs in your colors" width="100%"></h3>
 
@@ -29,10 +30,17 @@ What the branch `tv.gif` adds to amend4
 - **Tabs and borders of kitty**<br>They take the colors of the theme too
 - **Default apps in the settings**<br>What opens links, mail, folders, pictures, video, music, text, PDF, archives and torrents
 
+<h3><a name="memory"></a><img src="docs/images/done-memory.svg" alt="Memory without freezes" width="100%"></h3>
+
+- **A guard for the memory**<br>When it is full, the shell closes all programs and starts again, or as set only tells you or closes the largest one
+- **A report on the memory**<br>What filled it, what grew and started before that, and the system log of that time
+- **A report after a freeze**<br>If the computer froze all the same, the report shows after the next start
+- **`amend4 memory`**<br>Opens the last report, and `amend4 memory text` prints it
+
 <h3><a name="updates"></a><img src="docs/images/done-updates.svg" alt="Updates that come ready" width="100%"></h3>
 
 - **Updates from any branch**<br>The branch is chosen in the settings, or `amend4 update` does it right away
-- **Updates by themselves**<br>Every six hours: nothing, a notification or the update, as you like
+- **Updates by themselves**<br>Right after the start and every half an hour: nothing, a notification or the update, as you like
 - **Builds uploaded to GitHub**<br>Every release is built there, and an ordinary push starts nothing
 - **Releases in base64**<br>Version 0.2.0 is called `djAuMi4w`, and `tools/release.sh 0.2.0` publishes it
 - **What's new in the settings**<br>A button next to the version lists the last five releases

@@ -14,8 +14,8 @@ use chrono::{Datelike, NaiveDate};
 use serde_json::json;
 
 use crate::config::{
-    BarStyle, Behind, ClockFace, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, Join, LauncherLook, LayoutSign, LevelLook, LoadStyle, Mode,
-    Numerals, Pace, Polkit, SCALES, Scene, Settings, Side, Transition, UpdateMode, UpdateSettings, Wall, Wallpaper, Way, keep, scale, set_scale,
+    BarStyle, Behind, ClockFace, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, Join, LauncherLook, LayoutSign, LevelLook, LoadStyle, MemorySettings, Mode,
+    Numerals, Pace, Polkit, SCALES, Scene, Settings, Side, Transition, UpdateMode, UpdateSettings, Wall, Wallpaper, Way, WhenFull, keep, scale, set_scale,
 };
 use crate::fonts::EmojiFont;
 use crate::i18n::{day_month, plural, t};
@@ -26,6 +26,7 @@ use crate::services::account::{self, About, Account};
 use crate::services::clipboard::Clips;
 use crate::services::counting::{self, Counting};
 use crate::services::held::shared;
+use crate::services::memory::{self, Memory};
 use crate::services::notify::Note;
 use crate::services::openers::{self, Opener, Openers};
 use crate::services::polkit::Asking;
@@ -1035,6 +1036,30 @@ fn apps(pen: Pen) -> Vec<Section> {
             t("Theme hook", "Команда при смене"),
             pen.input("settings hook", "pkill -USR1 kitty", pen.beside(), |hook| Settings::change(|config| config.theme.hook = hook)),
         )]),
+    ]
+}
+
+fn filling(pen: Pen, chosen: &MemorySettings) -> Vec<Part> {
+    let memory = Memory::read();
+
+    let last = memory.report.as_ref().map_or_else(|| String::from(t("None yet", "Ещё не было")), |report| memory::day(report.at));
+
+    let open = ui::button(pen.c, "memory report", None, t("Open", "Открыть"), Look::Tonal, super::memory::open);
+
+    vec![
+        pen.pick(
+            "memory full",
+            icons::MEMORY_ALT,
+            t("When the memory is full", "Когда память закончилась"),
+            &[
+                (WhenFull::Tell, t("Only tell", "Сообщить")),
+                (WhenFull::Largest, t("Close the largest", "Закрыть самую большую")),
+                (WhenFull::Everything, t("Close all", "Закрыть всё")),
+            ],
+            chosen.full,
+            |config, full| config.memory.full = full,
+        ),
+        pen.detailed(icons::DESCRIPTION, t("Last report", "Последний отчёт"), &last, open),
     ]
 }
 
@@ -3084,6 +3109,7 @@ fn general(pen: Pen) -> Vec<Section> {
     vec![
         section(t("Updates", "Обновления"), updating(pen, &config.updates)),
         section(t("Statistics", "Статистика"), counted(pen)),
+        section(t("Memory", "Память"), filling(pen, &config.memory)),
         section(t("Region", "Регион"), vec![
             pen.pick(
                 "language",

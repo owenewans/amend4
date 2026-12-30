@@ -2,6 +2,7 @@
 
 mod commands;
 mod config;
+mod entrance;
 mod fit;
 mod fonts;
 mod i18n;
@@ -34,6 +35,13 @@ use services::stats::Stats;
 use services::todo::Todo;
 use services::windows::Windows;
 use shell::{arrange, ask, background, bar, bubble, capture, corners, desktop, dock, frame, level, lock, overlay, pick, toasts, typing};
+
+/// Opens each view on every monitor, once it has something to show.
+macro_rules! windows {
+    ($app:expr, $($view:path),+ $(,)?) => {
+        $app$(.window_per_monitor(|monitor| shell::keep(stringify!($view), $view, monitor)))+
+    };
+}
 
 fn main() -> ExitCode {
     let mut words = std::env::args().skip(1);
@@ -69,6 +77,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "share" => share(),
+        "greet" => greet(),
+        "entrance" => entrance::run(&words.collect::<Vec<_>>()),
         _ => call(&command, &words.collect::<Vec<_>>()),
     }
 }
@@ -76,6 +86,30 @@ fn main() -> ExitCode {
 /// Waits for the user, so it does not go over the socket, where the shell answers at once.
 fn share() -> ExitCode {
     if services::portal::print_choice() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn greet() -> ExitCode {
+    if !services::greet::begin() {
+        eprintln!("amend4: only greetd starts the login screen");
+
+        return ExitCode::FAILURE;
+    }
+
+    restart::on_break_down();
+
+    fonts::install();
+    fonts::leave_out_broken();
+
+    Settings::read().apply();
+
+    services::locking::prepare();
+    services::greet::welcome();
+
+    let app = App::new().font("Amend4 Sans").scale_factor(config::scale()).lock(lock::view);
+
+    windows!(app, background::view, lock::over).run();
+
+    ExitCode::SUCCESS
 }
 
 fn call(command: &str, words: &[String]) -> ExitCode {
@@ -107,13 +141,6 @@ fn call(command: &str, words: &[String]) -> ExitCode {
     println!("{}", answer.trim_end());
 
     if answer.starts_with("usage:") || answer.starts_with("no such") { ExitCode::FAILURE } else { ExitCode::SUCCESS }
-}
-
-/// Opens each view on every monitor, once it has something to show.
-macro_rules! windows {
-    ($app:expr, $($view:path),+ $(,)?) => {
-        $app$(.window_per_monitor(|monitor| shell::keep(stringify!($view), $view, monitor)))+
-    };
 }
 
 fn start() {
@@ -149,6 +176,8 @@ fn start() {
     services::updates::serve();
     services::drives::serve();
     services::counting::serve();
+    services::memory::serve();
+    services::greet::serve();
 
     services::locking::prepare();
     services::locking::watch();
