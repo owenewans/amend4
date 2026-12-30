@@ -1694,7 +1694,7 @@ fn layout(c: &Scheme, output: &str) -> Option<Segment> {
     let flag = if Settings::read().config.bar.layout == LayoutSign::Flag { ui::flags::of(name) } else { None };
 
     let content: Box<dyn Widget> = match flag {
-        Some(flag) => Box::new(ui::tint::picture(c, &flag, sign() + 2.0)),
+        Some(flag) => Box::new(ui::tint::boxed(sign() + 2.0, &flag)),
         None => Box::new(strong(layout::short(name), letters(), c.on_surface)),
     };
 

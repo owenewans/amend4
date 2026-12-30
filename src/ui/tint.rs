@@ -54,25 +54,10 @@ fn tone(color: Color) -> Tone {
     [color.red(), color.green(), color.blue()]
 }
 
-fn boxed(size: f32, picture: &Path) -> Rectangle {
+pub fn boxed(size: f32, picture: &Path) -> Rectangle {
     let detail = (size * 2.0).max(48.0) as u32;
 
     Rectangle::new().width(size).height(size).fill(Image::contain(picture.to_path_buf()).thumbnail(detail, detail))
-}
-
-/// The icon of a program, `size` wide, tinted when the settings say so.
-pub fn picture(c: &Scheme, path: &Path, size: f32) -> Rectangle {
-    if ON.load(Ordering::Relaxed) {
-        // the darker of the two goes where the icon is dark, so it keeps its drawing
-        let (first, second) = (c.primary, c.primary_container);
-        let (dark, light) = if luminance(first) < luminance(second) { (first, second) } else { (second, first) };
-
-        if let State::Ready(path, _) = fitted(path, Look::Tones(tone(dark), tone(light))) {
-            return boxed(size, &path);
-        }
-    }
-
-    boxed(size, path)
 }
 
 /// The plate of a tile in the colours of the theme and the ink on it. The one in front stands out.
