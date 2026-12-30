@@ -1,15 +1,15 @@
 use vello::Scene;
 use vello::kurbo::{self, Affine, Shape};
 use vello::peniko::{Fill, Mix};
-use vello::wgpu::Texture;
 
 use crate::graphics::renderer::Command;
 use crate::graphics::{Area, BezierPath, Color, Corners, Transform};
 
-use super::Gpu;
+use super::Painter;
+use super::canvas::Canvas;
 use super::convert::{affine, bezier, paint};
 
-impl Gpu {
+impl Painter {
     // the commands are drawn into a group that vello only shows inside the rounded rectangle
     pub(super) fn clip(
         &mut self,
@@ -17,8 +17,8 @@ impl Gpu {
         area: Area,
         radius: Corners,
         transform: Transform,
-        commands: Vec<Command>,
-        canvas: &Texture,
+        commands: &[Command],
+        shift: Transform,
     ) {
         let Some(path) = area.trace(radius) else {
             return;
@@ -33,28 +33,25 @@ impl Gpu {
         );
 
         for command in commands {
-            self.add(scene, command, canvas);
+            self.add(scene, command, shift);
         }
 
         scene.pop_layer();
     }
 
     // erases everything on the canvas that lies outside the path
-    pub(super) fn trim(&mut self, canvas: &Texture, path: &BezierPath, transform: Transform) {
-        let window = kurbo::Rect::new(
-            0.0,
-            0.0,
-            f64::from(canvas.width()),
-            f64::from(canvas.height()),
-        );
+    pub(super) fn trim(&mut self, canvas: &Canvas, path: &BezierPath, transform: Transform) {
+        let region = canvas.region;
 
-        let mut outside = affine(transform) * bezier(path);
+        let whole = kurbo::Rect::new(0.0, 0.0, f64::from(region.width), f64::from(region.height));
 
-        for element in window.path_elements(0.1) {
+        let mut outside = affine(transform.post_concat(region.shift())) * bezier(path);
+
+        for element in whole.path_elements(0.1) {
             outside.push(element);
         }
 
-        // with the window around the path, even-odd fills only the part between them
+        // with the canvas around the path, even-odd fills only the part between them
         let mut scene = Scene::new();
 
         scene.fill(
@@ -65,6 +62,6 @@ impl Gpu {
             &outside,
         );
 
-        self.erase_covered(&scene, canvas, 1.0);
+        self.erase_covered(&scene, region, canvas, 1.0);
     }
 }

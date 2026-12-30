@@ -35,7 +35,7 @@ const INPUT: &str = "launcher";
 /// Seven squares across: the row of programs and the row of modes stand on the same columns.
 const ACROSS: usize = 7;
 const CELL: f32 = 52.0;
-const GAP: f32 = 2.0;
+const GAP: f32 = ui::ROW_GAP;
 
 const EDGE: f32 = 12.0;
 const FIELD: f32 = 48.0;
@@ -72,6 +72,9 @@ pub struct Launcher {
     /// The first entry in view.
     top: usize,
     launches: HashMap<String, u32>,
+    /// The entries as they were when one of them was chosen. A program that is started moves up
+    /// among the others, which must not be seen while the launcher goes.
+    kept: Option<Vec<Entry>>,
 }
 
 shared!(Launcher);
@@ -85,6 +88,7 @@ impl Service for Launcher {
             selected: 0,
             top: 0,
             launches: serde_json::from_str(&launches).unwrap_or_default(),
+            kept: None,
         }
     }
 
@@ -460,6 +464,11 @@ fn everything(query: &str, plugged: Vec<Entry>) -> Vec<Entry> {
 }
 
 fn activate(entry: &Entry) {
+    let query = Launcher::read().query.clone();
+    let kept = entries(&query);
+
+    Launcher::write().kept = Some(kept);
+
     Panels::close();
 
     if matches!(entry.act, Act::Launch(_) | Act::Open(_) | Act::Run(_)) {
@@ -611,7 +620,7 @@ pub fn view(c: &Scheme, most: f32) -> Rectangle {
     let launcher = Launcher::read();
 
     let query = launcher.query.as_str();
-    let entries = entries(query);
+    let entries = launcher.kept.clone().unwrap_or_else(|| entries(query));
 
     let icons_only = is_row(query);
     let room = room(query);
@@ -749,7 +758,7 @@ fn field(c: &Scheme, query: &str, named: Option<&str>, width: f32) -> Rectangle 
     Rectangle::new()
         .width(Parent)
         .height(FIELD)
-        .radius(amane::Full)
+        .radius(ui::corner())
         .fill(ui::surface::inner(c.surface_container_highest))
         .padding(amane::Padding { left: SIDE, right: if typed.is_empty() { SIDE } else { 6.0 }, ..Default::default() })
         .align_child(amane::Start, Center)
@@ -769,7 +778,7 @@ fn cell(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
     let symbol = |symbol: &str| ui::boxed(ICON, ICON, icon(symbol, 24.0, c.on_surface_variant));
 
     let picture = match &entry.picture {
-        Picture::File(path) => ui::tint::picture(c, path, ICON),
+        Picture::File(path) => ui::tint::tile(c, path, ICON, ui::tile_corner(ICON), 0.0),
         Picture::Symbol(name) => symbol(name),
         Picture::Emoji(emoji) => ui::emoji(emoji, ICON).unwrap_or_else(|| symbol(icons::MOOD)),
         Picture::None(name) => ui::stand_in(c, name, ICON),
@@ -782,7 +791,7 @@ fn cell(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
     let body = Rectangle::new()
         .width(CELL)
         .height(CELL)
-        .radius(ui::squeezed(&id, 16.0, 10.0))
+        .radius(ui::squeezed(&id, ui::corner(), 10.0))
         .fill(ui::lit(&id, base, c.on_surface))
         .align_child(Center, Center)
         .child(picture);
@@ -810,8 +819,6 @@ fn modes_bar(c: &Scheme, query: &str, width: f32) -> Row {
         let id = format!("launcher mode {index}");
         let chosen = prefix == mode;
 
-        let part = motion::spring(format!("{id} chosen"), if chosen { 1.0 } else { 0.0 });
-
         let (base, ink) =
             if chosen { (c.primary, c.on_primary) } else { (ui::surface::inner(c.surface_container_highest), c.on_surface_variant) };
 
@@ -822,7 +829,7 @@ fn modes_bar(c: &Scheme, query: &str, width: f32) -> Row {
             .align_child(Center, Center)
             .child(icon(symbol, 22.0, ink));
 
-        let cell = ui::joined(cell, (index == 0, index == ACROSS - 1), FOOTER / 2.0, ui::squeezed(&id, 6.0 + 14.0 * part, 4.0));
+        let cell = ui::chosen_round(&id, cell, (index == 0, index == ACROSS - 1), chosen, FOOTER);
 
         Box::new(ui::tap(cell, &id, move || switch_to(prefix))) as Box<dyn Widget>
     });
@@ -907,6 +914,7 @@ fn search_for(query: String) {
     launcher.query = query;
     launcher.selected = 0;
     launcher.top = 0;
+    launcher.kept = None;
 }
 
 const PICTURE: f32 = 28.0;
@@ -924,7 +932,7 @@ fn row(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
         Rectangle::new()
             .width(PICTURE)
             .height(PICTURE)
-            .radius(amane::Full)
+            .radius(ui::tile_corner(PICTURE))
             .fill(if selected { c.surface_container_low } else { c.surface_container_highest })
             .align_child(Center, Center)
             .child(icon(symbol, 18.0, if selected { c.primary } else { c.on_surface_variant }))
@@ -933,7 +941,7 @@ fn row(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
     let picture: Box<dyn Widget> = Box::new(match &entry.picture {
         Picture::Symbol(name) => symbol(name),
         Picture::None(name) => ui::stand_in(c, name, PICTURE),
-        Picture::File(path) if tinted => ui::tint::picture(c, path, PICTURE),
+        Picture::File(path) if tinted => ui::tint::tile(c, path, PICTURE, ui::tile_corner(PICTURE), 0.0),
         Picture::File(path) => plain(path),
         Picture::Emoji(emoji) => ui::emoji(emoji, PICTURE).unwrap_or_else(|| symbol(icons::MOOD)),
     });

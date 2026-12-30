@@ -214,12 +214,12 @@ pub fn card(
 
     layers.extend(parts);
 
-    Rectangle::new().width(width).height(height).radius(28.0).clip().child(Stack::new(layers).width(width).height(height))
+    Rectangle::new().width(width).height(height).radius(ui::SHEET).clip().child(Stack::new(layers).width(width).height(height))
 }
 
 fn header(c: &Scheme, media: &Media, track: &Track, width: f32) -> Rectangle {
     let cover: Rectangle = match &track.cover {
-        Some(path) => Rectangle::new().width(COVER).height(COVER).radius(18.0).fill(Image::cover(path).thumbnail(192, 192)),
+        Some(path) => Rectangle::new().width(COVER).height(COVER).radius(ui::corner()).fill(Image::cover(path).thumbnail(192, 192)),
         None => ui::badge(icons::MUSIC_NOTE, Form::Cookie(9), COVER, c.secondary_container, c.on_secondary_container),
     };
 
@@ -248,7 +248,7 @@ fn header(c: &Scheme, media: &Media, track: &Track, width: f32) -> Rectangle {
 
 /// Which of several players is shown.
 fn choice(c: &Scheme, players: &[(String, String)], active: &str, width: f32) -> Rectangle {
-    const JOINT: f32 = 3.0;
+    const JOINT: f32 = ui::ROW_GAP;
 
     let count = players.len().min(4);
 
@@ -275,7 +275,7 @@ fn choice(c: &Scheme, players: &[(String, String)], active: &str, width: f32) ->
             .align_child(Center, Center)
             .child(label);
 
-        let cell = ui::joined(cell, (index == 0, index + 1 == count), PLAYERS / 2.0, squeezed(&id, 6.0 + 10.0 * round, 4.0));
+        let cell = ui::joined(cell, (index == 0, index + 1 == count), ui::corner(), squeezed(&id, ui::INNER + (ui::corner() - ui::INNER) * round, 4.0));
 
         let name = name.clone();
 
@@ -320,7 +320,7 @@ fn seek(c: &Scheme, place: &'static str, playhead: &Playhead, position: Duration
 
 /// One group from edge to edge: a held button takes a little room from the large one.
 fn buttons(c: &Scheme, place: &str, media: &Media, width: f32) -> Rectangle {
-    const JOINT: f32 = 4.0;
+    const JOINT: f32 = ui::ROW_GAP;
     const SIDE: f32 = 54.0;
     const GROWS: f32 = 10.0;
 
@@ -379,9 +379,12 @@ fn buttons(c: &Scheme, place: &str, media: &Media, width: f32) -> Rectangle {
             .align_child(Center, Center)
             .child(ui::icon(symbol, 24.0, ink));
 
-        let inner = squeezed(&id, 10.0 + 14.0 * round, 7.0);
+        let outer = ui::corner();
+        let inner = squeezed(&id, ui::INNER + (outer - ui::INNER) * round, 4.0);
 
-        row.push(Box::new(tap(ui::joined(button, (index == 0, index + 1 == count), BUTTONS / 2.0, inner), &id, action)));
+        let button = ui::joined(button, (index == 0, index + 1 == count), squeezed(&id, outer, 10.0), inner);
+
+        row.push(Box::new(tap(button, &id, action)));
     }
 
     Rectangle::new().width(width).height(BUTTONS).child(Row::new(row).gap(JOINT))
@@ -391,7 +394,7 @@ fn buttons(c: &Scheme, place: &str, media: &Media, width: f32) -> Rectangle {
 fn play(c: &Scheme, place: &str, playing: bool, width: f32) -> Rectangle {
     let id = format!("{place} play");
 
-    let shape = spring(format!("{id} shape"), if playing { 16.0 } else { BUTTONS / 2.0 });
+    let shape = spring(format!("{id} shape"), if playing { ui::corner() } else { BUTTONS / 2.0 });
 
     let button = Rectangle::new()
         .width(width.max(1.0))

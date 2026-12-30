@@ -127,9 +127,9 @@ pub fn menu(c: &Scheme, least: f32, quick: Vec<Quick>, groups: Vec<Vec<Entry>>) 
             height += ROW;
 
             if index < last {
-                blocks.push(Box::new(space(1.0, 2.0)));
+                blocks.push(Box::new(space(1.0, ROW_GAP)));
 
-                height += 2.0;
+                height += ROW_GAP;
             }
         }
     }
@@ -146,7 +146,7 @@ fn row(c: &Scheme, entry: Entry, (first, last): (bool, bool), indented: bool) ->
     let near = if enabled { motion::spring(format!("menu shape {id}"), if motion::is_hovered(&id) { 1.0 } else { 0.0 }) } else { 0.0 };
 
     let corner = |end: bool| {
-        let rest = if end { RADIUS - PAD } else { 4.0 };
+        let rest = if end { RADIUS - PAD } else { INNER };
 
         (rest + (RADIUS - PAD - rest) * near).max(0.0)
     };
@@ -199,7 +199,7 @@ fn row(c: &Scheme, entry: Entry, (first, last): (bool, bool), indented: bool) ->
 
 fn buttons(c: &Scheme, width: f32, quick: Vec<Quick>) -> Row {
     let count = quick.len();
-    let each = (width - 2.0 * (count - 1) as f32) / count as f32;
+    let each = (width - ROW_GAP * (count - 1) as f32) / count as f32;
 
     let row = quick.into_iter().enumerate().map(|(index, Quick { symbol, on, act })| {
         let id = format!("menu quick {symbol}");
@@ -215,10 +215,10 @@ fn buttons(c: &Scheme, width: f32, quick: Vec<Quick>) -> Row {
             .align_child(Center, Center)
             .child(icon(symbol, 22.0, ink));
 
-        let inner = squeezed(&id, 6.0 + 8.0 * round.max(0.0), 18.0);
+        let inner = squeezed(&id, INNER + (RADIUS - PAD - INNER) * round.max(0.0), 18.0);
 
         Box::new(tap(joined(button, (index == 0, index + 1 == count), RADIUS - PAD, inner), &id, act)) as Box<dyn amane::Widget>
     });
 
-    Row::new(row.collect()).gap(2.0)
+    Row::new(row.collect()).gap(ROW_GAP)
 }

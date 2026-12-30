@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use amane::{Center, Color, Column, Parent, Rectangle, Row, children};
+use amane::{Center, Color, Rectangle, Row, children};
 
 use crate::i18n::t;
 use crate::services::stats::{Stats, size_text};
@@ -63,12 +63,12 @@ fn chart(c: &Scheme, chart: Chart, width: f32) -> Rectangle {
         .align_child(amane::Start, Center)
         .child(ui::two_lines(c, chart.title, &chart.detail));
 
-    ui::group(c, width, CARD, AROUND).child(
+    ui::fill_width(CARD).fill(ui::surface::inner(c.surface_container_high)).padding(AROUND).child(
         Row::new(children![mark, words, graph(&values, drawn, MARK - 4.0, color, alpha(color, 0.18))]).gap(GAP).align(Center),
     )
 }
 
-fn charts(c: &Scheme, width: f32) -> Column {
+fn charts(c: &Scheme, width: f32) -> Vec<Rectangle> {
     let stats = Stats::read();
 
     // the network has no natural top, so the busiest moment sets it
@@ -86,7 +86,7 @@ fn charts(c: &Scheme, width: f32) -> Column {
         _ => String::new(),
     };
 
-    Column::new(children![
+    vec![
         chart(
             c,
             Chart {
@@ -114,8 +114,7 @@ fn charts(c: &Scheme, width: f32) -> Column {
             Chart { title: t("Network", "Сеть"), detail: network, level: None, history: &traffic, color: c.secondary },
             width
         ),
-    ])
-    .gap(8.0)
+    ]
 }
 
 pub fn view(c: &Scheme) -> Rectangle {
@@ -123,19 +122,24 @@ pub fn view(c: &Scheme) -> Rectangle {
 
     let padding = super::inset();
 
-    let tasks = ui::button_in(c, "resources tasks", None, t("Task manager", "Диспетчер задач"), Look::Tonal, INSIDE, || {
+    const TASKS: f32 = 48.0;
+
+    let (fill, ink) = Look::Tonal.colors(c);
+
+    let label = ui::strong(t("Task manager", "Диспетчер задач"), ui::BODY, ink);
+
+    let tasks = ui::fill_width(TASKS).fill(ui::lit("resources tasks", fill, ink)).align_child(Center, Center).child(label);
+
+    let tasks = ui::tap(tasks, "resources tasks", || {
         crate::state::Panels::close();
         windows::tasks::open();
     });
 
-    let height = padding * 2.0 + CARD * 3.0 + 8.0 * 2.0 + 12.0 + ui::BUTTON;
+    let mut rows = charts(c, INSIDE);
 
-    ui::sheet(c, INSIDE + padding * 2.0, height, padding).child(
-        Column::new(children![
-            charts(c, INSIDE),
-            Row::new(children![tasks]).width(Parent).justify(amane::End),
-        ])
-        .gap(12.0)
-        .width(Parent),
-    )
+    rows.push(tasks);
+
+    let height = padding * 2.0 + (CARD + ui::ROW_GAP) * 3.0 + TASKS;
+
+    ui::sheet(c, INSIDE + padding * 2.0, height, padding).child(ui::rows(rows))
 }

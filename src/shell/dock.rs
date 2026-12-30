@@ -1,6 +1,7 @@
-//! An optional dock: a button for the launcher, pinned programs, then whatever else is open.
+//! An optional dock: a button for the launcher, pinned programs, then whatever else is open. Each of the
+//! three is a plate of its own, joined to the next like the buttons of the bar.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use amane::{
     Apps, Button, Center, Full, InputArea, Layer, LayerWindow, Monitor, Rectangle, Service, Stack, Vertical, Widget, Zone,
@@ -11,29 +12,30 @@ use crate::config::{Settings, keep};
 use crate::plugins::scene::{self, Ledge};
 use crate::services::held::{held, shared};
 use crate::services::windows::{Window, Windows, close, focus};
-use crate::services::{app_icon, icon_of, own_symbol, start, window_name};
+use crate::services::{find_app, own_symbol, same_app, start, window_name};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme};
 use crate::ui::grip::{self, Release};
 use crate::ui::motion::{self, QUICK, STEADY, glide, spring};
 use crate::windows::{settings, tasks, tools};
-use crate::ui::shapes::{Form, shape};
-use crate::ui::{self, Items, at, icon, icons, lit, surface, width_of};
+use crate::ui::{self, Corners, Items, at, icon, icons, lit, squeezed, surface, width_of};
 
 /// Between the dock and the edge of the screen, or the border.
 fn margin() -> f32 {
     Settings::read().config.dock.distance.clamp(0.0, 48.0).round()
 }
 
-/// Around the icon in its cell, and around the cells.
-const AROUND: f32 = 7.0;
-const PAD: f32 = 8.0;
+/// Around the tiles on every side. The marks lie in it, below them.
+const PAD: f32 = 9.0;
 
-/// Room for the marks under the icons.
-const MARKS: f32 = 10.0;
+/// Between two tiles, and between two plates.
+const APART: f32 = 6.0;
+const JOINT: f32 = 3.0;
 
-/// The line between what is pinned and what is not.
-const LINE: f32 = 17.0;
+/// The corners of a plate where the next one is.
+const INNER: f32 = 8.0;
+
+const MARK: f32 = 3.0;
 
 /// Room above the dock for the name of what the pointer is on.
 const LABELS: f32 = 44.0;
@@ -43,12 +45,18 @@ const STRIP: f32 = 3.0;
 
 const LAUNCHER: &str = "dock launcher";
 
-fn icon_size() -> f32 {
-    Settings::read().config.dock.size.clamp(24.0, 64.0).round()
+/// How large a tile is. What is drawn on it is as large as the settings say.
+fn tile() -> f32 {
+    Settings::read().config.dock.size.clamp(24.0, 64.0).round() + 8.0
 }
 
 fn height() -> f32 {
-    icon_size() + AROUND + MARKS + PAD + 2.0
+    tile() + PAD * 2.0
+}
+
+/// How long a plate with this many tiles is.
+fn plate(tiles: usize) -> f32 {
+    tiles as f32 * (tile() + APART) - APART + PAD * 2.0
 }
 
 /// How much of the screen the dock keeps free of windows.
@@ -63,7 +71,7 @@ pub fn top() -> f32 {
     bar::around().bottom + margin() + height()
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Slot {
     app: String,
     name: String,
@@ -71,17 +79,11 @@ struct Slot {
     pinned: bool,
 }
 
-fn same(first: &str, second: &str) -> bool {
-    let short = |name: &str| name.to_lowercase().rsplit('.').next().map(String::from).unwrap_or_default();
-
-    short(first) == short(second)
-}
-
 fn slot(app: &str, pinned: bool) -> Slot {
     let windows = Windows::read();
     let apps = held::<Apps>();
 
-    let mine: Vec<Window> = windows.list.iter().filter(|window| same(&window.app, app)).cloned().collect();
+    let mine: Vec<Window> = windows.list.iter().filter(|window| same_app(&window.app, app)).cloned().collect();
 
     Slot {
         name: mine.first().map_or_else(|| window_name(&apps, app, app), |window| window_name(&apps, &window.app, &window.title)),
@@ -102,7 +104,7 @@ fn slots() -> Vec<Slot> {
     let mut others: Vec<String> = Vec::new();
 
     for app in open {
-        if !pinned.iter().chain(&others).any(|name| same(name, &app)) {
+        if !pinned.iter().chain(&others).any(|name| same_app(name, &app)) {
             others.push(app);
         }
     }
@@ -111,7 +113,7 @@ fn slots() -> Vec<Slot> {
         .iter()
         .map(|app| slot(app, true))
         // one that is not installed stays in the settings, and out of sight
-        .filter(|slot| !slot.windows.is_empty() || own_symbol(&slot.app).is_some() || app_icon(&held::<Apps>(), &slot.app).is_some())
+        .filter(|slot| !slot.windows.is_empty() || own_symbol(&slot.app).is_some() || find_app(&held::<Apps>(), &slot.app).is_some())
         .chain(others.iter().map(|app| slot(app, false)))
         .collect()
 }
@@ -124,11 +126,7 @@ pub fn launch(app: &str) {
         _ => {}
     }
 
-    let apps = held::<Apps>();
-
-    let icon = app_icon(&apps, app);
-
-    if let Some(found) = apps.list().iter().find(|known| icon.is_some() && icon_of(known) == icon) {
+    if let Some(found) = find_app(&held::<Apps>(), app) {
         start(found.exec());
     }
 }
@@ -149,6 +147,9 @@ impl Service for Near {
 thread_local! {
     /// Where the program in hand would go among the pinned ones, or nowhere.
     static TARGET: Cell<Option<usize>> = const { Cell::new(None) };
+
+    /// What is on the dock and where, for what has left it since. Nothing until it was drawn once.
+    static SEEN: RefCell<Option<Vec<(Slot, f32)>>> = const { RefCell::new(None) };
 }
 
 fn id_of(app: &str) -> String {
@@ -183,12 +184,12 @@ fn released(release: Release) {
 /// Puts a program among the pinned ones, or takes it out of them.
 fn move_to(app: &str, place: Option<usize>) {
     // what is pinned but not installed is not seen, and must not be counted
-    let seen: Vec<String> = slots().into_iter().filter(|slot| slot.pinned && !same(&slot.app, app)).map(|slot| slot.app).collect();
+    let seen: Vec<String> = slots().into_iter().filter(|slot| slot.pinned && !same_app(&slot.app, app)).map(|slot| slot.app).collect();
 
     Settings::change(|config| {
         let pinned = &mut config.dock.pinned;
 
-        pinned.retain(|name| !same(name, app));
+        pinned.retain(|name| !same_app(name, app));
 
         if let Some(place) = place {
             let at = seen.get(place).and_then(|next| pinned.iter().position(|name| name == next)).unwrap_or(pinned.len());
@@ -199,7 +200,7 @@ fn move_to(app: &str, place: Option<usize>) {
 }
 
 pub fn is_pinned(app: &str) -> bool {
-    Settings::read().config.dock.pinned.iter().any(|name| same(name, app))
+    Settings::read().config.dock.pinned.iter().any(|name| same_app(name, app))
 }
 
 pub fn pin(app: &str, pinned: bool) {
@@ -253,14 +254,14 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         return super::away("amend4-dock", Layer::Top);
     }
 
-    let icon_size = icon_size();
-    let cell = icon_size + AROUND * 2.0;
+    let tile = tile();
+    let cell = tile + APART;
     let tall = height();
 
     let held = grip::held().filter(|(id, ..)| id.starts_with("dock "));
     let taken = held.as_ref().and_then(|(id, ..)| slots.iter().find(|slot| id_of(&slot.app) == *id)).cloned();
 
-    let first = if dock.launcher { cell } else { 0.0 };
+    let first = if dock.launcher { tall + JOINT } else { 0.0 };
 
     let (pinned, others): (Vec<&Slot>, Vec<&Slot>) = slots.iter().partition(|slot| slot.pinned);
 
@@ -272,7 +273,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let (mut row, rest) = (left(&pinned), left(&others));
 
     let whole = |pinned: usize, others: usize| {
-        first + (pinned + others) as f32 * cell + if pinned + usize::from(dock.launcher) > 0 && others > 0 { LINE } else { 0.0 } + PAD * 2.0
+        first + [pinned, others].into_iter().filter(|count| *count > 0).map(|count| plate(count) + JOINT).sum::<f32>() - JOINT
     };
 
     let screen = monitor.width as f32;
@@ -326,16 +327,12 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let spot =
         surface::Spot { x: aside + (screen - width) / 2.0, y: monitor.height as f32 - top(), screen: (screen, monitor.height as f32) };
 
-    let ledge = Ledge { x: spot.x, y: spot.y + (tall + below) * away, width, radius: 24.0, hangs: false };
+    let corner = ui::tile_corner(tile) + PAD;
+
+    let ledge = Ledge { x: spot.x, y: spot.y + (tall + below) * away, width, radius: corner, hangs: false };
 
     scene::note(output, "dock", vec![ledge]);
 
-    let ground =
-        Rectangle::new().width(width).height(tall).radius(24.0).fill(surface::paint(&c, c.surface_container)).border(1.0, ui::rim(&c));
-
-    layers.push(Box::new(at(from, down, surface::mounted(&c, ground, spot, 24.0, false))));
-
-    let mut x = from + PAD;
     let mut named: Option<(String, f32)> = None;
 
     let mut mark = |id: &str, name: &str, middle: f32| {
@@ -347,46 +344,111 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     };
 
     if dock.launcher {
-        mark(LAUNCHER, crate::i18n::t("Search", "Поиск"), x + cell / 2.0);
+        mark(LAUNCHER, crate::i18n::t("Search", "Поиск"), from + tall / 2.0);
 
-        let open = Panels::read().is_open(Panel::Launcher);
+        let button = launcher(&c, tall, (corner, if row.is_empty() && apart.is_empty() { corner } else { INNER }));
 
-        layers.push(Box::new(at(x, down + 1.0, launcher(&c, icon_size, cell, open))));
-
-        x += cell;
+        layers.push(Box::new(at(from, down, button)));
     }
 
-    let count = row.len();
+    // the plates under the programs. One without any shrinks away between the others
+    let mut start = first;
 
-    for (index, slot) in row.iter().chain(&apart).enumerate() {
-        if index == count && (count > 0 || dock.launcher) {
-            let line = Rectangle::new().width(2.0).height(icon_size * 0.7).radius(1.0).fill(c.outline_variant);
+    for (name, count) in [("pinned", row.len()), ("open", apart.len())] {
+        let here = glide(format!("dock {name} here"), if count > 0 { 1.0 } else { 0.0 }, QUICK);
 
-            layers.push(Box::new(at(x + (LINE - 2.0) / 2.0, down + 1.0 + AROUND + icon_size * 0.15, line)));
+        let is_first = start == 0.0;
+        let is_last = name == "open" || apart.is_empty();
 
-            x += LINE;
+        let end = if count > 0 { start + plate(count) } else { start };
+
+        if here > 0.0 {
+            // on the way it moves with its programs
+            let (left, right) = (spring(format!("dock {name} from"), start), spring(format!("dock {name} to"), end));
+
+            let round = |which: &str, outer: bool| glide(format!("dock {name} {which}"), if outer { corner } else { INNER }, QUICK);
+
+            let (before, after) = (round("before", is_first), round("after", is_last));
+
+            let long = (right - left).max(1.0);
+
+            let corners = Corners(before, after, before, after);
+
+            let ground = corners.on(Rectangle::new().width(long).height(tall)).fill(surface::paint(&c, c.surface_container));
+
+            let ground = surface::mounted_with(&c, ground, spot.moved(left, 0.0), corners, false);
+
+            layers.push(Box::new(at(from + left, down, if here < 1.0 { ground.opacity(here) } else { ground })));
+        } else {
+            motion::put(&format!("dock {name} from"), start);
+            motion::put(&format!("dock {name} to"), start);
         }
 
+        if count > 0 {
+            start = end + JOINT;
+        }
+    }
+
+    let second = first + if row.is_empty() { 0.0 } else { plate(row.len()) + JOINT };
+
+    let places: Vec<(Slot, f32)> = row
+        .iter()
+        .enumerate()
+        .map(|(index, slot)| (slot.clone(), first + PAD + index as f32 * cell))
+        .chain(apart.iter().enumerate().map(|(index, slot)| (slot.clone(), second + PAD + index as f32 * cell)))
+        .collect();
+
+    let is_here = |app: &str| slots.iter().any(|slot| slot.app == app);
+    let is_seen = |id: &str, here: bool| motion::present(&format!("{id} here"), here);
+
+    let before = SEEN.with_borrow(Clone::clone);
+
+    // the first time everything is there at once
+    if before.is_none() {
+        for (slot, _) in &places {
+            motion::put(&format!("present {} here", id_of(&slot.app)), 1.0);
+        }
+    }
+
+    // a program that was closed shrinks away where it was
+    let gone: Vec<(Slot, f32)> =
+        before.unwrap_or_default().into_iter().filter(|(slot, _)| !is_here(&slot.app) && is_seen(&id_of(&slot.app), false) > 0.0).collect();
+
+    for (slot, x) in &gone {
         let id = id_of(&slot.app);
+
+        let here = is_seen(&id, false);
+
+        layers.push(Box::new(at(from + x - APART / 2.0, down, program(&c, slot, &id, tile, false).scale(here).opacity(here))));
+    }
+
+    for (slot, x) in &places {
+        let id = id_of(&slot.app);
+
+        let here = is_seen(&id, true);
 
         if taken.as_ref().is_none_or(|taken| taken.app != slot.app) {
             // relative to the dock, so that its own growing does not count as moving
-            let place = from + spring(format!("{id} x"), x - from);
+            let place = from + spring(format!("{id} x"), *x);
 
-            mark(&id, &slot.name, place + cell / 2.0);
+            mark(&id, &slot.name, place + tile / 2.0);
 
-            layers.push(Box::new(at(place, down + 1.0, program(&c, slot, &id, icon_size, cell))));
+            let program = program(&c, slot, &id, tile, false);
+
+            let program = if here < 1.0 { program.scale(0.5 + 0.5 * here).opacity(here) } else { program };
+
+            layers.push(Box::new(at(place - APART / 2.0, down, program)));
         }
-
-        x += cell;
     }
 
+    SEEN.set(Some(places.into_iter().chain(gone).collect()));
+
     if let (Some((id, start, now)), Some(taken)) = (&held, &taken) {
-        let place = now.x - cell / 2.0;
+        let place = now.x - tile / 2.0;
 
         motion::put(&format!("{id} x"), place - from);
 
-        let lifted = at(place, down + 1.0 + (now.y - start.y).min(0.0), program(&c, taken, id, icon_size, cell));
+        let lifted = at(place - APART / 2.0, down + (now.y - start.y).min(0.0), program(&c, taken, id, tile, true));
 
         layers.push(Box::new(lifted.opacity(if target.is_some() || !taken.windows.is_empty() { 1.0 } else { 0.5 })));
     }
@@ -426,13 +488,15 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let window = if dock.hide { window.space(Zone::Ignore) } else { window.space(Zone::Reserve).reserve(tall + margin()) };
 
-    let field = grip::ground(Rectangle::new().width(window_width).height(window_height), released);
+    let ground = format!("dock ground {output}");
+
+    let field = grip::ground(&ground, Rectangle::new().width(window_width).height(window_height), released);
 
     // the ground hears when the pointer comes and goes as well, and a dock that hides has to know
     let layers = Stack::new(layers).width(window_width).height(window_height);
 
     window.child(field.on_hover(move |inside| {
-        grip::crossed(inside, released);
+        grip::crossed(&ground, inside, released);
 
         if Near::read().0 != inside {
             Near::write().0 = inside;
@@ -440,65 +504,69 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     }).child(layers))
 }
 
-fn launcher(c: &Scheme, size: f32, cell: f32, open: bool) -> Rectangle {
+/// The button for the launcher is a plate by itself. It rounds up while the launcher is open.
+fn launcher(c: &Scheme, tall: f32, (before, after): (f32, f32)) -> Rectangle {
     let near = motion::hover(LAUNCHER);
 
-    let turn = spring("dock launcher turn", if open { 1.0 } else { 0.0 });
+    let open = spring("dock launcher open", if Panels::read().is_open(Panel::Launcher) { 1.0 } else { 0.0 });
 
-    let mark = ui::stack_center(
-        size,
-        size,
-        shape(Form::Cookie(9), size, turn * 0.35 + near * 0.1, c.primary),
-        icon(icons::SEARCH, (size * 0.55).round(), c.on_primary),
-    );
+    let corner = |rest: f32| squeezed(LAUNCHER, rest + (tall / 2.0 - rest) * open, 14.0);
 
-    piece(LAUNCHER, cell).child(at(AROUND, AROUND, ui::boxed(size, size, mark)))
+    let button = Corners(corner(before), corner(after), corner(before), corner(after)).on(Rectangle::new().width(tall).height(tall));
+
+    let size = (tall * 0.42).round();
+
+    let sign = ui::boxed(size, size, icon(icons::SEARCH, size, c.on_primary)).scale(1.0 + 0.1 * near - 0.08 * motion::pressed(LAUNCHER));
+
+    piece(button.fill(lit(LAUNCHER, c.primary, c.on_primary)).align_child(Center, Center).child(sign), LAUNCHER)
 }
 
-fn piece(id: &str, cell: f32) -> Rectangle {
+fn piece(rectangle: Rectangle, id: &str) -> Rectangle {
     let hovered = String::from(id);
 
-    let piece = Rectangle::new().width(cell).height(cell + 4.0).cursor(amane::Pointer).name(id).on_hover(move |inside| motion::set_hovered(&hovered, inside));
+    let piece = rectangle.cursor(amane::Pointer).name(id).on_hover(move |inside| motion::set_hovered(&hovered, inside));
 
     grip::piece(piece, id)
 }
 
-/// A program: its icon, and under it a mark for each of its windows.
-fn program(c: &Scheme, slot: &Slot, id: &str, size: f32, cell: f32) -> Rectangle {
+/// A program: its tile, and under it a mark for each of its windows. It is as wide as the way to the next
+/// one, so the pointer never falls between two of them.
+fn program(c: &Scheme, slot: &Slot, id: &str, tile: f32, lifted: bool) -> Rectangle {
     let calm = grip::held().is_some();
     let near = if calm { 0.0 } else { motion::hover(id) };
 
-    let picture = ui::app(c, &slot.app, size);
-
-    let back = Rectangle::new().width(cell - 4.0).height(cell - 4.0).radius(16.0).fill(if calm {
-        amane::Color::TRANSPARENT
-    } else {
-        lit(id, amane::Color::TRANSPARENT, c.on_surface)
-    });
-
     let focused = slot.windows.iter().position(|window| window.focused);
+
+    let front = glide(format!("{id} front"), if focused.is_some() { 1.0 } else { 0.0 }, QUICK);
+
+    let corner = ui::tile_corner(tile);
+
+    let picture = ui::app_tile(c, &slot.app, tile, squeezed(id, corner, corner * 0.6), front);
+
+    let larger = spring(format!("{id} lifted"), if lifted { 0.12 } else { 0.0 }) + 0.05 * near - 0.06 * motion::pressed(id);
 
     // the one in front is a line, the others are dots
     let marks = (0..slot.windows.len().min(4)).map(|index| {
         let front = focused.is_some_and(|at| at.min(3) == index);
 
-        let wide = glide(format!("{id} mark {index}"), if front { 16.0 } else { 5.0 }, QUICK);
+        let wide = spring(format!("{id} mark {index}"), if front { 16.0 } else { MARK + 1.0 }).max(MARK);
 
-        Box::new(Rectangle::new().width(wide).height(4.0).radius(Full).fill(if front { c.primary } else { c.on_surface_variant }))
+        Box::new(Rectangle::new().width(wide).height(MARK).radius(Full).fill(if front { c.primary } else { c.on_surface_variant }))
             as Box<dyn Widget>
     });
 
     let marks = Rectangle::new()
-        .width(cell)
-        .height(4.0)
+        .width(tile)
+        .height(MARK)
         .align_child(Center, Center)
-        .child(amane::Row::new(marks.collect()).gap(3.0).align(Center));
+        .child(amane::Row::new(marks.collect()).gap(MARK).align(Center));
 
     let layers: Items = vec![
-        Box::new(at(2.0, 2.0, back)),
-        Box::new(at(AROUND, AROUND - near * 2.0, picture.scale(1.0 + 0.06 * near))),
-        Box::new(at(0.0, AROUND + size + 5.0, marks)),
+        Box::new(at(APART / 2.0, PAD, picture.scale(1.0 + larger))),
+        Box::new(at(APART / 2.0, PAD + tile + (PAD - MARK) / 2.0, marks)),
     ];
 
-    piece(id, cell).child(Stack::new(layers).width(cell).height(cell + 4.0))
+    let (wide, tall) = (tile + APART, tile + PAD * 2.0);
+
+    piece(Rectangle::new().width(wide).height(tall), id).child(Stack::new(layers).width(wide).height(tall))
 }

@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
+use std::mem::MaybeUninit;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -289,11 +290,20 @@ fn temperature() -> Option<f32> {
 }
 
 fn disk() -> Option<(u64, u64)> {
-    let answer = amane::output("df -kP / | tail -n 1");
+    let mut about = MaybeUninit::<libc::statvfs>::uninit();
 
-    let numbers: Vec<u64> = answer.split_whitespace().skip(1).take(2).filter_map(|number| number.parse().ok()).collect();
+    // SAFETY: the kernel fills all of it, unless it says that it could not
+    let about = unsafe {
+        if libc::statvfs(c"/".as_ptr(), about.as_mut_ptr()) != 0 {
+            return None;
+        }
 
-    Some((numbers.get(1)? * 1024, numbers.first()? * 1024))
+        about.assume_init()
+    };
+
+    let size = about.f_frsize;
+
+    Some(((about.f_blocks - about.f_bfree) * size, about.f_blocks * size))
 }
 
 /// Mice, keyboards and gamepads tell the kernel, headphones tell BlueZ.

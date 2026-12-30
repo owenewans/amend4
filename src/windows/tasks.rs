@@ -18,19 +18,19 @@ use crate::panels::resources::of;
 use crate::services::held::{held, shared};
 use crate::services::processes::{Process, Processes, end, keep_watching};
 use crate::services::stats::{Stats, size_text};
-use crate::services::{app_icon, window_name, windows};
+use crate::services::{app_icon, menu_icon, same_app, window_name, windows};
 use crate::theme::{Scheme, Theme, alpha, mix};
 use crate::ui::motion::{self, QUICK, STEADY, glide, glide_from};
 use crate::ui::scroll;
 use crate::ui::shapes::{Form, graph};
-use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, lit, meter, segmented, strong, surface, text, width_of};
+use crate::ui::{self, BODY, Ends, Items, Look, ROW_GAP, SMALL, icon, icons, lit, meter, segmented, strong, surface, text, width_of};
 
 const NAME: &str = "tasks";
 
 const LIST: &str = "processes";
 
 const EDGE: f32 = 20.0;
-const GAP: f32 = 8.0;
+const GAP: f32 = 12.0;
 
 /// A card above the list, and a row in it.
 const CARD: f32 = 136.0;
@@ -117,7 +117,7 @@ pub fn open() {
 
     drop(tasks);
 
-    open_window(NAME, || crate::ui::motion::settled(NAME, view));
+    open_window(NAME, view);
 }
 
 pub fn view() -> Window {
@@ -151,9 +151,9 @@ pub fn view() -> Window {
 
     let (cards, cards_height) = cards(&c, inside, tasks.order);
 
-    let room = height - EDGE - cards_height - 14.0 - 40.0 - 12.0;
+    let room = height - EDGE - cards_height - 40.0 - GAP * 2.0;
 
-    let body = Column::new(children![cards, ui::space(1.0, 14.0), ui::spread(which, search), ui::space(1.0, 12.0), programs(&c, inside, room)])
+    let body = Column::new(children![cards, ui::space(1.0, GAP), ui::spread(which, search), ui::space(1.0, GAP), programs(&c, inside, room)])
         .width(Parent);
 
     Window::new()
@@ -266,30 +266,38 @@ fn cards(c: &Scheme, width: f32, order: Order) -> (Column, f32) {
     // on a narrow window they stand in two rows
     let across = if width >= cards.len() as f32 * 190.0 { cards.len() } else { 2 };
 
+    let all = cards.len().div_ceil(across);
+
     let mut rows: Items = Vec::new();
     let mut cards = cards.into_iter().peekable();
 
     while cards.peek().is_some() {
         let row: Vec<Card> = cards.by_ref().take(across).collect();
 
-        // one that is left over takes the whole row
-        let each = ((width - GAP * (row.len() - 1) as f32) / row.len() as f32).floor();
+        let count = row.len();
 
-        let row = row.into_iter().map(|item| {
+        // one that is left over takes the whole row, and so does what is left of a pixel
+        let each = ((width - ROW_GAP * (count - 1) as f32) / count as f32).floor();
+        let last = width - (each + ROW_GAP) * (count - 1) as f32;
+
+        let ends = Ends::ALL.below(rows.len(), all);
+
+        let row = row.into_iter().enumerate().map(|(place, item)| {
             let chosen = item.order.is_some_and(|known| known == order);
+            let wide = if place + 1 == count { last } else { each };
 
-            Box::new(card(c, item, each, chosen)) as Box<dyn Widget>
+            Box::new(card(c, item, wide, ends.beside(place, count), chosen)) as Box<dyn Widget>
         });
 
-        rows.push(Box::new(Row::new(row.collect()).gap(GAP)));
+        rows.push(Box::new(Row::new(row.collect()).gap(ROW_GAP)));
     }
 
-    let height = rows.len() as f32 * (CARD + GAP) - GAP;
+    let height = rows.len() as f32 * (CARD + ROW_GAP) - ROW_GAP;
 
-    (Column::new(rows).gap(GAP), height)
+    (Column::new(rows).gap(ROW_GAP), height)
 }
 
-fn card(c: &Scheme, card: Card, width: f32, chosen: bool) -> Rectangle {
+fn card(c: &Scheme, card: Card, width: f32, ends: Ends, chosen: bool) -> Rectangle {
     const PAD: f32 = 14.0;
     const BADGE: f32 = 36.0;
     const GRAPH: f32 = 46.0;
@@ -343,10 +351,14 @@ fn card(c: &Scheme, card: Card, width: f32, chosen: bool) -> Rectangle {
         ui::at(PAD, 12.0 + BADGE + 4.0, words),
     ];
 
-    let body = Rectangle::new()
-        .width(width)
-        .height(CARD)
-        .radius(ui::squeezed(&id, 24.0, 16.0))
+    // the one the list is sorted by is round on all sides
+    let round = motion::spring(format!("{id} round"), if chosen { 1.0 } else { 0.0 });
+
+    let inner = ui::squeezed(&id, ui::INNER + (ui::corner() - ui::INNER) * round, 4.0);
+
+    let body = ends
+        .corners(ui::squeezed(&id, ui::corner(), 10.0), inner)
+        .on(Rectangle::new().width(width).height(CARD))
         .clip()
         .fill(if card.order.is_some() { lit(&id, base, ink) } else { base })
         .child(Stack::new(layers));
@@ -434,8 +446,13 @@ fn listed(tasks: &Tasks, processes: &Processes) -> Rc<Vec<Program>> {
 fn sorted(tasks: &Tasks, processes: &Processes, apps: &Apps) -> Vec<Program> {
     let mut groups = grouped(&processes.list);
 
+    let windows = windows::Windows::read();
+
     for group in &mut groups {
-        group.icon = app_icon(apps, &group.key);
+        // themes have an icon for "sleep" too, and only a window makes a program of what is in no menu
+        let seen = windows.list.iter().any(|window| same_app(&window.app, &group.key));
+
+        group.icon = if seen { app_icon(apps, &group.key) } else { menu_icon(apps, &group.key) };
 
         if group.icon.is_some() {
             group.name = window_name(apps, &group.key, "");
@@ -544,9 +561,7 @@ fn programs(c: &Scheme, width: f32, height: f32) -> Rectangle {
         .map(|(index, (group, (top, below)))| {
             let row = program(c, group, (width, below), (cores, most), tasks.opened == group.key, &tasks.asked);
 
-            let (first, last) = (if index == 0 { ui::ROUND.0 } else { ui::ROUND.1 }, if index + 1 == groups.len() { ui::ROUND.0 } else { ui::ROUND.1 });
-
-            let row = row.radius_top_left(first).radius_top_right(first).radius_bottom_left(last).radius_bottom_right(last);
+            let row = ui::Ends::ALL.below(index, groups.len()).on(row);
 
             Box::new(ui::below(top, row)) as Box<dyn Widget>
         })
@@ -579,7 +594,7 @@ fn program(
     let id = format!("process {}", group.key);
 
     let picture = match &group.icon {
-        Some(path) => ui::tint::picture(c, path, PICTURE),
+        Some(path) => ui::tint::tile(c, path, PICTURE, ui::tile_corner(PICTURE), 0.0),
         None => ui::stand_in(c, &group.key, PICTURE),
     };
 

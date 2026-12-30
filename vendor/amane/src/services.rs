@@ -20,10 +20,9 @@ mod write;
 
 use std::any::TypeId;
 use std::sync::{PoisonError, RwLockReadGuard};
-use std::thread;
 use std::time::Duration;
 
-use crate::changes;
+use crate::{Watch, changes};
 
 pub use apps::{Apps, DesktopApp};
 pub use audio::Audio;
@@ -50,6 +49,19 @@ pub trait Service: Send + Sync + Sized + 'static {
         Duration::from_secs(1)
     }
 
+    // services this one is worked out from, a change to one of them runs `update` right away
+    fn follows() -> Vec<TypeId> {
+        Vec::new()
+    }
+
+    /*
+     * how long after an `update` it has to run again; none for never, which
+     * leaves it to the services this one follows
+     */
+    fn next(&self) -> Option<Duration> {
+        Some(Self::interval())
+    }
+
     // reads the source again and says whether anything a window shows changed
     fn update(&mut self) -> bool {
         false
@@ -62,8 +74,12 @@ pub trait Service: Send + Sync + Sized + 'static {
      * an empty one
      */
     fn listen() {
+        let watch = Watch::new(Self::follows());
+
+        let mut next = Some(Self::interval());
+
         loop {
-            thread::sleep(Self::interval());
+            watch.wait(next);
 
             let mut service = Self::write();
 
@@ -71,6 +87,8 @@ pub trait Service: Send + Sync + Sized + 'static {
             if !service.update() {
                 service.quiet();
             }
+
+            next = service.next();
         }
     }
 

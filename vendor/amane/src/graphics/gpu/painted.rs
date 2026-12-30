@@ -1,88 +1,85 @@
-use vello::Scene;
-use vello::wgpu::Texture;
+use vello::wgpu::{Texture, TextureView};
 
-use super::Gpu;
+use crate::graphics::renderer::Command;
 
-// what vello drew at one place in the frame, kept with the scene that drew it
-pub struct Painted {
-    scene: Scene,
-    result: Texture,
+use super::Painter;
+use super::bounds::Region;
+use super::quads::Clips;
+
+// what vello drew for some shapes, kept with the shapes it drew
+pub(super) struct Painted {
+    shapes: Vec<(Command, Clips)>,
+    region: Region,
+
+    texture: Texture,
+    view: TextureView,
+
+    // the frame being drawn shows it too
+    used: bool,
 }
 
 /*
  * vello costs about the same however little it draws, and most frames
  * draw the same shapes as the frame before, like a ring that didn't move,
- * so an unchanged scene lays last frame's result again instead
+ * so unchanged shapes lay last frame's result again instead
  */
-impl Gpu {
-    // last frame's result for the scene painted at this place, if nothing changed
+impl Painter {
+    // last frame's result for the same shapes, if there is one
     pub(super) fn unchanged(
-        &self,
-        index: usize,
-        scene: &Scene,
-        canvas: &Texture,
-    ) -> Option<&Texture> {
-        let Some(Some(painted)) = self.painted.get(index) else {
-            return None;
-        };
+        &mut self,
+        shapes: &[(&Command, Clips)],
+        region: Region,
+    ) -> Option<TextureView> {
+        let kept = self.own.painted.iter_mut().find(|painted| {
+            !painted.used && painted.region == region && same(&painted.shapes, shapes)
+        })?;
 
-        let same_size =
-            painted.result.width() == canvas.width() && painted.result.height() == canvas.height();
+        kept.used = true;
 
-        if !same_size || !same(&painted.scene, scene) {
-            return None;
-        }
-
-        Some(&painted.result)
+        Some(kept.view.clone())
     }
 
-    // scenes with images or gradients point at textures that can change, so those are never kept
-    pub(super) fn keep(&mut self, index: usize, scene: &Scene, result: Texture) {
-        if self.painted.len() <= index {
-            self.painted.resize_with(index + 1, || None);
-        }
+    pub(super) fn keep(
+        &mut self,
+        shapes: &[(&Command, Clips)],
+        region: Region,
+        texture: Texture,
+        view: TextureView,
+    ) {
+        let shapes = shapes
+            .iter()
+            .map(|(command, clips)| ((*command).clone(), *clips))
+            .collect();
 
-        let resources = &scene.encoding().resources;
-
-        let painted = if resources.patches.is_empty() && resources.glyph_runs.is_empty() {
-            Some(Painted {
-                scene: scene.clone(),
-                result,
-            })
-        } else {
-            self.give_back(result);
-
-            None
-        };
-
-        let old = std::mem::replace(&mut self.painted[index], painted);
-
-        if let Some(old) = old {
-            self.give_back(old.result);
-        }
+        self.own.painted.push(Painted {
+            shapes,
+            region,
+            texture,
+            view,
+            used: true,
+        });
     }
 
-    // places this frame didn't reach are gone, like a closed popup
+    // results this frame didn't use are of shapes that are gone or changed
     pub(super) fn forget_unpainted(&mut self) {
-        while self.painted.len() > self.painting {
-            let Some(Some(old)) = self.painted.pop() else {
-                continue;
-            };
+        let painted = std::mem::take(&mut self.own.painted);
 
-            self.give_back(old.result);
+        for mut painted in painted {
+            if painted.used {
+                painted.used = false;
+
+                self.own.painted.push(painted);
+            } else {
+                self.give_back(painted.texture);
+            }
         }
     }
 }
 
-fn same(kept: &Scene, scene: &Scene) -> bool {
-    let kept = kept.encoding();
-    let scene = scene.encoding();
-
-    kept.path_tags == scene.path_tags
-        && kept.path_data == scene.path_data
-        && kept.draw_tags == scene.draw_tags
-        && kept.draw_data == scene.draw_data
-        && kept.transforms == scene.transforms
-        && kept.styles == scene.styles
-        && kept.flags == scene.flags
+fn same(kept: &[(Command, Clips)], shapes: &[(&Command, Clips)]) -> bool {
+    kept.len() == shapes.len()
+        && kept
+            .iter()
+            .zip(shapes)
+            .all(|((kept, kept_clips), (shape, clips))| kept_clips == clips && kept == *shape)
 }

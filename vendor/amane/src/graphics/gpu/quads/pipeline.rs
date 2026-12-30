@@ -5,11 +5,12 @@ use vello::wgpu::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
     BufferBindingType, ColorTargetState, ColorWrites, Device, FilterMode, FragmentState,
     MipmapFilterMode, PipelineLayoutDescriptor, Queue, RenderPipelineDescriptor, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderStages, Texture, TextureFormat, TextureSampleType,
-    TextureViewDimension, VertexState, include_wgsl,
+    SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages,
+    Texture, TextureFormat, TextureSampleType, TextureViewDimension, VertexState,
 };
 
 use crate::graphics::gpu::atlas::Atlas;
+use crate::graphics::gpu::cut::erase_blend;
 use crate::graphics::gpu::{picture, texture};
 use crate::graphics::image::Bitmap;
 
@@ -33,39 +34,15 @@ impl Quads {
             immediate_size: 0,
         });
 
-        let module = device.create_shader_module(include_wgsl!("../quads.wgsl"));
+        let source = concat!(
+            include_str!("../rounded.wgsl"),
+            include_str!("../quads.wgsl")
+        );
 
-        // the canvas holds premultiplied colors, so the quads land on it the same way
-        let pipeline = |blend| {
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: None,
-                layout: Some(&layout),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some("vertex"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(FragmentState {
-                    module: &module,
-                    entry_point: Some("fragment"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ColorTargetState {
-                        format: TextureFormat::Rgba8Unorm,
-                        blend: Some(blend),
-                        write_mask: ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-
-        let erase_pipeline = pipeline(super::super::cut::erase_blend());
-        let pipeline = pipeline(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("quads"),
+            source: ShaderSource::Wgsl(source.into()),
+        });
 
         // smooth between pixels and between the prepared sizes
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -77,14 +54,14 @@ impl Quads {
             ..Default::default()
         });
 
-        let empty = Bitmap::empty();
-        let empty = picture::upload(device, queue, &empty);
+        let empty = picture::upload(device, queue, &Bitmap::empty());
 
         let blank = picture_group(device, &picture_inputs, &empty, &sampler);
 
         Self {
-            pipeline,
-            erase_pipeline,
+            module,
+            layout,
+            pipelines: HashMap::new(),
             inputs,
             picture_inputs,
             sampler,
@@ -93,7 +70,51 @@ impl Quads {
             blank,
             waiting: Vec::new(),
             runs: Vec::new(),
+            covered: None,
         }
+    }
+
+    pub(super) fn make_pipeline(&mut self, device: &Device, format: TextureFormat, erase: bool) {
+        let key = (format, erase);
+
+        if self.pipelines.contains_key(&key) {
+            return;
+        }
+
+        // the canvas holds premultiplied colors, so the quads land on it the same way
+        let blend = if erase {
+            erase_blend()
+        } else {
+            BlendState::PREMULTIPLIED_ALPHA_BLENDING
+        };
+
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&self.layout),
+            vertex: VertexState {
+                module: &self.module,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: &self.module,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        self.pipelines.insert(key, pipeline);
     }
 }
 

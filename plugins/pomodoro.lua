@@ -57,32 +57,29 @@ item = amend4.item {
     end,
 
     view = function()
+        local done = store.done or 0
+
         return ui.column {
-            align = "center",
-            gap = 14,
-            ui.ring { value = left / length(), text = clock(), size = 150, color = working and "primary" or "tertiary" },
-            ui.row {
+            ui.card {
                 align = "center",
-                ui.button { icon = "skip_next", style = "plain", on_click = skip },
-                ui.button {
-                    icon = running and "pause" or "play_arrow",
-                    style = "filled",
-                    size = 56,
-                    on_click = toggle,
+                gap = 12,
+                ui.ring { value = left / length(), text = clock(), size = 150, color = working and "primary" or "tertiary" },
+                done > 0 and ui.row {
+                    gap = 6,
+                    ui.icon("task_alt", { size = 18, color = "muted" }),
+                    ui.text(tostring(done), { color = "muted" }),
                 },
+            },
+            ui.row {
+                ui.button { icon = "skip_next", on_click = skip },
+                ui.button { icon = running and "pause" or "play_arrow", style = "filled", on_click = toggle },
                 ui.button {
                     icon = "restart_alt",
-                    style = "plain",
                     on_click = function()
                         left = length()
                         show()
                     end,
                 },
-            },
-            ui.row {
-                align = "center",
-                ui.icon("task_alt", { size = 18, color = "muted" }),
-                ui.text(tostring(store.done or 0), { style = "small" }),
             },
         }
     end,

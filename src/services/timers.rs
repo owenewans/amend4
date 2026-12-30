@@ -1,5 +1,6 @@
 //! Countdown timers and a stopwatch. They keep going with every window closed.
 
+use std::any::TypeId;
 use std::time::{Duration, Instant};
 
 use amane::Service;
@@ -48,8 +49,20 @@ impl Service for Timers {
         Self::default()
     }
 
-    fn interval() -> Duration {
-        Duration::from_millis(100)
+    fn follows() -> Vec<TypeId> {
+        vec![TypeId::of::<Self>()]
+    }
+
+    /// The next time one of them shows something else, or rings.
+    fn next(&self) -> Option<Duration> {
+        let into = |time: Duration, step: u128| time.as_millis() % step;
+
+        let timers = self.list.iter().filter(|timer| timer.running()).map(|timer| into(timer.left(), 1000));
+
+        let watch = self.watch_since.map(|_| 100 - into(self.stopwatch(), 100));
+
+        // a moment later, so that it is certainly over
+        timers.chain(watch).min().map(|milliseconds| Duration::from_millis(milliseconds as u64 + 1))
     }
 
     fn update(&mut self) -> bool {
@@ -59,9 +72,12 @@ impl Service for Timers {
             if done {
                 let name = if timer.label.is_empty() { length_text(timer.total) } else { timer.label.clone() };
 
-                super::sound::alarm();
+                // nobody who looks at the timers waits for the message
+                std::thread::spawn(move || {
+                    super::sound::alarm();
 
-                tell(t("Time is up", "Время вышло"), &name);
+                    tell(t("Time is up", "Время вышло"), &name);
+                });
             }
 
             !done

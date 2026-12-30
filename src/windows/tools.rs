@@ -16,9 +16,9 @@ use crate::services::held::shared;
 use crate::services::timers::{Timer, Timers, length_text, parse};
 use crate::services::track::time_text;
 use crate::theme::{Scheme, Theme, mix};
-use crate::ui::motion::{self, QUICK, glide, settled, spring};
+use crate::ui::motion::{self, QUICK, glide, spring};
 use crate::ui::shapes::{Form, Wave, shape, wavy_ring};
-use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, line_icon, strong, text};
+use crate::ui::{self, BODY, Ends, Items, SMALL, icon, icons, line_icon, strong, surface, text};
 
 const NAME: &str = "tools";
 
@@ -30,8 +30,8 @@ const RAIL: f32 = 92.0;
 
 /// The space around the page, and between the things on it.
 const EDGE: f32 = 12.0;
-const GAP: f32 = 12.0;
-const INSET: f32 = 20.0;
+const GAP: f32 = ui::APART;
+const INSET: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Page {
@@ -75,7 +75,7 @@ pub fn open() {
 
     TextInput::set_text("units amount", &Tools::read().amount);
 
-    open_window(NAME, || settled(NAME, view));
+    open_window(NAME, view);
 }
 
 pub fn open_at(page: Page) {
@@ -115,8 +115,8 @@ pub fn view() -> Window {
     let sheet = Rectangle::new()
         .width(sheet.0)
         .height(sheet.1)
-        .radius(28.0)
-        .fill(c.surface_container_low)
+        .radius(ui::SHEET)
+        .fill(c.surface_container)
         .padding(INSET)
         .align_child(Center, Start)
         .child(body);
@@ -254,7 +254,7 @@ fn timers(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
     let list: Box<dyn Widget> = if rows.is_empty() {
         Box::new(ui::empty(c, icons::HOURGLASS_EMPTY, t("No timers", "Таймеров нет"), ""))
     } else {
-        Box::new(ui::scroll(c, "timers", (width + INSET, height - top), INSET, Column::new(rows).gap(GAP).width(width)))
+        Box::new(ui::scroll::rounded(c, "timers", (width, height - top), ui::corner(), 0.0, Column::new(rows).gap(GAP).width(width)))
     };
 
     Rectangle::new().width(width).height(height).child(
@@ -306,35 +306,23 @@ fn timer_card(c: &Scheme, timer: &Timer, width: f32) -> Rectangle {
 
     let name = Rectangle::new().width(beside).height(20.0).align_child(Center, Center).child(strong(name, BODY, c.on_surface).elide());
 
-    let half = ((beside - 3.0) / 2.0).floor();
+    let half = ((beside - ui::ROW_GAP) / 2.0).floor();
 
-    let button = |name: &str, symbol: &str, (fill, ink): (Color, Color), first: bool, action: Box<dyn Fn()>| {
+    let button = |name: &str, symbol: &str, colors: (Color, Color), place: usize, action: Box<dyn Fn()>| {
         let id = format!("tool {name} {id}");
 
-        let body = Rectangle::new()
-            .width(half)
-            .height(TALL)
-            .fill(ui::lit(&id, fill, ink))
-            .align_child(Center, Center)
-            .child(icon(symbol, 22.0, ink));
-
-        ui::tap(ui::joined(body, (first, !first), TALL / 2.0, ui::squeezed(&id, 6.0, 12.0)), &id, action)
+        ui::piece(&id, (half, TALL), Ends::ALL.beside(place, 2), colors, icon(symbol, 22.0, colors.1), action)
     };
 
     let colors = if running { (c.primary, c.on_primary) } else { (c.secondary_container, c.on_secondary_container) };
 
     let buttons = Row::new(children![
-        button("pause", if running { icons::PAUSE } else { icons::PLAY_ARROW }, colors, true, Box::new(move || Timers::toggle(id))),
-        button("remove", icons::CLOSE, (c.surface_container_highest, c.on_surface), false, Box::new(move || Timers::remove(id))),
+        button("pause", if running { icons::PAUSE } else { icons::PLAY_ARROW }, colors, 0, Box::new(move || Timers::toggle(id))),
+        button("remove", icons::CLOSE, (c.surface_container_highest, c.on_surface), 1, Box::new(move || Timers::remove(id))),
     ])
-    .gap(3.0);
+    .gap(ui::ROW_GAP);
 
-    Rectangle::new()
-        .width(width)
-        .height(PAD * 2.0 + RING)
-        .radius(24.0)
-        .fill(c.surface_container)
-        .padding(PAD)
+    ui::group(c, width, PAD * 2.0 + RING, PAD)
         .align_child(Start, Center)
         .child(Row::new(children![ring, Column::new(children![name, buttons]).gap(12.0)]).gap(PAD).align(Center))
 }
@@ -377,36 +365,37 @@ fn watch(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
 
     let face = Stack::new(children![ring, ui::boxed(face_size, face_size, number)]).width(face_size).height(face_size);
 
-    let button = |id: &'static str, name: &str, wide: f32, (fill, ink): (Color, Color), action: fn()| {
-        let body = Rectangle::new()
-            .width(wide)
-            .height(BUTTON)
-            .radius(ui::squeezed(id, BUTTON / 2.0, 15.0))
-            .fill(ui::lit(id, fill, ink))
-            .align_child(Center, Center)
-            .child(icon(name, 28.0, ink));
+    let started = !time.is_zero();
 
-        Box::new(ui::tap(body, id, action)) as Box<dyn Widget>
+    // one bar under the face, which has a second button as soon as there is something to end or to note
+    let more = spring("watch more", if running || started { 1.0 } else { 0.0 }).max(0.0);
+
+    let count = if more > 0.05 { 2 } else { 1 };
+
+    let button = |id: &'static str, name: &str, wide: f32, place: usize, colors: (Color, Color), action: fn()| {
+        Box::new(ui::piece(id, (wide, BUTTON), Ends::ALL.beside(place, count), colors, icon(name, 28.0, colors.1), action)) as Box<dyn Widget>
     };
 
-    let wide = spring("watch wide", if running { 88.0 } else { 128.0 });
-
-    let mut buttons: Items = Vec::new();
-
-    if !time.is_zero() && !running {
-        buttons.push(button("watch reset", icons::RESTART_ALT, 72.0, (c.surface_container_highest, c.on_surface), Timers::reset_watch));
-    }
-
-    buttons.push(button(
+    let toggle = button(
         "watch toggle",
         if running { icons::PAUSE } else { icons::PLAY_ARROW },
-        wide,
+        128.0,
+        0,
         (c.primary, c.on_primary),
         Timers::toggle_watch,
-    ));
+    );
 
-    if running {
-        buttons.push(button("watch lap", icons::FLAG, 72.0, (c.secondary_container, c.on_secondary_container), Timers::lap));
+    let mut buttons: Items = vec![toggle];
+
+    if count == 2 {
+        let quiet = (surface::inner(c.surface_container_highest), c.on_surface);
+        let wide = (72.0 * more).max(1.0);
+
+        buttons.push(if running {
+            button("watch lap", icons::FLAG, wide, 1, quiet, Timers::lap)
+        } else {
+            button("watch reset", icons::RESTART_ALT, wide, 1, quiet, Timers::reset_watch)
+        });
     }
 
     let mut laps: Vec<Rectangle> = Vec::new();
@@ -430,8 +419,8 @@ fn watch(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
 
         laps.push(
             ui::fill_width(LAP)
-                .fill(c.surface_container)
-                .padding(Padding { left: 18.0, right: 18.0, ..Default::default() })
+                .fill(surface::inner(c.surface_container_high))
+                .padding(Padding { left: 14.0, right: 14.0, ..Default::default() })
                 .align_child(Start, Center)
                 .child(line),
         );
@@ -440,7 +429,7 @@ fn watch(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
     // the last lap is the one being looked at
     laps.reverse();
 
-    let main = Column::new(children![face, Row::new(buttons).gap(8.0).align(Center)]).gap(APART).align(Center);
+    let main = Column::new(children![face, Row::new(buttons).gap(ui::ROW_GAP)]).gap(APART).align(Center);
 
     let shown = glide("watch laps", if laps.is_empty() { 0.0 } else { 1.0 }, motion::STEADY);
 
@@ -451,7 +440,7 @@ fn watch(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
     let mut parts: Items = vec![Box::new(Rectangle::new().width(left).height(height).align_child(Center, Center).child(main))];
 
     if !laps.is_empty() {
-        let laps = Rectangle::new().width(list).height(height).opacity(shown).child(ui::scroll(c, "laps", (list, height), 0.0, ui::rows(laps)));
+        let laps = Rectangle::new().width(list).height(height).opacity(shown).child(ui::scroll::rounded(c, "laps", (list, height), ui::corner(), 0.0, ui::rows(laps)));
 
         parts.push(Box::new(laps.translate(left + GAP * 2.0, 0.0)));
     }
@@ -503,26 +492,27 @@ fn units(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
 
     let tools = Tools::read();
 
-    let each = ((width - 3.0 * 7.0) / 8.0).floor();
+    let each = ((width - ui::ROW_GAP * 7.0) / 8.0).floor();
 
     let kinds = KINDS.into_iter().enumerate().map(|(index, kind)| {
         let id = format!("kind {kind:?}");
         let on = kind == tools.kind;
 
-        let round = spring(format!("{id} round"), if on { 1.0 } else { 0.0 });
-
-        let (fill, ink) = if on { (c.primary, c.on_primary) } else { (c.surface_container_high, c.on_surface_variant) };
+        let (fill, ink) = if on { (c.primary, c.on_primary) } else { (surface::inner(c.surface_container_highest), c.on_surface_variant) };
 
         let fill = motion::color(&id, fill);
 
+        // what is left over after whole pixels goes to the last one
+        let wide = if index == 7 { width - (each + ui::ROW_GAP) * 7.0 } else { each };
+
         let tile = Rectangle::new()
-            .width(each)
+            .width(wide)
             .height(TILE)
             .fill(ui::lit(&id, fill, c.on_surface))
             .align_child(Center, Center)
             .child(icon(kind_symbol(kind), 24.0, ink));
 
-        let tile = ui::joined(tile, (index == 0, index == 7), TILE / 2.0, ui::squeezed(&id, 8.0 + (TILE / 2.0 - 8.0) * round, 6.0).max(0.0));
+        let tile = ui::chosen_round(&id, tile, (index == 0, index == 7), on, TILE);
 
         Box::new(ui::tap(tile, &id, move || {
             let mut tools = Tools::write();
@@ -532,7 +522,7 @@ fn units(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
         })) as Box<dyn Widget>
     });
 
-    let kinds = Row::new(kinds.collect()).gap(3.0);
+    let kinds = Row::new(kinds.collect()).gap(ui::ROW_GAP);
 
     let amount = evaluate(&tools.amount);
 
@@ -546,9 +536,9 @@ fn units(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
         .on_change(|amount| Tools::write().amount = amount);
 
     let hero = ui::fill_width(HERO)
-        .radius(24.0)
+        .radius(ui::corner())
         .fill(c.primary_container)
-        .padding(Padding { left: 22.0, right: 22.0, ..Default::default() })
+        .padding(Padding { left: 18.0, right: 18.0, ..Default::default() })
         .align_child(Start, Center)
         .child(
             Row::new(children![
@@ -573,10 +563,7 @@ fn units(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
 
         let line = ui::spread(strong(value, 17.0, c.on_surface), text(unit.name(), BODY, c.on_surface_variant));
 
-        rows.push(
-            ui::card_row(c, &id, false, 48.0, line, move |_| Tools::write().from = index)
-                .fill(ui::lit(&id, c.surface_container, c.on_surface)),
-        );
+        rows.push(ui::card_row(c, &id, false, 48.0, line, move |_| Tools::write().from = index));
     }
 
     let room = height - TILE - HERO - GAP * 2.0;
@@ -585,7 +572,7 @@ fn units(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
         Column::new(children![
             kinds,
             hero,
-            ui::scroll(c, "units", (width + INSET, room.max(1.0)), INSET, ui::rows(rows).width(width)),
+            ui::scroll::rounded(c, "units", (width, room.max(1.0)), ui::corner(), 0.0, ui::rows(rows).width(width)),
         ])
         .gap(GAP)
         .width(Parent),
@@ -594,6 +581,7 @@ fn units(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
 
 fn code(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
     const FIELD: f32 = 48.0;
+    const COPY: f32 = 64.0;
 
     let tools = Tools::read();
 
@@ -609,8 +597,8 @@ fn code(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
             Rectangle::new()
                 .width(size)
                 .height(size)
-                .radius(24.0)
-                .fill(c.surface_container)
+                .radius(ui::corner())
+                .fill(surface::inner(c.surface_container_high))
                 .align_child(Center, Center)
                 .child(line_icon(icons::QR_CODE, 88.0, c.outline_variant)),
         ),
@@ -624,15 +612,20 @@ fn code(c: &Scheme, (width, height): (f32, f32)) -> Rectangle {
 
     let input = TextInput::new("qr code").placeholder(t("Text or a link", "Текст или ссылка")).on_change(|text| Tools::write().code = text);
 
-    let copy = ui::icon_button(c, "qr copy", icons::CONTENT_COPY, FIELD, if ready { Look::Filled } else { Look::Plain }, copy_code);
+    // joined to the field, and there is nothing to copy before something is typed
+    let ends = |place: usize| Ends::ALL.beside(place, 2);
+
+    let on = glide("qr ready", if ready { 1.0 } else { 0.0 }, QUICK);
+
+    let colors = (mix(c.surface_container_highest, c.primary, on), mix(c.outline, c.on_primary, on));
+
+    let copy = ui::piece("qr copy", (COPY, FIELD), ends(1), colors, icon(icons::CONTENT_COPY, 22.0, colors.1), copy_code);
+
+    let field = ends(0).on(ui::field(c, Some(icons::EDIT), width - COPY - ui::ROW_GAP, FIELD, input));
 
     Rectangle::new().width(width).height(height).child(
         Column::new(children![
-            Row::new(children![
-                Rectangle::new().width(width - FIELD - 8.0).height(FIELD).child(ui::field(c, Some(icons::EDIT), Parent, FIELD, input)),
-                copy.opacity(if ready { 1.0 } else { 0.4 }),
-            ])
-            .gap(8.0),
+            Row::new(children![field, copy]).gap(ui::ROW_GAP),
             Rectangle::new().width(Parent).height((height - FIELD - GAP).max(1.0)).align_child(Center, Center).child(Row::new(vec![picture])),
         ])
         .gap(GAP)
@@ -703,7 +696,7 @@ fn draw_code(code: &qrcode::QrCode, size: f32) -> Rectangle {
     Rectangle::new()
         .width(side)
         .height(side)
-        .radius(16.0)
+        .radius(ui::corner())
         .fill(Color::WHITE)
         .child(Canvas::new().width(side).height(side).shapes(shapes![path.fill(Color::BLACK)]))
 }

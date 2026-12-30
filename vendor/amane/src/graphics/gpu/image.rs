@@ -1,19 +1,20 @@
 use std::sync::Arc;
 
 use vello::Scene;
-use vello::peniko::{Blob, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
+use vello::peniko::{Fill, ImageAlphaType, ImageBrush, ImageData, ImageQuality};
+use vello::wgpu::Texture;
 
-use crate::graphics::image::Bitmap;
+use crate::graphics::image::Picture;
 use crate::graphics::{Area, Corners, Transform};
 
-use super::Gpu;
 use super::convert::{affine, bezier};
+use super::{Painter, picture};
 
-impl Gpu {
+impl Painter {
     pub(super) fn draw_image(
         &mut self,
         scene: &mut Scene,
-        image: Arc<Bitmap>,
+        image: &Arc<Picture>,
         transform: Transform,
         area: Area,
         radius: Corners,
@@ -23,10 +24,10 @@ impl Gpu {
             return;
         };
 
-        self.note_shown(&image);
+        self.note_shown(image);
 
         // bicubic keeps a large image smooth when it shrinks to fit
-        let brush = ImageBrush::new(self.image(&image)).with_quality(ImageQuality::High);
+        let brush = ImageBrush::new(self.image(image)).with_quality(ImageQuality::High);
 
         scene.push_clip_layer(Fill::NonZero, affine(clip_transform), &bezier(&clip));
 
@@ -35,45 +36,55 @@ impl Gpu {
         scene.pop_layer();
     }
 
+    // most images were sent already by the thread that decoded them
+    pub(super) fn texture(&mut self, image: &Picture) -> Texture {
+        image.texture(|bitmap| picture::upload(&self.device, &self.queue, bitmap))
+    }
+
     /*
      * vello throws its image atlas away after a scene without images, but
-     * still counts the images in it as uploaded, so they are sent again; the
-     * atlas is shared, so any window's empty scene drops every window's images
+     * still counts the images in it as uploaded, so they are sent again
      */
     pub(super) fn keep_atlas(&mut self, scene: &Scene) {
         if scene.encoding().resources.patches.is_empty() {
-            self.atlas_drops.set(self.atlas_drops.get() + 1);
+            self.atlas_dropped = true;
 
             return;
         }
 
-        if self.atlas_seen == self.atlas_drops.get() {
+        if !self.atlas_dropped {
             return;
         }
+
+        self.atlas_dropped = false;
+
+        let Some(vello) = &mut self.vello else {
+            return;
+        };
 
         for image in self.images.values() {
-            self.vello().mark_override_image_dirty(image);
+            vello.mark_override_image_dirty(image);
         }
 
         for glyph in self.glyphs.values().flatten() {
-            self.vello().mark_override_image_dirty(glyph.image());
+            vello.mark_override_image_dirty(glyph.image());
         }
-
-        self.atlas_seen = self.atlas_drops.get();
     }
 
-    // a shown image stays where it is, so where it lives says which image it is
-    fn image(&mut self, image: &Bitmap) -> ImageData {
-        let key = std::ptr::from_ref(image) as usize;
+    // the texture the quads draw from, in the form vello knows images in
+    fn image(&mut self, image: &Picture) -> ImageData {
+        if let Some(known) = self.images.get(&image.key()) {
+            return known.clone();
+        }
 
-        let converted = self.images.entry(key).or_insert_with(|| ImageData {
-            data: Blob::new(image.pixels.clone()),
-            format: ImageFormat::Rgba8,
-            alpha_type: ImageAlphaType::Alpha,
-            width: image.width(),
-            height: image.height(),
-        });
+        let texture = self.texture(image);
 
-        converted.clone()
+        let mut data = self.vello().register_texture(texture);
+
+        data.alpha_type = ImageAlphaType::AlphaPremultiplied;
+
+        self.images.insert(image.key(), data.clone());
+
+        data
     }
 }

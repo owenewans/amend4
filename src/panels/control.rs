@@ -15,7 +15,9 @@ use crate::services::{brightness, password};
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::{Scheme, mix};
 use crate::ui::motion::{QUICK, glide, spring};
-use crate::ui::{self, BODY, Items, Look, SMALL, TITLE, icon, icons, joined, line_icon, lit, squeezed, strong, text};
+use crate::ui::{
+    self, APART, BODY, Ends, INNER, Items, Look, ROW_GAP, SMALL, TITLE, corner, icon, icons, line_icon, lit, squeezed, strong, text,
+};
 use crate::windows;
 
 const INSIDE: f32 = 388.0;
@@ -63,12 +65,15 @@ pub fn go(page: Page) {
         Bluetooth::stop_scan();
     }
 
-    devices::watch(page == Page::Sound);
-
     let mut control = Control::write();
 
     control.page = page;
     control.joining.clear();
+}
+
+/// Whether somebody looks at a page right now.
+pub fn shows(page: Page) -> bool {
+    Panels::read().is_open(Panel::Control) && Control::read().page == page
 }
 
 /// Leaves a page for the main one. False when it was open already.
@@ -109,17 +114,17 @@ struct Tile {
 
 const TILE: f32 = 68.0;
 
-/// A switch in the form of a card. The shape around the icon turns it on and off; the rest does
-/// the same, or opens the page behind it when there is one.
-fn tile(c: &Scheme, tile: Tile, act: fn()) -> Rectangle {
+/// A switch in the form of a card, one piece of a block. The shape around the icon turns it on and off;
+/// the rest does the same, or opens the page behind it when there is one.
+fn tile(c: &Scheme, ends: Ends, tile: Tile, act: fn()) -> Rectangle {
     const MARK: f32 = 44.0;
 
-    let width = ((INSIDE - 8.0) / 2.0).floor();
+    let width = if ends.left && ends.right { INSIDE } else { (INSIDE - ROW_GAP) / 2.0 };
 
     let id = format!("tile {}", tile.id);
 
     let amount = glide(id.as_str(), if tile.on { 1.0 } else { 0.0 }, QUICK);
-    let square = spring(format!("{id} shape"), if tile.on { 1.0 } else { 0.0 });
+    let round = spring(format!("{id} shape"), if tile.on { 1.0 } else { 0.0 });
 
     let fill = mix(ui::surface::inner(c.surface_container_high), c.secondary_container, amount);
     let ink = mix(c.on_surface, c.on_secondary_container, amount);
@@ -141,8 +146,8 @@ fn tile(c: &Scheme, tile: Tile, act: fn()) -> Rectangle {
     let mark = Rectangle::new()
         .width(MARK)
         .height(MARK)
-        // on is squarer than off, so the state does not hang on colour alone
-        .radius(squeezed(&mark_id, MARK / 2.0 - 8.0 * square, 9.0))
+        // round is on, so the state does not hang on colour alone
+        .radius(squeezed(&mark_id, ui::tile_corner(MARK) + (MARK / 2.0 - ui::tile_corner(MARK)) * round, 9.0))
         .fill(lit(&mark_id, mix(c.surface_container_highest, c.primary, amount), mark_ink))
         .align_child(Center, Center)
         .child(symbol);
@@ -155,10 +160,12 @@ fn tile(c: &Scheme, tile: Tile, act: fn()) -> Rectangle {
 
     let page = tile.page;
 
-    let body = Rectangle::new()
-        .width(width)
-        .height(TILE)
-        .radius(squeezed(&id, 22.0, 14.0))
+    // one that is on rounds up, and stands out of the block
+    let inner = squeezed(&id, INNER + (corner() - INNER) * round, 4.0);
+
+    let body = ends
+        .corners(squeezed(&id, corner(), 10.0), inner)
+        .on(Rectangle::new().width(width).height(TILE))
         .fill(lit(&id, fill, ink))
         .padding(amane::Padding { top: 0.0, right: 12.0, bottom: 0.0, left: 12.0 })
         .align_child(Start, Center)
@@ -181,10 +188,9 @@ fn main_page(c: &Scheme) -> (Column, f32) {
     let audio = held::<Audio>();
     let light = held::<Brightness>();
 
-    let mut tiles: Vec<Rectangle> = vec![network_tile(c), bluetooth_tile(c)];
+    let mut tiles: Vec<(Tile, fn())> = vec![network_tile(), bluetooth_tile()];
 
-    tiles.push(tile(
-        c,
+    tiles.push((
         Tile {
             id: "quiet",
             symbol: icons::DO_NOT_DISTURB_ON,
@@ -196,8 +202,7 @@ fn main_page(c: &Scheme) -> (Column, f32) {
         || Settings::change(|config| config.notifications.quiet = !config.notifications.quiet),
     ));
 
-    tiles.push(tile(
-        c,
+    tiles.push((
         Tile {
             id: "dark",
             symbol: icons::DARK_MODE,
@@ -209,8 +214,7 @@ fn main_page(c: &Scheme) -> (Column, f32) {
         crate::commands::toggle_mode,
     ));
 
-    tiles.push(tile(
-        c,
+    tiles.push((
         Tile {
             id: "awake",
             symbol: icons::COFFEE,
@@ -229,8 +233,7 @@ fn main_page(c: &Scheme) -> (Column, f32) {
             _ => (icons::BALANCE, t("Balanced", "Баланс")),
         };
 
-        tiles.push(tile(
-            c,
+        tiles.push((
             Tile {
                 id: "profile",
                 symbol,
@@ -243,8 +246,7 @@ fn main_page(c: &Scheme) -> (Column, f32) {
         ));
     }
 
-    tiles.push(tile(
-        c,
+    tiles.push((
         Tile {
             id: "microphone",
             symbol: if audio.microphone_muted() { icons::MIC_OFF } else { icons::MIC },
@@ -261,12 +263,16 @@ fn main_page(c: &Scheme) -> (Column, f32) {
     let mut grid: Items = Vec::new();
     let mut tiles = tiles.into_iter();
 
-    while let Some(first) = tiles.next() {
-        let mut row: Items = vec![Box::new(first)];
+    // the last one takes the whole line when there is nothing beside it
+    for index in 0..rows {
+        let pair: Vec<_> = tiles.by_ref().take(2).collect();
 
-        row.extend(tiles.next().map(|second| Box::new(second) as Box<dyn Widget>));
+        let ends = Ends::ALL.below(index, rows);
+        let count = pair.len();
 
-        grid.push(Box::new(Row::new(row).gap(8.0)));
+        let row = pair.into_iter().enumerate().map(|(side, (what, act))| Box::new(tile(c, ends.beside(side, count), what, act)) as Box<dyn Widget>);
+
+        grid.push(Box::new(Row::new(row.collect()).gap(ROW_GAP)));
     }
 
     let mut sliders: Items = vec![Box::new(level(
@@ -295,14 +301,14 @@ fn main_page(c: &Scheme) -> (Column, f32) {
 
     let levels = count * LEVEL + (count - 1.0) * 8.0;
 
-    let height = super::inset() * 2.0 + 40.0 + 12.0 + rows as f32 * (TILE + 8.0) - 8.0 + 12.0 + levels;
+    let height = super::inset() * 2.0 + HEADER + rows as f32 * (TILE + ROW_GAP) - ROW_GAP + levels + APART * 2.0;
 
     let body = Column::new(children![
         header(c),
-        Column::new(grid).gap(8.0),
+        Column::new(grid).gap(ROW_GAP),
         Column::new(sliders).gap(8.0).width(Parent),
     ])
-    .gap(12.0)
+    .gap(APART)
     .width(Parent);
 
     (body, height)
@@ -323,43 +329,36 @@ fn header(c: &Scheme) -> Row {
         ("control power", icons::POWER_SETTINGS_NEW, || Panels::show(Panel::Power, &focused_output())),
     ];
 
+    let paper = ui::surface::inner(c.surface_container_high);
+
+    let mut row: Items = Vec::new();
+
     // without a battery to tell about, the buttons have the whole line
-    let width = if battery.present() { 56.0 } else { ((INSIDE - 4.0) / 3.0).floor() };
+    let (count, width) = if battery.present() { (4, 72.0) } else { (3, (INSIDE - ROW_GAP * 2.0) / 3.0) };
 
-    let actions = actions.into_iter().enumerate().map(|(index, (id, symbol, action))| {
-        let button = Rectangle::new()
-            .width(width)
-            .height(40.0)
-            .fill(lit(id, ui::surface::inner(c.surface_container_highest), c.on_surface))
-            .align_child(Center, Center)
-            .child(icon(symbol, 22.0, c.on_surface));
+    if battery.present() {
+        let charge = Row::new(children![
+            icon(ui::battery_icon(battery.percent(), battery.charging()), 22.0, c.on_surface),
+            strong(format!("{}%", battery.percent()), BODY, c.on_surface),
+        ])
+        .gap(8.0)
+        .align(Center);
 
-        Box::new(ui::tap(joined(button, (index == 0, index == 2), 20.0, squeezed(id, 8.0, 4.0)), id, action)) as Box<dyn Widget>
-    });
+        let plate = Rectangle::new().width(INSIDE - (width + ROW_GAP) * 3.0).height(HEADER).fill(paper);
 
-    let actions = Row::new(actions.collect()).gap(2.0);
-
-    if !battery.present() {
-        return Row::new(vec![Box::new(actions)]);
+        row.push(Box::new(Ends::ALL.beside(0, count).on(plate).align_child(Center, Center).child(charge)));
     }
 
-    let charge = Row::new(children![
-        icon(ui::battery_icon(battery.percent(), battery.charging()), 22.0, c.on_surface),
-        strong(format!("{}%", battery.percent()), TITLE, c.on_surface),
-    ])
-    .gap(6.0)
-    .align(Center);
+    for (id, symbol, action) in actions {
+        let ends = Ends::ALL.beside(row.len(), count);
 
-    Row::new(children![
-        ui::fill_width(40.0)
-            .padding(amane::Padding { left: 6.0, ..Default::default() })
-            .align_child(Start, Center)
-            .child(charge),
-        actions,
-    ])
-    .align(Center)
-    .width(Parent)
+        row.push(Box::new(ui::piece(id, (width, HEADER), ends, (paper, c.on_surface), icon(symbol, 22.0, c.on_surface), action)));
+    }
+
+    Row::new(row).gap(ROW_GAP)
 }
+
+const HEADER: f32 = 44.0;
 
 const LEVEL: f32 = 52.0;
 
@@ -411,7 +410,7 @@ fn level(
     ui::fill_width(LEVEL).align_child(Start, Center).child(Row::new(row).gap(8.0).align(Center))
 }
 
-fn network_tile(c: &Scheme) -> Rectangle {
+fn network_tile() -> (Tile, fn()) {
     let network = Network::now();
 
     let (symbol, detail) = match network.link {
@@ -421,21 +420,19 @@ fn network_tile(c: &Scheme) -> Rectangle {
 
     let title = if network.link == Link::Wifi || network.managed && !network.connected() { "Wi-Fi" } else { t("Network", "Сеть") };
 
-    tile(
-        c,
-        Tile {
-            id: "network",
-            symbol,
-            title,
-            detail: String::from(detail),
-            on: network.connected(),
-            page: network.managed.then_some(Page::Wifi),
-        },
-        || Network::set_wifi(!Network::now().wifi_enabled),
-    )
+    let tile = Tile {
+        id: "network",
+        symbol,
+        title,
+        detail: String::from(detail),
+        on: network.connected(),
+        page: network.managed.then_some(Page::Wifi),
+    };
+
+    (tile, || Network::set_wifi(!Network::now().wifi_enabled))
 }
 
-fn bluetooth_tile(c: &Scheme) -> Rectangle {
+fn bluetooth_tile() -> (Tile, fn()) {
     let bluetooth = held::<Bluetooth>();
 
     let connected = bluetooth.devices().iter().find(|device| device.connected());
@@ -449,22 +446,20 @@ fn bluetooth_tile(c: &Scheme) -> Rectangle {
 
     let symbol = if connected.is_some() { icons::BLUETOOTH_CONNECTED } else { icons::BLUETOOTH };
 
-    tile(
-        c,
-        Tile {
-            id: "bluetooth",
-            symbol,
-            title: "Bluetooth",
-            detail: String::from(detail),
-            on: bluetooth.powered(),
-            page: bluetooth.available().then_some(Page::Bluetooth),
-        },
-        || {
-            let powered = held::<Bluetooth>().powered();
+    let tile = Tile {
+        id: "bluetooth",
+        symbol,
+        title: "Bluetooth",
+        detail: String::from(detail),
+        on: bluetooth.powered(),
+        page: bluetooth.available().then_some(Page::Bluetooth),
+    };
 
-            Bluetooth::set_powered(!powered);
-        },
-    )
+    (tile, || {
+        let powered = held::<Bluetooth>().powered();
+
+        Bluetooth::set_powered(!powered);
+    })
 }
 
 fn page_header(c: &Scheme, title: &str, control: Option<Rectangle>) -> Row {
@@ -489,7 +484,7 @@ fn around() -> f32 {
 fn listed(c: &Scheme, title: &str, control: Rectangle, id: &'static str, list: Column, room: f32) -> (Column, f32) {
     let height = ui::height_of(&list);
 
-    page(c, title, Some(control), ui::scroll(c, id, (INSIDE, height.min(room - around())), 0.0, list), height)
+    page(c, title, Some(control), ui::scroll::rounded(c, id, (INSIDE, height.min(room - around())), corner(), 0.0, list), height)
 }
 
 fn page(c: &Scheme, title: &str, control: Option<Rectangle>, body: impl Widget + 'static, height: f32) -> (Column, f32) {

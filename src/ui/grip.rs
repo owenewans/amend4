@@ -31,7 +31,8 @@ struct Held {
 
 #[derive(Default)]
 struct Hand {
-    pointer: Option<Point>,
+    /// The ground the pointer is on, and where on it.
+    pointer: Option<(String, Point)>,
     held: Option<Held>,
     /// The pointer left while holding something. The press goes on, but it no longer counts.
     lost: bool,
@@ -54,12 +55,14 @@ pub fn piece(rectangle: Rectangle, id: &str) -> Rectangle {
     let id = String::from(id);
 
     rectangle.on_drag(move |_| {
+        motion::press(&id);
+
         HAND.with_borrow_mut(|hand| {
             if hand.lost || hand.held.is_some() {
                 return;
             }
 
-            let from = hand.pointer;
+            let from = hand.pointer.as_ref().map(|(_, at)| *at);
 
             hand.held = Some(Held {
                 id: id.clone(),
@@ -74,20 +77,24 @@ pub fn piece(rectangle: Rectangle, id: &str) -> Rectangle {
     })
 }
 
-/// What pieces lie on. It has to be larger than all of them, and hears when one is let go.
-pub fn ground(rectangle: Rectangle, done: impl Fn(Release) + Clone + 'static) -> Rectangle {
+/// What pieces lie on. It has to be larger than all of them, and hears when one is let go. With a
+/// name it is told that the pointer left also when it is gone itself, with its whole window.
+pub fn ground(name: &str, rectangle: Rectangle, done: impl Fn(Release) + Clone + 'static) -> Rectangle {
     let left = done.clone();
 
+    let (moved, crossing) = (String::from(name), String::from(name));
+
     rectangle
-        .on_move(follow)
-        .on_hover(move |inside| crossed(inside, &left))
+        .name(name)
+        .on_move(move |point| follow(&moved, point))
+        .on_hover(move |inside| crossed(&crossing, inside, &left))
         .on_click(move |button| {
             motion::release();
 
             let (held, at) = HAND.with_borrow_mut(|hand| {
                 hand.lost = false;
 
-                (hand.held.take(), hand.pointer.unwrap_or_default())
+                (hand.held.take(), hand.pointer.as_ref().map(|(_, at)| *at).unwrap_or_default())
             });
 
             match held {
@@ -98,7 +105,12 @@ pub fn ground(rectangle: Rectangle, done: impl Fn(Release) + Clone + 'static) ->
 }
 
 /// The pointer came to the ground or left it, and what it held is let go there.
-pub fn crossed(inside: bool, done: impl Fn(Release)) {
+pub fn crossed(name: &str, inside: bool, done: impl Fn(Release)) {
+    // it can be told late that it left, and be somewhere else by then
+    if !inside && HAND.with_borrow(|hand| hand.pointer.as_ref().is_some_and(|(on, _)| on != name)) {
+        return;
+    }
+
     motion::set_hovered("", true);
 
     let held = HAND.with_borrow_mut(|hand| {
@@ -113,9 +125,9 @@ pub fn crossed(inside: bool, done: impl Fn(Release)) {
     }
 }
 
-fn follow(point: Point) {
+fn follow(name: &str, point: Point) {
     HAND.with_borrow_mut(|hand| {
-        let before = hand.pointer.replace(point);
+        let before = hand.pointer.replace((String::from(name), point)).filter(|(on, _)| on == name).map(|(_, at)| at);
 
         let Some(held) = &mut hand.held else {
             return;
@@ -153,9 +165,9 @@ fn finish(held: Held, button: Button, done: &impl Fn(Release)) {
     done(Release::Drop { id: held.id, from: held.from.unwrap_or_default(), at: held.now, speed, trail: held.trail });
 }
 
-/// Where the pointer is on the ground, while it is there.
-pub fn pointer() -> Option<Point> {
-    HAND.with_borrow(|hand| hand.pointer)
+/// Where the pointer is on this ground, while it is there.
+pub fn pointer(name: &str) -> Option<Point> {
+    HAND.with_borrow(|hand| hand.pointer.as_ref().filter(|(on, _)| on == name).map(|(_, at)| *at))
 }
 
 /// How far a piece has been moved from where it was taken, while it is held.

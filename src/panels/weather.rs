@@ -8,8 +8,7 @@ use crate::services::clock::time_text;
 use crate::services::weather::{Forecast, State, Weather, degrees, describe, state_text};
 use crate::theme::Scheme;
 use crate::ui::sky::{live_sky, sky};
-use crate::ui::{self, BODY, Items, Look, SMALL, icons, strong, text};
-
+use crate::ui::{self, BODY, Ends, Items, Look, ROW_GAP, SMALL, icons, strong, text};
 
 /// The field for the city.
 const CITY: &str = "weather city";
@@ -40,7 +39,11 @@ pub fn view(c: &Scheme) -> Rectangle {
 
     const HOURS: f32 = 14.0 + 78.0 + 12.0;
 
-    let hours = ui::group(c, INSIDE, HOURS, Padding { top: 14.0, right: 16.0, bottom: 12.0, left: 16.0 }).child(
+    let paper = ui::surface::inner(c.surface_container_high);
+
+    let plate = |height: f32, padding: Padding| ui::fill_width(height).fill(paper).padding(padding);
+
+    let hours = plate(HOURS, Padding { top: 14.0, right: 16.0, bottom: 12.0, left: 16.0 }).child(
         Row::new(hours).width(Parent).justify(amane::SpaceBetween),
     );
 
@@ -48,14 +51,18 @@ pub fn view(c: &Scheme) -> Rectangle {
 
     let days = week(c, now);
 
-    let days = ui::group(c, INSIDE, days_height, Padding { top: 10.0, right: 16.0, bottom: 10.0, left: 16.0 })
-        .child(Column::new(days).width(Parent));
+    let days = plate(days_height, Padding { top: 10.0, right: 16.0, bottom: 10.0, left: 16.0 }).child(Column::new(days).width(Parent));
 
-    let height = super::inset() * 2.0 + NOW + FACTS + HOURS + days_height + 8.0 * 3.0;
+    let height = super::inset() * 2.0 + NOW + FACTS + HOURS + days_height + ROW_GAP * 3.0;
 
-    ui::sheet(c, INSIDE + super::inset() * 2.0, height, super::inset()).child(
-        Column::new(children![current(c, now, INSIDE, true), facts, hours, days]).gap(8.0).width(Parent),
-    )
+    let block = children![
+        current(c, now, INSIDE, Ends::ALL.below(0, 4), true),
+        facts,
+        Ends::ALL.below(2, 4).on(hours),
+        Ends::ALL.below(3, 4).on(days),
+    ];
+
+    ui::sheet(c, INSIDE + super::inset() * 2.0, height, super::inset()).child(Column::new(block).gap(ROW_GAP).width(Parent))
 }
 
 /// Before there is a forecast: the city to ask about, and why there is none for it.
@@ -73,13 +80,15 @@ fn without(c: &Scheme, state: State) -> Rectangle {
         });
     });
 
-    let field = ui::field(c, Some(icons::LOCATION_ON), WIDTH - super::inset() * 2.0 - 48.0 - 8.0, 48.0, input);
+    let field = ui::field(c, Some(icons::LOCATION_ON), WIDTH - super::inset() * 2.0 - 48.0 - ROW_GAP, 48.0, input);
 
-    let find = ui::icon_button(c, "weather here", icons::MY_LOCATION, 48.0, Look::Tonal, || {
+    let colors = Look::Tonal.colors(c);
+
+    let find = ui::piece("weather here", (48.0, 48.0), Ends::ALL.beside(1, 2), colors, ui::icon(icons::MY_LOCATION, 24.0, colors.1), || {
         Settings::change(|config| config.weather.by_address = true);
     });
 
-    let mut rows: Items = vec![Box::new(Row::new(children![field, find]).gap(8.0))];
+    let mut rows: Items = vec![Box::new(Row::new(children![Ends::ALL.beside(0, 2).on(field), find]).gap(ROW_GAP))];
 
     if state != State::NoCity {
         rows.push(Box::new(strong(state_text(state), SMALL, c.error)));
@@ -93,7 +102,7 @@ fn without(c: &Scheme, state: State) -> Rectangle {
 pub const NOW: f32 = 128.0;
 
 /// The weather right now, as the desktop widget shows it too.
-pub fn current(c: &Scheme, now: &Forecast, width: f32, moving: bool) -> Rectangle {
+pub fn current(c: &Scheme, now: &Forecast, width: f32, ends: Ends, moving: bool) -> Rectangle {
     let ink = c.on_primary_container;
 
     let temperature = text(degrees(now.temperature), 60.0, ink).weight(Weight::SemiBold);
@@ -116,7 +125,8 @@ pub fn current(c: &Scheme, now: &Forecast, width: f32, moving: bool) -> Rectangl
 
     let right = Column::new(children![live_sky(c, now.code, now.day, 80.0, moving.then(|| ui::motion::seconds(true))), text(range, SMALL, ink)]).gap(6.0).align(End);
 
-    ui::group(c, width, NOW, Padding { top: 14.0, right: 18.0, bottom: 12.0, left: 18.0 })
+    ends.on(Rectangle::new().width(width).height(NOW))
+        .padding(Padding { top: 14.0, right: 18.0, bottom: 12.0, left: 18.0 })
         .fill(ui::surface::sky(c))
         .align_child(Start, Center)
         .child(Row::new(children![left, right]).width(Parent).align(Center))
@@ -136,7 +146,7 @@ fn facts(c: &Scheme, now: &Forecast) -> Row {
         (icons::AIR, t("Wind", "Ветер"), format!("{:.0} {wind}", now.wind)),
     ];
 
-    let width = (INSIDE - 3.0 * ui::ROW_GAP) / 4.0;
+    let width = (INSIDE - 3.0 * ROW_GAP) / 4.0;
 
     let cards = facts.into_iter().enumerate().map(|(index, (symbol, name, value))| {
         let card = Rectangle::new().width(width).height(FACTS).fill(ui::surface::inner(c.surface_container_high)).align_child(Center, Center).child(
@@ -148,10 +158,10 @@ fn facts(c: &Scheme, now: &Forecast) -> Row {
             .align(Center),
         );
 
-        Box::new(ui::joined(card, (index == 0, index == 3), 20.0, 6.0)) as Box<dyn Widget>
+        Box::new(Ends::ALL.below(1, 4).beside(index, 4).on(card)) as Box<dyn Widget>
     });
 
-    Row::new(cards.collect()).gap(ui::ROW_GAP)
+    Row::new(cards.collect()).gap(ROW_GAP)
 }
 
 const DAY: f32 = 32.0;

@@ -187,6 +187,21 @@ fn brightness(width: usize, pixels: &[Rgb]) -> Vec<f32> {
     cells.into_iter().map(|(sum, count)| sum / count.max(1.0)).collect()
 }
 
+/// How bright a part of a picture is, given in fractions of it.
+pub fn brightness_in(cells: &[f32], x: (f32, f32), y: (f32, f32)) -> Option<f32> {
+    let cell = |at: f32, count: usize| ((at.clamp(0.0, 1.0) * count as f32) as usize).min(count - 1);
+
+    let mut found = Vec::new();
+
+    for row in cell(y.0, ROWS)..=cell(y.1, ROWS) {
+        for column in cell(x.0, COLUMNS)..=cell(x.1, COLUMNS) {
+            found.push(*cells.get(row * COLUMNS + column)?);
+        }
+    }
+
+    Some(found.iter().sum::<f32>() / found.len() as f32)
+}
+
 /// About sixteen thousand pixels spread over the image, which is plenty to find its colours.
 fn sample(path: &Path) -> Option<(usize, Vec<Rgb>)> {
     let (width, height, channels, bytes) = decode(path)?;

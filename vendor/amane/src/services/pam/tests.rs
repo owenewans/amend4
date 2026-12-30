@@ -334,6 +334,37 @@ fn a_new_attempt_clears_the_previous_unlock_result() {
 }
 
 #[test]
+fn a_lingering_lock_ends_when_the_view_is_done_with_it() {
+    let fixture = Fixture::new("success");
+
+    // the thread that ends it in any case is far away
+    Lock::linger(Duration::from_secs(60));
+
+    // nothing has been accepted yet
+    Lock::leave();
+    assert!(!Lock::read().unlocked());
+
+    Lock::authenticate(fixture.config()).expect("start lock authentication");
+    assert_eq!(complete(), PamResult::Success);
+    wait_for(|| Lock::read().accepted().is_some());
+    assert!(!Lock::read().unlocked());
+
+    assert!(Lock::authenticate(fixture.config()).is_err());
+    assert!(Lock::read().accepted().is_some());
+
+    Lock::leave();
+    assert!(Lock::read().unlocked());
+
+    // and without the view it ends by itself
+    Lock::linger(Duration::from_millis(30));
+    Lock::authenticate(fixture.config()).expect("start another lock attempt");
+    assert_eq!(complete(), PamResult::Success);
+    wait_for(|| Lock::read().unlocked());
+
+    Lock::linger(Duration::ZERO);
+}
+
+#[test]
 fn abort_clears_success_before_the_compositor_consumes_it() {
     let fixture = Fixture::new("success");
     Lock::authenticate(fixture.config()).expect("start lock authentication");

@@ -3,7 +3,7 @@ use std::time::Instant;
 use smithay_client_toolkit::compositor::FrameCallbackData;
 
 use crate::frame;
-use crate::graphics::Renderer;
+use crate::graphics::{Drawn, Renderer};
 use crate::timing::{self, Timing};
 
 use super::surface::OpenWindow;
@@ -74,7 +74,7 @@ impl OpenWindow {
 
         let drawn = Instant::now();
 
-        let presented = self.present(frame.renderer);
+        let shown = self.present(frame.renderer);
 
         let timing = Timing {
             started,
@@ -83,12 +83,22 @@ impl OpenWindow {
             presented: Instant::now(),
         };
 
-        timing::log(name, self.width, self.height, self.last_frame, &timing);
+        timing::log(
+            name,
+            self.width,
+            self.height,
+            self.last_frame,
+            &timing,
+            shown == Drawn::Same,
+        );
 
         self.last_frame = Some(started);
 
-        // a skipped frame commits nothing, so the request goes out on its own
-        if !presented && moving {
+        /*
+         * without a new frame nothing is committed yet: the request for the next
+         * one goes out on its own, and so does what else changed about the surface
+         */
+        if shown == Drawn::Same || (shown == Drawn::Missed && moving) {
             self.role.commit();
         }
     }
@@ -128,11 +138,10 @@ impl OpenWindow {
     }
 
     /*
-     * false when the gpu skipped the frame, so nothing was committed; the window
-     * is measured in logical pixels, the buffer in real ones, and the scale goes
-     * out with the commit that presenting the frame makes
+     * the window is measured in logical pixels, the buffer in real ones, and the
+     * scale goes out with the commit that presenting the frame makes
      */
-    fn present(&mut self, renderer: Renderer) -> bool {
+    fn present(&mut self, renderer: Renderer) -> Drawn {
         let (buffer_width, buffer_height) = match &self.fractional {
             // a buffer at the exact scale, shown back at the window's size
             Some(fractional) => {

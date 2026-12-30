@@ -1,20 +1,23 @@
 //! Small pictures of open windows. A window is only drawn while it can be seen, so its picture is
 //! from the last time it was.
 
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use amane::Service;
+use amane::{Service, Watch};
 
 use crate::paths;
 use crate::services::held::shared;
 use crate::state::Panels;
 
+use super::capture::Capture;
 use super::frames::Frame;
 use super::has;
+use super::overview::Overview;
 use super::places::places;
 use super::windows::Windows;
 
@@ -25,6 +28,7 @@ pub struct Snapshot {
     pub shape: f32,
     /// Shows only a part of the window.
     cut: bool,
+    taken: Instant,
 }
 
 #[derive(Default)]
@@ -37,8 +41,13 @@ pub struct Snapshots {
 
 const SIZE: (usize, usize) = (960, 600);
 
-/// Pictures are not taken more often than this.
-const EVERY: Duration = Duration::from_secs(3);
+/// How long nothing may have moved before a picture is taken without anybody asking for it. The
+/// compositor has to stop for a moment to give it, which can be seen while windows still move.
+const CALM: Duration = Duration::from_millis(2500);
+
+/// Until then a picture of a window is good enough. The windows on the screen get new ones whenever
+/// they are about to be shown, so this is only about those that went out of sight in another way.
+const GOOD: Duration = Duration::from_secs(120);
 
 static SERIAL: AtomicU32 = AtomicU32::new(0);
 
@@ -59,38 +68,63 @@ impl Service for Snapshots {
             }
         }
 
-        let mut seen = Vec::new();
-        let mut last = None::<Instant>;
+        let news = Watch::new([TypeId::of::<Windows>(), TypeId::of::<Panels>(), TypeId::of::<Capture>(), TypeId::of::<Overview>()]);
+
+        // the window it was done for the last time. It may be one that cannot be found on the screen,
+        // which is not looked for again and again
+        let mut done = String::new();
+
+        let mut clear = Instant::now();
 
         loop {
-            std::thread::sleep(Duration::from_millis(500));
+            if busy() {
+                news.wait(None);
 
-            // the order they were used in, which changes with the focus and with every new window
-            let now: Vec<String> = Windows::read().list.iter().map(|window| window.id.clone()).collect();
+                clear = Instant::now();
+
+                continue;
+            }
+
+            let front = Windows::read().focused().map(|window| window.id.clone()).unwrap_or_default();
+
+            if !front.is_empty() && front != done {
+                done.clear();
+            }
+
+            if front.is_empty() || front == done || is_known(&front) {
+                news.wait(None);
+
+                continue;
+            }
+
+            let rests = clear.elapsed().min(Windows::read().rests());
+
+            if rests < CALM {
+                news.wait(Some(CALM - rests));
+
+                continue;
+            }
 
             let taken = Instant::now();
-
-            if now == seen || last.is_some_and(|last| last.elapsed() < EVERY) || busy() || !Windows::read().stood_still(taken) {
-                continue;
-            }
-
             let frames = grab();
 
-            if busy() {
-                continue;
+            if !busy() {
+                keep(&frames, taken, false);
             }
 
-            keep(&frames, taken, false);
-
-            seen = now;
-            last = Some(Instant::now());
+            done = front;
         }
     }
 }
 
-/// Something of ours covers the windows.
+/// Something covers the windows, or shows them smaller.
 fn busy() -> bool {
-    Panels::read().open() || super::capture::Capture::read().open()
+    Panels::read().open() || Capture::read().open() || Overview::read().open
+}
+
+/// Whether there is a picture of all of this window that is not too old.
+fn is_known(id: &str) -> bool {
+    Snapshots::read().windows.get(id).is_some_and(|known| !known.cut && known.taken.elapsed() < GOOD)
 }
 
 fn folder() -> PathBuf {
@@ -138,7 +172,7 @@ fn save(picture: &Frame, cut: bool) -> Option<Snapshot> {
 
     picture.save(&path, true).ok()?;
 
-    Some(Snapshot { path, shape: picture.width as f32 / picture.height.max(1) as f32, cut })
+    Some(Snapshot { path, shape: picture.width as f32 / picture.height.max(1) as f32, cut, taken: Instant::now() })
 }
 
 /// Keeps a picture of every window that can be seen, and of the monitors where they are wanted too.

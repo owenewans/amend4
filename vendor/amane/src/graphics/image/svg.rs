@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{Options, Tree};
 
@@ -43,7 +41,7 @@ pub fn rasterize(bytes: &[u8]) -> Option<Bitmap> {
     let bitmap = Bitmap {
         width,
         height,
-        pixels: Arc::new(pixels),
+        pixels,
     };
 
     Some(bitmap)

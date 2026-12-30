@@ -1,7 +1,6 @@
 // Material Symbols Rounded. The outlined font holds only the glyphs listed here, tools/build-fonts.sh
 // reads this list. The filled one holds all of them, since plugins may ask for any.
 
-pub const AC_UNIT: &str = "\u{eb3b}";
 pub const ADD: &str = "\u{e145}";
 pub const ADD_TASK: &str = "\u{f23a}";
 pub const AIR: &str = "\u{efd8}";
@@ -90,6 +89,7 @@ pub const KEEP: &str = "\u{f027}";
 pub const KEEP_OFF: &str = "\u{e6f9}";
 pub const KEY: &str = "\u{e73c}";
 pub const KEYBOARD: &str = "\u{e312}";
+pub const KEYBOARD_CAPSLOCK: &str = "\u{e318}";
 pub const LABEL: &str = "\u{e893}";
 pub const LAN: &str = "\u{eb2f}";
 pub const LANDSCAPE: &str = "\u{e564}";
@@ -99,6 +99,7 @@ pub const LINE_WEIGHT: &str = "\u{e91a}";
 pub const LINK: &str = "\u{e250}";
 pub const LOCATION_ON: &str = "\u{f1db}";
 pub const LOCK: &str = "\u{e899}";
+pub const LOCK_OPEN_RIGHT: &str = "\u{f656}";
 pub const LOGOUT: &str = "\u{e9ba}";
 pub const MEMORY: &str = "\u{e322}";
 pub const MEMORY_ALT: &str = "\u{f7a3}";
@@ -166,6 +167,8 @@ pub const SWAP_HORIZ: &str = "\u{e8d4}";
 pub const SWAP_VERT: &str = "\u{e8d5}";
 pub const TERMINAL: &str = "\u{eb8e}";
 pub const THERMOSTAT: &str = "\u{f076}";
+pub const ENCRYPTED: &str = "\u{e593}";
+pub const PIN: &str = "\u{f045}";
 pub const TIMER: &str = "\u{e425}";
 pub const TODAY: &str = "\u{e8df}";
 pub const TOOLBAR: &str = "\u{e9f7}";

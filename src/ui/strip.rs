@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 
 use amane::{Center, Color, Image, Rectangle, Row, Stack, Start, Widget};
 
-use super::{BODY, Items, at, boxed, motion, strong, tap, width_of};
+use super::{BODY, INNER, Items, ROW_GAP, at, boxed, corner, joined, motion, strong, tap, width_of};
 use crate::theme::{Scheme, alpha};
 
-const GAP: f32 = 8.0;
+/// They are pieces of one thing, like buttons that are joined.
+const GAP: f32 = ROW_GAP;
 
-/// The round plate the icon is on.
+/// The tile the icon is on.
 const PLATE: f32 = 44.0;
 
 pub struct Piece {
@@ -106,6 +107,9 @@ pub fn view(
     // the widths overshoot, and the middle stays where it is
     let mut x = (width - length(&now)) / 2.0;
 
+    let first = rest.iter().position(|width| *width > 0.0);
+    let last = rest.iter().rposition(|width| *width > 0.0);
+
     let mut row: Items = Vec::new();
 
     for (index, (piece, wide)) in pieces.into_iter().zip(now).enumerate() {
@@ -113,7 +117,8 @@ pub fn view(
             let act = act.clone();
 
             let id = piece.id.clone();
-            let drawn = drawn(c, name, piece, index == chosen, (wide, height));
+            let ends = (first == Some(index), last == Some(index));
+            let drawn = drawn(c, name, piece, index == chosen, ends, (wide, height));
 
             row.push(Box::new(at(x, 0.0, tap(drawn, &id, move || act(index)))));
         }
@@ -124,8 +129,8 @@ pub fn view(
     Strip { drawn: Rectangle::new().width(width).height(height).child(Stack::new(row).width(width).height(height)), width }
 }
 
-fn drawn(c: &Scheme, name: &str, piece: Piece, chosen: bool, (wide, height): (f32, f32)) -> Rectangle {
-    let Piece { id, shape, picture, any, sign, corner } = piece;
+fn drawn(c: &Scheme, name: &str, piece: Piece, chosen: bool, ends: (bool, bool), (wide, height): (f32, f32)) -> Rectangle {
+    let Piece { id, shape, picture, any, sign, corner: extra } = piece;
 
     let on = motion::glide(format!("{name} {id} chosen"), if chosen { 1.0 } else { 0.0 }, motion::STEADY);
     let seen = motion::glide(format!("{name} {id} seen"), if picture.is_some() { 1.0 } else { 0.0 }, motion::QUICK);
@@ -165,10 +170,10 @@ fn drawn(c: &Scheme, name: &str, piece: Piece, chosen: bool, (wide, height): (f3
             let plate = Rectangle::new()
                 .width(size)
                 .height(size)
-                .radius(size / 2.0)
+                .radius(super::tile_corner(size))
                 .fill(c.surface_container)
                 .align_child(Center, Center)
-                .child(sign((size * 0.6).round()));
+                .child(sign(size));
 
             layers.push(Box::new(at((wide - size) / 2.0, height - size - 14.0, plate.opacity(1.0 - on))));
         }
@@ -178,16 +183,25 @@ fn drawn(c: &Scheme, name: &str, piece: Piece, chosen: bool, (wide, height): (f3
         layers.push(Box::new(boxed(wide, height, sign(size))));
     }
 
-    let round = super::squeezed(&id, 20.0 + 8.0 * on, 14.0).min(wide / 2.0);
+    // round where the row ends, and the large one is round on all sides
+    let round = |side: &str, end: bool| {
+        let rest = motion::glide(format!("{name} {id} {side} corner"), if end || chosen { corner() } else { INNER }, motion::STEADY);
+
+        super::squeezed(&id, rest, rest * 0.6).min(wide / 2.0)
+    };
+
+    let (left, right) = (round("left", ends.0), round("right", ends.1));
+
+    let shaped = |rectangle: Rectangle| joined(rectangle, (true, false), left, right);
 
     // a dark window would have no end on a dark panel
-    layers.push(Box::new(whole().radius(round).border(1.0, super::rim(c))));
+    layers.push(Box::new(shaped(whole()).border(1.0, super::rim(c))));
 
-    if let Some(corner) = corner {
-        layers.push(Box::new(at(wide - width_of(&corner) - 10.0, 10.0, corner)));
+    if let Some(extra) = extra {
+        layers.push(Box::new(at(wide - width_of(&extra) - 8.0, 8.0, extra)));
     }
 
-    whole().radius(round).fill(c.surface_container_highest).clip().child(Stack::new(layers).width(wide).height(height))
+    shaped(whole()).fill(c.surface_container_highest).clip().child(Stack::new(layers).width(wide).height(height))
 }
 
 /// What the large one is called, and where it is. `key` tells one from the other.
@@ -206,7 +220,7 @@ pub fn caption(c: &Scheme, key: &str, sign: Rectangle, name: String, place: &str
 
         room -= wide + GAP;
 
-        Rectangle::new().width(wide).height(28.0).radius(14.0).fill(c.secondary_container).align_child(Center, Center).child(words)
+        Rectangle::new().width(wide).height(28.0).radius(super::tile_corner(28.0)).fill(c.secondary_container).align_child(Center, Center).child(words)
     });
 
     let name = strong(name, 20.0, c.on_surface);

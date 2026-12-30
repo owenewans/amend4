@@ -36,7 +36,9 @@ pub fn limit() {
         "failed to set the allocator's limits"
     );
 
-    thread::spawn(trim);
+    let _ = thread::Builder::new()
+        .name(String::from("amane trim"))
+        .spawn(trim);
 }
 
 /*

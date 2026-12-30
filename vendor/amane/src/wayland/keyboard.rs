@@ -102,6 +102,7 @@ impl KeyboardHandler for WaylandState {
             ctrl: modifiers.ctrl,
             alt: modifiers.alt,
             logo: modifiers.logo,
+            caps: modifiers.caps_lock,
         });
 
         self.request_frame_on(&surface);

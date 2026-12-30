@@ -1,9 +1,16 @@
+use std::borrow::Cow;
+
 use vello::wgpu::{
     Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
-    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
 };
 
-use crate::graphics::image::Bitmap;
+use crate::graphics::image::{Bitmap, Picture};
+
+use super::{shared, texture};
+
+// so many bytes at a time, since nothing else can be sent to the gpu during a write
+const WRITE: usize = 4 * 1024 * 1024;
 
 /*
  * an image as a gpu texture with every smaller size prepared too, so a big
@@ -11,47 +18,69 @@ use crate::graphics::image::Bitmap;
  * which keeps soft edges from picking up dark fringes when they blend
  */
 pub fn upload(device: &Device, queue: &Queue, image: &Bitmap) -> Texture {
-    let mut levels = vec![premultiplied(image)];
-
     let mut width = image.width();
     let mut height = image.height();
-
-    let mut sizes = vec![(width, height)];
-
-    while width > 1 || height > 1 {
-        let last = levels.last().expect("failed to find the last image size");
-
-        let smaller = halve(last, width, height);
-
-        width = (width / 2).max(1);
-        height = (height / 2).max(1);
-
-        levels.push(smaller);
-        sizes.push((width, height));
-    }
 
     let texture = device.create_texture(&TextureDescriptor {
         label: None,
         size: Extent3d {
-            width: image.width(),
-            height: image.height(),
+            width,
+            height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: levels.len() as u32,
+        mip_level_count: width.max(height).ilog2() + 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
         format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        usage: texture::PICTURE,
         view_formats: &[],
     });
 
-    for (level, (pixels, (width, height))) in levels.iter().zip(sizes).enumerate() {
+    let mut pixels = premultiplied(&image.pixels);
+
+    for level in 0..texture.mip_level_count() {
+        write(queue, &texture, level, &pixels, width, height);
+
+        if width == 1 && height == 1 {
+            break;
+        }
+
+        pixels = Cow::Owned(halve(&pixels, width, height));
+
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
+
+    texture
+}
+
+// from any thread, before a window asks for the image; without a gpu yet it waits for one that does
+pub fn send(image: &Picture) {
+    let Some((device, queue)) = shared::sender() else {
+        return;
+    };
+
+    image.texture(|bitmap| upload(&device, &queue, bitmap));
+}
+
+fn write(queue: &Queue, texture: &Texture, level: u32, pixels: &[u8], width: u32, height: u32) {
+    let row = width as usize * 4;
+
+    let rows = (WRITE / row).max(1);
+
+    for (index, pixels) in pixels.chunks(rows * row).enumerate() {
         let target = TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: level as u32,
-            origin: Origin3d::ZERO,
+            texture,
+            mip_level: level,
+            origin: Origin3d {
+                x: 0,
+                y: (index * rows) as u32,
+                z: 0,
+            },
             aspect: TextureAspect::All,
         };
+
+        let height = (pixels.len() / row) as u32;
 
         let layout = TexelCopyBufferLayout {
             offset: 0,
@@ -68,11 +97,22 @@ pub fn upload(device: &Device, queue: &Queue, image: &Bitmap) -> Texture {
         queue.write_texture(target, pixels, layout, extent);
     }
 
-    texture
+    debug_assert_eq!(pixels.len(), row * height as usize);
 }
 
-fn premultiplied(image: &Bitmap) -> Vec<u8> {
-    let mut pixels = image.pixels.to_vec();
+// most images have nothing see-through, and those stay as they are
+fn premultiplied(pixels: &[u8]) -> Cow<'_, [u8]> {
+    let solid = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel[3] == 255);
+
+    if solid {
+        return Cow::Borrowed(pixels);
+    }
+
+    let mut pixels = pixels.to_vec();
 
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = u16::from(pixel[3]);
@@ -82,30 +122,33 @@ fn premultiplied(image: &Bitmap) -> Vec<u8> {
         }
     }
 
-    pixels
+    Cow::Owned(pixels)
 }
 
 // each pixel of the half size image is the average of the two by two it covers
 fn halve(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let half_width = (width / 2).max(1);
-    let half_height = (height / 2).max(1);
+    let half_width = (width / 2).max(1) as usize;
+    let half_height = (height / 2).max(1) as usize;
 
-    let mut half = Vec::with_capacity((half_width * half_height * 4) as usize);
+    let pixels: &[[u8; 4]] = pixels.as_chunks().0;
+
+    let row = |y: usize| &pixels[y * width as usize..(y + 1) * width as usize];
+
+    let mut half = Vec::with_capacity(half_width * half_height * 4);
 
     for y in 0..half_height {
-        for x in 0..half_width {
+        // a side of a single pixel repeats it
+        let top = row(y * 2);
+        let bottom = row((y * 2 + 1).min(height as usize - 1));
+
+        let step = if width == 1 { 1 } else { 2 };
+
+        for (top, bottom) in top.chunks_exact(step).zip(bottom.chunks_exact(step)) {
             for channel in 0..4 {
-                let mut total = 0u32;
-
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    // an odd edge repeats its last pixel
-                    let source_x = (x * 2 + dx).min(width - 1);
-                    let source_y = (y * 2 + dy).min(height - 1);
-
-                    let index = ((source_y * width + source_x) * 4 + channel) as usize;
-
-                    total += u32::from(pixels[index]);
-                }
+                let total = u16::from(top[0][channel])
+                    + u16::from(top[step - 1][channel])
+                    + u16::from(bottom[0][channel])
+                    + u16::from(bottom[step - 1][channel]);
 
                 half.push((total / 4) as u8);
             }
@@ -113,4 +156,61 @@ fn halve(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
     }
 
     half
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphics::image::tests::noise;
+
+    // the way it says it is done, one new pixel at a time
+    fn slowly(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
+        let mut half = Vec::new();
+
+        for y in 0..(height / 2).max(1) {
+            for x in 0..(width / 2).max(1) {
+                for channel in 0..4 {
+                    let mut total = 0u32;
+
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let source_x = (x * 2 + dx).min(width - 1);
+                        let source_y = (y * 2 + dy).min(height - 1);
+
+                        let index = ((source_y * width + source_x) * 4 + channel) as usize;
+
+                        total += u32::from(pixels[index]);
+                    }
+
+                    half.push((total / 4) as u8);
+                }
+            }
+        }
+
+        half
+    }
+
+    #[test]
+    fn halves_every_shape_the_same_way() {
+        for (width, height) in [(8, 6), (9, 7), (1, 5), (5, 1), (2, 3), (1, 1)] {
+            let image = noise(width, height);
+
+            assert_eq!(
+                halve(&image.pixels, width, height),
+                slowly(&image.pixels, width, height),
+                "{width} by {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_see_through_pixels_are_changed() {
+        let solid = [10, 20, 30, 255, 40, 50, 60, 255];
+
+        assert!(matches!(premultiplied(&solid), Cow::Borrowed(_)));
+
+        assert_eq!(
+            *premultiplied(&[100, 200, 50, 128, 1, 2, 3, 255]),
+            [50, 100, 25, 128, 1, 2, 3, 255]
+        );
+    }
 }

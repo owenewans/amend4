@@ -57,8 +57,12 @@ impl WaylandState {
 
         Lock::reset();
 
+        Lock::set_active(true);
+
         // a compositor without ext-session-lock cannot lock, which must not take the shell down
         let Ok(session_lock) = lock_state.lock(&self.qh) else {
+            Lock::set_active(false);
+
             eprintln!("amane: the compositor does not support ext-session-lock");
 
             return;
@@ -66,8 +70,10 @@ impl WaylandState {
 
         self.session_lock = Some(session_lock);
 
-        Lock::set_held(true);
-
+        /*
+         * a compositor may wait for the lock screens before it locks, so nobody sees
+         * a monitor without one. niri gives them a second
+         */
         self.open_locks();
     }
 
@@ -85,13 +91,16 @@ impl WaylandState {
             return;
         };
 
-        if !Lock::read().unlocked() || !session_lock.is_locked() {
+        // it cannot be ended before the compositor has granted it
+        if !session_lock.is_locked() || !Lock::read().unlocked() {
             return;
         }
 
         session_lock.unlock();
 
         self.session_lock = None;
+
+        Lock::set_active(false);
 
         self.close_lock_screens();
 
@@ -102,8 +111,6 @@ impl WaylandState {
         self.connection
             .flush()
             .expect("failed to send unlock to the compositor");
-
-        Lock::set_held(false);
     }
 
     fn close_lock_screens(&mut self) {
@@ -119,6 +126,8 @@ impl WaylandState {
 impl SessionLockHandler for WaylandState {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         self.open_locks();
+
+        self.end_lock_if_unlocked();
     }
 
     // the compositor refused, most likely because another locker already holds the session

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use amane::{
-    Button, Center, Color, Column, Full, Image, Key, Padding, Parent, Point, Pointer, Rectangle, Row, Service, Stack, Start, TextInput,
+    Button, Center, Color, Column, Image, Key, Padding, Parent, Point, Pointer, Rectangle, Row, Service, Stack, Start, TextInput,
     Widget, children,
 };
 
@@ -43,13 +43,16 @@ pub struct Shown {
     /// Another one for every opening and every query. Rows only slide within one of them: what is
     /// found is another list, and its rows have nothing to do with where they were in the last.
     turn: u64,
+    /// The entries in the order they had when one of them was chosen. That one becomes the first of
+    /// all, which must not be seen while the panel goes.
+    kept: Option<Vec<u64>>,
 }
 
 impl Shown {
     fn of(query: String) -> Self {
         static TURNS: AtomicU64 = AtomicU64::new(1);
 
-        Self { query, selected: 0, turn: TURNS.fetch_add(1, Ordering::Relaxed) }
+        Self { query, selected: 0, turn: TURNS.fetch_add(1, Ordering::Relaxed), kept: None }
     }
 }
 
@@ -111,10 +114,18 @@ fn found(list: &[Clip], among: impl Iterator<Item = usize>, query: &str) -> Vec<
     found
 }
 
+/// Where these entries are by now, without those that are gone.
+fn places_of(list: &[Clip], ids: &[u64]) -> Vec<usize> {
+    let places: HashMap<u64, usize> = list.iter().enumerate().map(|(index, clip)| (clip.id, index)).collect();
+
+    ids.iter().filter_map(|id| places.get(id).copied()).collect()
+}
+
 /// What has been found, for which state of the list and which query.
 struct Found {
     turn: u64,
     query: String,
+    kept: bool,
     order: Rc<Vec<usize>>,
 }
 
@@ -123,18 +134,21 @@ thread_local! {
 }
 
 /// The same, found only once. All that was ever copied is a lot to look through for every frame.
-fn listed(clips: &Clips, query: &str) -> Rc<Vec<usize>> {
-    FOUND.with_borrow_mut(|known| {
-        let before = known.take().filter(|known| known.turn == clips.turn);
+fn listed(clips: &Clips, shown: &Shown) -> Rc<Vec<usize>> {
+    let (query, kept) = (shown.query.as_str(), shown.kept.is_some());
 
-        let order = match before {
-            Some(known) if known.query == query => known.order,
+    FOUND.with_borrow_mut(|known| {
+        let before = known.take().filter(|known| known.turn == clips.turn && known.kept == kept);
+
+        let order = match (before, &shown.kept) {
+            (Some(known), _) if known.query == query => known.order,
+            (_, Some(ids)) => Rc::new(places_of(&clips.list, ids)),
             // one more letter only leaves some of them out
-            Some(known) if query.starts_with(&known.query) => Rc::new(found(&clips.list, known.order.iter().copied(), query)),
+            (Some(known), None) if query.starts_with(&known.query) => Rc::new(found(&clips.list, known.order.iter().copied(), query)),
             _ => Rc::new(found(&clips.list, 0..clips.list.len(), query)),
         };
 
-        *known = Some(Found { turn: clips.turn, query: String::from(query), order: Rc::clone(&order) });
+        *known = Some(Found { turn: clips.turn, query: String::from(query), kept, order: Rc::clone(&order) });
 
         order
     })
@@ -305,7 +319,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
     let padding = super::inset();
     let inside = WIDTH - padding * 2.0;
 
-    let list: Vec<&Clip> = listed(&clips, &shown.query).iter().map(|index| &clips.list[*index]).collect();
+    let list: Vec<&Clip> = listed(&clips, &shown).iter().map(|index| &clips.list[*index]).collect();
 
     let selected = shown.selected.min(list.len().saturating_sub(1));
 
@@ -447,7 +461,7 @@ fn rows(c: &Scheme, list: &[&Clip], heights: &[f32], turn: u64, selected: usize,
                 None => {}
             }
         })
-        .child(scroll::rounded(c, LIST, (inside, view), 18.0, 0.0, content))
+        .child(scroll::rounded(c, LIST, (inside, view), ui::corner(), 0.0, content))
 }
 
 fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
@@ -469,7 +483,7 @@ fn field(c: &Scheme, query: &str, filled: bool) -> Rectangle {
     }
 
     ui::fill_width(FIELD)
-        .radius(Full)
+        .radius(ui::corner())
         .fill(ui::surface::inner(c.surface_container_highest))
         .padding(Padding { left: 16.0, right: 5.0, ..Default::default() })
         .align_child(Start, Center)
@@ -482,7 +496,7 @@ const SIGN: f32 = 36.0;
 const BUTTON: f32 = 42.0;
 const TALL: f32 = 36.0;
 const APART: f32 = 2.0;
-const INNER: f32 = 6.0;
+const INNER: f32 = ui::INNER;
 
 /// Between the buttons and the end of an entry.
 const EDGE: f32 = 8.0;
@@ -737,7 +751,15 @@ fn sign(c: &Scheme, clip: &Clip, selected: bool) -> Rectangle {
 }
 
 fn choose(id: u64) {
-    // first of all, since it may be pasted as soon as the panel is gone
+    let order: Vec<u64> = {
+        let clips = Clips::read();
+
+        listed(&clips, &Shown::read()).iter().map(|index| clips.list[*index].id).collect()
+    };
+
+    Shown::write().kept = Some(order);
+
+    // before the panel closes, since it may be pasted as soon as that is gone
     Clips::pick(id);
 
     Panels::close();
@@ -753,7 +775,7 @@ fn selected() -> Option<u64> {
     let clips = Clips::read();
     let shown = Shown::read();
 
-    let order = listed(&clips, &shown.query);
+    let order = listed(&clips, &shown);
 
     order.get(shown.selected.min(order.len().checked_sub(1)?)).map(|index| clips.list[*index].id)
 }
@@ -765,7 +787,7 @@ pub fn key(key: Key) {
 
     let mut shown = Shown::write();
 
-    let list: Vec<&Clip> = listed(&clips, &shown.query).iter().map(|index| &clips.list[*index]).collect();
+    let list: Vec<&Clip> = listed(&clips, &shown).iter().map(|index| &clips.list[*index]).collect();
 
     let Some(last) = list.len().checked_sub(1) else {
         return;
@@ -913,6 +935,8 @@ mod tests {
     fn more_letters_leave_some_out() {
         let mut clips = Clips::of(vec![clip("one"), clip("tone"), clip("two")]);
 
+        let listed = |clips: &Clips, query: &str| listed(clips, &Shown::of(String::from(query)));
+
         assert_eq!(*listed(&clips, ""), [0, 1, 2]);
         assert_eq!(*listed(&clips, "o"), [0, 1, 2]);
         assert_eq!(*listed(&clips, "on"), [0, 1]);
@@ -922,5 +946,29 @@ mod tests {
         clips.turn += 1;
 
         assert_eq!(*listed(&clips, "t"), [0, 1]);
+    }
+
+    #[test]
+    fn what_is_chosen_stays_where_it_is_until_the_panel_is_gone() {
+        let list = [1, 2, 3].map(|id| Clip { id, text: format!("text {id}"), ..Default::default() });
+
+        let mut clips = Clips::of(list.to_vec());
+        let mut shown = Shown::of(String::new());
+
+        let ids = |clips: &Clips, shown: &Shown| listed(clips, shown).iter().map(|index| clips.list[*index].id).collect::<Vec<_>>();
+
+        assert_eq!(ids(&clips, &shown), [1, 2, 3]);
+
+        shown.kept = Some(ids(&clips, &shown));
+
+        // the last one goes to the top, and something new comes in
+        let last = clips.list.remove(2);
+
+        clips.list.insert(0, last);
+        clips.list.insert(0, Clip { id: 4, ..Default::default() });
+        clips.turn += 1;
+
+        assert_eq!(ids(&clips, &shown), [1, 2, 3]);
+        assert_eq!(ids(&clips, &Shown::of(String::new())), [4, 3, 1, 2]);
     }
 }

@@ -1,12 +1,13 @@
 //! The wallpaper: a picture, a video or a scene, the way one turns into the next, and the copies
 //! behind the workspaces.
 
+use std::any::TypeId;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Color, Easing, Full, Image, Layer, LayerWindow, Monitor, Parent, Rectangle, Service, Stack, Widget,
+    Animation, Color, Easing, Full, Image, Layer, LayerWindow, Monitor, Parent, Rectangle, Service, Stack, Watch, Widget,
     Zone,
 };
 
@@ -19,6 +20,7 @@ use crate::services::scenery::{self, Along, Fitted};
 use crate::services::screens::{self, Screens};
 use crate::services::windows::{Compositor, compositor};
 use crate::services::workspaces;
+use crate::shell::Monitors;
 use crate::theme::{Scheme, Theme, alpha, luminance, mix};
 use crate::ui::motion;
 
@@ -68,6 +70,11 @@ impl Backdrop {
         &self.current.still
     }
 
+    /// The picture as it is made for a monitor.
+    pub fn picture_on(&self, monitor: &str) -> &PathBuf {
+        self.current.on(monitor).map_or(&self.current.still, |(copy, _)| &copy.path)
+    }
+
     /// Whether the picture is what is seen, and not a scene.
     pub fn is_picture(&self) -> bool {
         seen(&self.options)
@@ -96,6 +103,16 @@ impl Backdrop {
 
         compositor() == Compositor::Niri && self.rules.backdrop && self.rules.clear && (self.options.endless || there)
     }
+}
+
+/// How far a wallpaper has come.
+#[derive(Clone, Copy, PartialEq)]
+enum Turn {
+    /// Its pictures are still being decoded.
+    Loading,
+    /// There is no file, or none that can be read. It may still come.
+    Missing,
+    Done,
 }
 
 fn progress(milliseconds: u64) -> Animation {
@@ -158,7 +175,16 @@ impl Service for Backdrop {
     fn listen() {
         const LOOKS: Duration = Duration::from_secs(3);
 
+        /// How often the monitors are counted again. A new one is known at once, but one that
+        /// changes its resolution and its scale together stays as large as it was for widgets.
+        const COUNTS: Duration = Duration::from_secs(30);
+
+        let news = Watch::new([TypeId::of::<Settings>(), TypeId::of::<Monitors>()]);
+
         let mut looked: Option<Instant> = None;
+        let mut counted: Option<Instant> = None;
+        let mut tried = Instant::now();
+        let mut turned = Turn::Loading;
         let mut monitors = Vec::new();
         let mut screens = Self::read().current.screens.clone();
 
@@ -170,7 +196,7 @@ impl Service for Backdrop {
             let known = crate::shell::monitors();
 
             // somebody may be writing them right now, so this goes on for as long as the shell runs
-            if looked.is_none_or(|at| at.elapsed() > LOOKS) || monitors != known {
+            if counted.is_none_or(|at| at.elapsed() >= COUNTS) || monitors != known {
                 monitors = known;
 
                 let found = screens::all();
@@ -180,6 +206,12 @@ impl Service for Backdrop {
                     screens = found;
                 }
 
+                counted = Some(Instant::now());
+            }
+
+            let changed = (&Self::read().options, Self::read().moving) != (&options, moving);
+
+            if changed || looked.is_none_or(|at| at.elapsed() >= LOOKS) {
                 if niri::outdated(&options) {
                     Self::renew(&options);
                 }
@@ -193,7 +225,7 @@ impl Service for Backdrop {
                 looked = Some(Instant::now());
             }
 
-            if (&Self::read().options, Self::read().moving) != (&options, moving) {
+            if changed {
                 let mut backdrop = Self::write();
 
                 (backdrop.options, backdrop.moving) = (options.clone(), moving);
@@ -205,11 +237,17 @@ impl Service for Backdrop {
 
             let wanted = wanted(&options, &screens);
 
-            if (&file, along(&options), &wanted) != (&known.file, known.along, &known.screens) || !known.still.is_file() {
-                Self::turn(file, &options, moving, wanted);
+            let same = (&file, along(&options), &wanted) == (&known.file, known.along, &known.screens);
+
+            let gone = turned == Turn::Missing || !known.still.is_file();
+
+            if !same || turned == Turn::Loading || (gone && tried.elapsed() >= LOOKS) {
+                turned = Self::turn(file, &options, moving, wanted);
+                tried = Instant::now();
             }
 
-            std::thread::sleep(Duration::from_millis(60));
+            // nobody says when a picture is decoded
+            news.wait(Some(if turned == Turn::Loading { Duration::from_millis(60) } else { LOOKS }));
         }
     }
 }
@@ -248,7 +286,7 @@ impl Backdrop {
     }
 
     /// Gets a wallpaper ready and shows it. The slow part is done before anybody has to wait.
-    fn turn(file: PathBuf, options: &Wallpaper, moving: bool, screens: Screens) {
+    fn turn(file: PathBuf, options: &Wallpaper, moving: bool, screens: Screens) -> Turn {
         thread_local! {
             /// The last one that could not be read, which is not tried again and again.
             static HOPELESS: RefCell<PathBuf> = RefCell::default();
@@ -256,6 +294,9 @@ impl Backdrop {
 
         let still = scenery::take_still(&file);
         let along = along(options);
+
+        // asked before it is read, so that one that comes in between is not missed
+        let done = if still.is_file() { Turn::Done } else { Turn::Missing };
 
         let next = Shown::new(file, still.clone(), along, screens, |size| {
             if let Some(copy) = scenery::fitted(&still, size, along) {
@@ -283,16 +324,17 @@ impl Backdrop {
 
         // all of them are asked, so that all of them are on their way
         if seen(options) && shown.into_iter().filter(|path| !loaded(path)).count() > 0 {
-            return;
+            return Turn::Loading;
+        }
+
+        // writing alone draws every wallpaper again
+        if next == Self::read().current {
+            return done;
         }
 
         let mut backdrop = Self::write();
 
         if next.still == backdrop.current.still {
-            if next == backdrop.current {
-                return;
-            }
-
             backdrop.current = next;
         } else {
             backdrop.previous = std::mem::replace(&mut backdrop.current, next);
@@ -308,6 +350,8 @@ impl Backdrop {
         drop(backdrop);
 
         scenery::keep(&used);
+
+        done
     }
 }
 
@@ -403,9 +447,9 @@ fn scene(c: &Scheme, options: &Wallpaper, (width, height): (f32, f32), seconds: 
     Rectangle::new().width(width).height(height).fill(tones(c)[0]).shader(scenery::scenes()).shader_values(values)
 }
 
-/// A scene as it looks in small, standing still.
-pub fn sample(c: &Scheme, kind: Scene, size: (f32, f32)) -> Rectangle {
-    scene(c, &Wallpaper { scene: kind, ..Default::default() }, size, 40.0, 0.0, 1.0)
+/// A scene that stands still, so many seconds after it began.
+pub fn sample(c: &Scheme, kind: Scene, size: (f32, f32), seconds: f32) -> Rectangle {
+    scene(c, &Wallpaper { scene: kind, ..Default::default() }, size, 40.0 + seconds, 0.0, 1.0)
 }
 
 /// How the picture is looked at.
@@ -570,7 +614,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
 /// A picture as blurred as this, in percent. It is stretched back from a small one, which is all
 /// that can be seen of it by then.
-fn softened(picture: Image, blur: u8) -> Image {
+pub fn softened(picture: Image, blur: u8) -> Image {
     /// The most, on a screen as wide as the large thumbnail.
     const MOST: f32 = 56.0;
 
@@ -624,9 +668,9 @@ pub fn behind(monitor: &Monitor) -> LayerWindow {
     let size = (monitor.width as f32, monitor.height as f32);
 
     let copy = if options.scene == Scene::Picture {
-        let path = backdrop.current.on(&monitor.name).map_or(&backdrop.current.still, |(copy, _)| &copy.path);
+        let picture = Image::cover(backdrop.picture_on(&monitor.name));
 
-        Rectangle::new().width(size.0).height(size.1).fill(softened(Image::cover(path), options.blur))
+        Rectangle::new().width(size.0).height(size.1).fill(softened(picture, options.blur))
     } else {
         scene(&c, options, size, 0.0, 0.0, 1.0)
     };

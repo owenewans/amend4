@@ -6,6 +6,7 @@ use swash::FontRef;
 use crate::graphics::{Area, BezierPath, Color, Outline, Renderer, Transform, font};
 
 use super::Command;
+use super::command::Face;
 
 thread_local! {
     // each letter's outline, read from the font once; swash gives every font its own key
@@ -61,7 +62,7 @@ impl Renderer {
             pen += measured.advance;
 
             self.commands.push(Command::Glyph {
-                font: measured.font,
+                font: Face(measured.font),
                 id: measured.id,
                 size: pixel_size,
                 color,

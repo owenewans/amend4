@@ -4,8 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use amane::Service;
@@ -44,11 +43,17 @@ pub struct Processes {
     pub card_history: VecDeque<f32>,
 }
 
-static WATCHED: AtomicBool = AtomicBool::new(false);
+static WATCHED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn watched() -> MutexGuard<'static, bool> {
+    WATCHED.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The task manager's view calls this; when it stops being drawn, reading stops too.
 pub fn keep_watching() {
-    WATCHED.store(true, Ordering::Relaxed);
+    *watched() = true;
+
+    WATCHED.1.notify_all();
 }
 
 // the kernel counts processor time in hundredths of a second on every architecture Linux runs a desktop on
@@ -69,36 +74,39 @@ impl Service for Processes {
         let mut idle = 0;
 
         loop {
-            if WATCHED.swap(false, Ordering::Relaxed) {
-                idle = 0;
-            } else {
-                idle += 1;
+            idle = if std::mem::take(&mut *watched()) { 0 } else { idle + 1 };
+
+            if idle == 3 {
+                drop(WATCHED.1.wait_while(watched(), |watched| !*watched));
+
+                continue;
             }
 
-            if idle < 3 {
-                let seconds = at.elapsed().as_secs_f32().max(0.1);
+            let seconds = at.elapsed().as_secs_f32().max(0.1);
 
-                at = Instant::now();
+            at = Instant::now();
 
-                let (list, ticks) = read_all(&before, seconds);
-                let card = card();
+            let (list, ticks) = read_all(&before, seconds);
+            let card = card();
 
-                before = ticks;
+            before = ticks;
 
-                let mut processes = Self::write();
+            let mut processes = Self::write();
 
-                if let Some(card) = &card {
-                    if processes.card_history.len() >= HISTORY {
-                        processes.card_history.pop_front();
-                    }
-
-                    processes.card_history.push_back(card.load);
+            if let Some(card) = &card {
+                if processes.card_history.len() >= HISTORY {
+                    processes.card_history.pop_front();
                 }
 
-                (processes.list, processes.card) = (list, card);
-
-                processes.round += 1;
+                processes.card_history.push_back(card.load);
             }
+
+            (processes.list, processes.card) = (list, card);
+
+            processes.round += 1;
+
+            // the window waits for as long as somebody writes
+            drop(processes);
 
             std::thread::sleep(Duration::from_millis(1500));
         }

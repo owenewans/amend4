@@ -6,7 +6,7 @@ mod text;
 use super::{Area, Corners, Transform};
 
 pub use command::Command;
-pub use effect::VALUE_ROWS;
+pub use effect::{VALUE_ROWS, reads_time};
 
 /*
  * collects what widgets draw as commands,
@@ -51,7 +51,7 @@ impl Renderer {
         let cuts = group
             .commands
             .iter()
-            .any(|command| matches!(command, Command::Cut { .. }));
+            .any(|command| matches!(command, Command::Cut { .. } | Command::Shader { erases: true, .. }));
 
         // a plain group draws the same inline, and only a separate group costs the gpu extra
         if opacity == 1.0 && !cuts {

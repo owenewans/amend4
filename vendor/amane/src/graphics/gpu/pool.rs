@@ -1,68 +1,84 @@
-use vello::wgpu::{
-    Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp, Texture,
-    TextureUsages,
-};
+use std::time::{Duration, Instant};
 
-use super::{Gpu, texture};
+use vello::wgpu::{Texture, TextureUsages};
+
+use super::bounds::Region;
+use super::canvas::Canvas;
+use super::{Painter, texture};
+
+// long enough to be there for the next frame of whatever moves, and gone soon after it stops
+pub(super) const KEPT: Duration = Duration::from_secs(3);
+
+// a side is rounded up to this, so a shape that grows a little fits where it was before
+const STEP: u32 = 64;
+
+// a texture up to this much bigger than asked for is taken, in pixels
+const ROOM: u64 = 512 * 512;
+
+// a finished texture, and when it was given back
+pub(super) struct Spare {
+    texture: Texture,
+    since: Instant,
+}
 
 /*
- * textures the size of the window are needed several times a frame,
- * so finished ones are kept and handed out again instead of allocated
+ * textures for a part of a window are needed several times a frame, so
+ * finished ones are kept for a while and handed out again instead of allocated
  */
-impl Gpu {
-    // a reused canvas still holds the last drawing, so it's cleared first
-    pub(super) fn take_canvas(&mut self, width: u32, height: u32) -> Texture {
-        let Some(canvas) = self.take(width, height, texture::CANVAS) else {
-            return texture::canvas(&self.device, width, height);
-        };
+impl Painter {
+    pub(super) fn take_canvas(&mut self, region: Region) -> Canvas {
+        let texture = self.take(region, texture::CANVAS);
 
-        self.clear(&canvas);
-
-        canvas
+        Canvas::new(texture, region)
     }
 
-    // vello overwrites every pixel of it, so no clearing needed
-    pub(super) fn take_scratch(&mut self, width: u32, height: u32) -> Texture {
-        match self.take(width, height, texture::SCRATCH) {
-            Some(scratch) => scratch,
-            None => texture::scratch(&self.device, width, height),
-        }
+    // vello overwrites every pixel of the part it is asked for, so no clearing needed
+    pub(super) fn take_scratch(&mut self, region: Region) -> Texture {
+        self.take(region, texture::SCRATCH)
     }
 
     pub(super) fn give_back(&mut self, texture: Texture) {
-        self.spare.push(texture);
-    }
-
-    fn take(&mut self, width: u32, height: u32, usage: TextureUsages) -> Option<Texture> {
-        let fits = |texture: &Texture| {
-            texture.width() == width && texture.height() == height && texture.usage() == usage
-        };
-
-        let index = self.spare.iter().position(fits)?;
-
-        Some(self.spare.swap_remove(index))
-    }
-
-    fn clear(&self, canvas: &Texture) {
-        let view = texture::view(canvas);
-
-        let attachment = RenderPassColorAttachment {
-            view: &view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations {
-                load: LoadOp::Clear(Color::TRANSPARENT),
-                store: StoreOp::Store,
-            },
-        };
-
-        let mut encoder = self.take_encoder();
-
-        encoder.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[Some(attachment)],
-            ..Default::default()
+        self.spare.push(Spare {
+            texture,
+            since: Instant::now(),
         });
+    }
 
-        self.keep_encoder(encoder);
+    // the smallest spare one that is big enough, or a new one
+    fn take(&mut self, region: Region, usage: TextureUsages) -> Texture {
+        let width = region.width.next_multiple_of(STEP);
+        let height = region.height.next_multiple_of(STEP);
+
+        let pixels = |width: u32, height: u32| u64::from(width) * u64::from(height);
+
+        let most = pixels(width, height) + ROOM;
+
+        let fitting = self
+            .spare
+            .iter()
+            .enumerate()
+            .filter(|(_, spare)| {
+                let texture = &spare.texture;
+
+                texture.usage() == usage && texture.width() >= width && texture.height() >= height
+            })
+            .map(|(index, spare)| (pixels(spare.texture.width(), spare.texture.height()), index))
+            .min();
+
+        match fitting {
+            Some((size, index)) if size <= most => self.spare.swap_remove(index).texture,
+
+            _ => texture::create(&self.device, width, height, usage),
+        }
+    }
+
+    // frees what nothing asked for lately, and says how long until there is more to free
+    pub(super) fn drop_spares(&mut self) -> Option<Duration> {
+        self.spare.retain(|spare| spare.since.elapsed() < KEPT);
+
+        self.spare
+            .iter()
+            .map(|spare| KEPT.saturating_sub(spare.since.elapsed()))
+            .min()
     }
 }

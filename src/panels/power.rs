@@ -43,7 +43,7 @@ const CHOICES: [Choice; 6] = [
         name: ("Sleep", "Сон"),
         act: || {
             std::thread::spawn(|| {
-                if password::lock_now() {
+                if password::lock_now(false) {
                     // the lock screen has to be there before the picture freezes
                     std::thread::sleep(Duration::from_secs(1));
                 }
@@ -89,7 +89,8 @@ pub fn view(c: &Scheme) -> Rectangle {
     const TILE: f32 = 124.0;
     const WIDE: f32 = 160.0;
     const TALL: f32 = 124.0;
-    const GAP: f32 = 4.0;
+    const ROUND: f32 = 34.0;
+    const GAP: f32 = ui::ROW_GAP;
 
     let padding = super::inset();
     let chosen = Chosen::read().index;
@@ -115,7 +116,10 @@ pub fn view(c: &Scheme) -> Rectangle {
 
         let symbol = if index == chosen { icon(choice.symbol, 36.0, ink) } else { line_icon(choice.symbol, 36.0, ink) };
 
-        let inner = squeezed(&id, 8.0 + 26.0 * grown, 8.0);
+        // the chosen one rounds up on all sides
+        let round = |rest: f32| squeezed(&id, rest + (ROUND - rest) * grown, 8.0);
+
+        let (outer, inner) = (round(ui::corner()), round(ui::INNER));
 
         let tile = Rectangle::new()
             .width(TILE + (WIDE - TILE) * grown)
@@ -126,7 +130,7 @@ pub fn view(c: &Scheme) -> Rectangle {
                 Column::new(children![symbol, strong(t(choice.name.0, choice.name.1), BODY, ink)]).gap(10.0).align(Center),
             );
 
-        row.push(Box::new(tap(joined(tile, (index == 0, index + 1 == count), 20.0, inner), &id, move || run(index))));
+        row.push(Box::new(tap(joined(tile, (index == 0, index + 1 == count), outer, inner), &id, move || run(index))));
     }
 
     ui::sheet(c, inside + padding * 2.0, TALL + padding * 2.0, padding)

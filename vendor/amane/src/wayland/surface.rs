@@ -44,6 +44,9 @@ pub struct OpenWindow {
 
     pub frame_requested: bool,
 
+    // when it was hidden, none once it shows again or gave back what it took to draw it
+    pub hidden: Option<Instant>,
+
     // when the last frame started drawing, for AMANE_FRAMES
     pub last_frame: Option<Instant>,
 

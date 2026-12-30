@@ -99,8 +99,6 @@ fn way(panels: &Panels) -> (f32, f32) {
         way.now = (part + (1.0 - part) * done(OPENS), up + (1.0 - up) * motion::large(done(RISES)));
 
         if done(RISES) < 1.0 {
-            motion::moves();
-
             amane::request_frame();
         }
     } else {
@@ -144,6 +142,9 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .keyboard(if panels.listens() { Keyboard::Exclusive } else { Keyboard::None })
         .on_key(move |key| panels::key(current, key))
         .on_held(switcher::let_go);
+
+    // on its way out it is not in the way of the pointer any more
+    let window = if panels.open() { window } else { window.click_through() };
 
     if panels.waiting() {
         // the compositor says where the pointer is as soon as this can be reached by it

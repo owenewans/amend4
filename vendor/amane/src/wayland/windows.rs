@@ -80,6 +80,7 @@ impl WaylandState {
             scale_factor: self.scale_factor,
 
             frame_requested: false,
+            hidden: None,
             last_frame: None,
             reads: HashSet::new(),
 

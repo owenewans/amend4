@@ -227,6 +227,10 @@ fn read_theme_icon_folders(theme: &Path, shared: &str) -> Vec<PathBuf> {
 
     let index_theme = if own.is_empty() { shared } else { &own };
 
+    if index_theme.is_empty() {
+        return unlisted_icon_folders(theme);
+    }
+
     let mut theme_icon_folders = Vec::new();
 
     for icon_folder_name in parse_icon_folder_names(index_theme) {
@@ -234,6 +238,29 @@ fn read_theme_icon_folders(theme: &Path, shared: &str) -> Vec<PathBuf> {
     }
 
     theme_icon_folders
+}
+
+/*
+ * where programs are installed for one user, or by flatpak, their icons are in
+ * a theme without an index.theme, so its folders are taken as they are found,
+ * like icons/hicolor/256x256/apps
+ */
+fn unlisted_icon_folders(theme: &Path) -> Vec<PathBuf> {
+    let mut icon_folders = Vec::new();
+
+    for size in folders_in(theme) {
+        icon_folders.extend(folders_in(&size));
+    }
+
+    icon_folders
+}
+
+fn folders_in(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+
+    entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
 }
 
 fn look_up_icon_file_in_folder(icon_name: &str, icon_folder: &Path) -> Option<PathBuf> {
@@ -286,6 +313,22 @@ pub fn look_up_icon_file(icon_name: &str, icon_folders: &[Vec<PathBuf>]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_theme_without_an_index_is_looked_through() {
+        let theme = env::temp_dir().join(format!("amane-unlisted-{}", std::process::id()));
+
+        for size in ["48x48", "256x256"] {
+            fs::create_dir_all(theme.join(size).join("apps")).unwrap();
+            fs::write(theme.join(size).join("apps/donut.png"), "").unwrap();
+        }
+
+        let icon_file = look_up_icon_file("donut", &[read_theme_icon_folders(&theme, "")]);
+
+        fs::remove_dir_all(&theme).unwrap();
+
+        assert_eq!(icon_file, Some(theme.join("256x256/apps/donut.png")));
+    }
 
     #[test]
     fn a_folder_without_an_index_uses_the_one_of_the_same_theme() {

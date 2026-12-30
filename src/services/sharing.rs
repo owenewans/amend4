@@ -23,6 +23,8 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 
 const CAST: &str = "org.freedesktop.impl.portal.ScreenCast";
 
+/// The names of the backends that run `amend4 share`.
+const WLROOTS: &str = "org.freedesktop.impl.portal.desktop.wlr";
 const HYPRLAND: &str = "org.freedesktop.impl.portal.desktop.hyprland";
 
 const OURS: &str = include_str!("../../assets/portal/amend4.portal");
@@ -123,8 +125,9 @@ fn leads_here(way: Way) -> bool {
 
 /// Writes the files and has everybody read them. Says what went wrong.
 pub fn set_up() {
+    // asked first, as nothing is to be done any more once the files are there
     let backend = match Sharing::read().standing {
-        Standing::Ready(Way::Wlr) => "org.freedesktop.impl.portal.desktop.wlr",
+        Standing::Ready(Way::Wlr) => WLROOTS,
         Standing::Ready(Way::Hyprland) => HYPRLAND,
         _ => "",
     };
@@ -210,7 +213,8 @@ fn lead_to(backend: &str, put_down: impl Fn(&Path, &str) -> Result<(), String>) 
     put_down(&path, &put(&text, "preferred", CAST, backend))
 }
 
-/// How the shell is started. In the PATH of others it may not be, so with all of its path.
+/// How the shell is started. In the PATH of others it may not be, so with all of its path. There may
+/// also be an older copy of it in ours.
 fn command() -> String {
     super::find("amend4").filter(|path| is_this(path)).unwrap_or_else(restart::program).to_string_lossy().into_owned()
 }
@@ -221,18 +225,21 @@ fn is_this(program: &Path) -> bool {
     real(program).is_some_and(|path| real(&restart::program()) == Some(path))
 }
 
+/// Whether a command in one of the files runs the copy of the shell that is running now.
 fn runs_this(command: &str) -> bool {
     let program = command.split_whitespace().next().unwrap_or("");
 
     if program.contains('/') { is_this(Path::new(program)) } else { super::find(program).is_some_and(|path| is_this(&path)) }
 }
 
+/// The shell was put somewhere else since the file was written, or this one is another build.
 fn runs_another_of_us(command: &str) -> bool {
     let program = command.split_whitespace().next().unwrap_or("");
 
     Path::new(program).file_name().is_some_and(|name| name == "amend4") && !runs_this(command)
 }
 
+/// What a backend runs now to ask what is to be shared.
 fn chosen_command(way: Way) -> Option<String> {
     match way {
         Way::Own => None,
@@ -455,6 +462,7 @@ fn tell_surroundings(bus: &Connection) {
     }
 }
 
+/// The portal of Hyprland only reads its file when it starts, and may be running since before that.
 fn missed_the_change(bus: &Connection) -> bool {
     let changed = || fs::metadata(hyprland_file()).ok()?.modified().ok();
 
@@ -470,7 +478,9 @@ fn missed_the_change(bus: &Connection) -> bool {
     matches!((changed(), started()), (Some(changed), Some(started)) if started + Duration::from_secs(1) < changed)
 }
 
+/// How long a program has been running, from its line in /proc.
 fn age(stat: &str, uptime: &str) -> Option<Duration> {
+    /// Of the clock, in a second. It is the same on every computer.
     const TICKS: f64 = 100.0;
 
     let began: f64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
@@ -486,6 +496,7 @@ pub fn look_after(bus: &Connection) {
 
     let standing = Sharing::read().standing.clone();
 
+    // it was set up before, so nobody has to be asked again
     if let Standing::Ready(way) = standing
         && chosen_command(way).is_some_and(|command| runs_another_of_us(&command))
     {

@@ -1,10 +1,11 @@
 //! The level that shows up when the volume or the brightness changes.
 
+use std::any::TypeId;
 use std::time::{Duration, Instant, SystemTime};
 
 use amane::{
     Animation, Audio, Brightness, Canvas, Center, Color, Full, Horizontal, Layer, LayerWindow, Margin, Monitor,
-    Rectangle, Service, Stack, Vertical, Zone, children,
+    Rectangle, Service, Stack, Vertical, Watch, Widget, Zone, children,
 };
 
 use crate::config::{LevelLook, Settings, Wall};
@@ -51,18 +52,55 @@ impl Service for Osd {
         }
     }
 
-    fn interval() -> Duration {
-        Duration::from_millis(50)
-    }
+    fn listen() {
+        // itself as well, since the settings show it for a moment
+        let news = Watch::new([TypeId::of::<Audio>(), TypeId::of::<Brightness>(), TypeId::of::<Self>()]);
 
-    fn update(&mut self) -> bool {
+        loop {
+            // a window that shows it may hold one of the others, so they are not asked while it waits
+            let levels = Levels::now();
+
+            // the control center has its own sliders
+            let busy = Panels::read().is_open(Panel::Control);
+
+            let mut osd = Self::write();
+
+            if !osd.update(levels, busy) {
+                osd.quiet();
+            }
+
+            let left = osd.until.map(|until| until.saturating_duration_since(Instant::now()));
+
+            drop(osd);
+
+            news.wait(left);
+        }
+    }
+}
+
+struct Levels {
+    volume: Option<(u8, bool)>,
+    microphone: Option<(u8, bool)>,
+    light: Option<u8>,
+}
+
+impl Levels {
+    fn now() -> Self {
         let audio = held::<Audio>();
+
+        let (volume, microphone) = ((audio.volume(), audio.muted()), (audio.microphone_volume(), audio.microphone_muted()));
+
+        drop(audio);
+
         let brightness = held::<Brightness>();
 
-        let volume = Some((audio.volume(), audio.muted()));
-        let microphone = Some((audio.microphone_volume(), audio.microphone_muted()));
-        let light = brightness.present().then(|| brightness.percent());
+        Self { volume: Some(volume), microphone: Some(microphone), light: brightness.present().then(|| brightness.percent()) }
+    }
+}
 
+impl Osd {
+    /// Says whether there is something else to show.
+    fn update(&mut self, Levels { volume, microphone, light }: Levels, busy: bool) -> bool {
         // values settling while the shell starts are not changes the user made
         let settled = self.started.elapsed().unwrap_or_default() > Duration::from_secs(3);
 
@@ -75,9 +113,6 @@ impl Service for Osd {
 
         (self.volume, self.microphone, self.brightness) = (volume, microphone, light);
 
-        // the control center has its own sliders
-        let busy = Panels::read().is_open(Panel::Control);
-
         if let Some(level) = changed.filter(|_| settled && !busy) {
             self.level = level;
             self.until = Some(Instant::now() + Duration::from_millis(1600));
@@ -86,7 +121,7 @@ impl Service for Osd {
             return true;
         }
 
-        if self.until.is_some_and(|until| until < Instant::now()) {
+        if self.until.is_some_and(|until| until <= Instant::now()) {
             self.until = None;
             self.shown.to(0.0);
 
@@ -145,6 +180,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let settings = Settings::read();
     let wall = settings.config.level.wall;
     let look = settings.config.level.look;
+    let numbered = settings.config.level.number;
 
     let (value, symbol) = match osd.level {
         Level::Volume => {
@@ -164,14 +200,14 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let axis = Axis { upright: matches!(wall, Wall::Left | Wall::Right) };
 
-    let number = text(value.to_string(), BODY + 1.0, c.on_surface).weight(amane::Weight::Medium);
+    let number = numbered.then(|| text(value.to_string(), BODY + 1.0, c.on_surface).weight(amane::Weight::Medium));
 
     let (content, across, radius) = match look {
         LevelLook::Slider => slider(&c, &axis, level, symbol, number),
         LevelLook::Wave => wave(&c, &axis, level, symbol, number, value > 0),
     };
 
-    let along = LONG;
+    let along = PADDING * 2.0 + TRACK + if numbered { GAP + NUMBER } else { 0.0 };
 
     let (width, height) = if axis.upright { (across, along) } else { (along, across) };
 
@@ -241,17 +277,20 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 /// The room for the number, along the track.
 const NUMBER: f32 = 30.0;
 
-/// The whole card along the track.
-const LONG: f32 = PADDING * 2.0 + TRACK + GAP + NUMBER;
+/// The number in its place, and where the track starts: under it, or to its left.
+fn beside(axis: &Axis, number: Option<amane::Text>, thick: f32) -> (Option<Rectangle>, f32) {
+    let (at, start) = match (&number, axis.upright) {
+        (None, _) => (0.0, PADDING),
+        (Some(_), true) => (PADDING, PADDING + NUMBER + GAP),
+        (Some(_), false) => (PADDING + TRACK + GAP, PADDING),
+    };
 
-/// Where the track starts: the number is above it, or to its right.
-fn starts(axis: &Axis) -> (f32, f32) {
-    if axis.upright { (PADDING, PADDING + NUMBER + GAP) } else { (LONG - PADDING - NUMBER, PADDING) }
+    (number.map(|number| axis.put(axis.size(NUMBER, thick).align_child(Center, Center).child(number), at, PADDING)), start)
 }
 
 /// Two thick parts with a handle between them. Every side has the same room, and the corners of
 /// the card go around the ones of the track.
-fn slider(c: &Scheme, axis: &Axis, level: f32, symbol: &str, number: amane::Text) -> (Stack, f32, f32) {
+fn slider(c: &Scheme, axis: &Axis, level: f32, symbol: &str, number: Option<amane::Text>) -> (Stack, f32, f32) {
     const THICK: f32 = 44.0;
     const HANDLE: f32 = 4.0;
     const BESIDE: f32 = 6.0;
@@ -260,7 +299,7 @@ fn slider(c: &Scheme, axis: &Axis, level: f32, symbol: &str, number: amane::Text
 
     let across = THICK + PADDING * 2.0;
 
-    let (at_number, start) = starts(axis);
+    let (number, start) = beside(axis, number, THICK);
 
     // counted from the empty end when it stands, and from the full one when it lies
     let room = TRACK - HANDLE;
@@ -303,26 +342,27 @@ fn slider(c: &Scheme, axis: &Axis, level: f32, symbol: &str, number: amane::Text
         (axis.size(24.0, THICK), if filled > 46.0 { 10.0 } else { (handle + 18.0).max(10.0) })
     };
 
-    let parts: Items = vec![
+    let mut parts: Items = vec![
         part(0.0, handle - BESIDE, first, true),
         part(handle + HANDLE + BESIDE, TRACK, second, false),
         Box::new(axis.put(grip, start + handle, PADDING - 6.0)),
         Box::new(axis.put(sign.align_child(Center, Center).child(icon(symbol, 24.0, ink)), start + sign_at, PADDING)),
-        Box::new(axis.put(axis.size(NUMBER, THICK).align_child(Center, Center).child(number), at_number, PADDING)),
     ];
+
+    parts.extend(number.map(|number| Box::new(number) as Box<dyn Widget>));
 
     (Stack::new(parts), across, OUTER + PADDING)
 }
 
 /// A line that ripples as far as the level goes, with the symbol at its beginning.
-fn wave(c: &Scheme, axis: &Axis, level: f32, symbol: &str, number: amane::Text, on: bool) -> (Stack, f32, f32) {
+fn wave(c: &Scheme, axis: &Axis, level: f32, symbol: &str, number: Option<amane::Text>, on: bool) -> (Stack, f32, f32) {
     const THICK: f32 = 36.0;
     const STROKE: f32 = 8.0;
     const APART: f32 = 6.0;
 
     let across = THICK + PADDING * 2.0;
 
-    let (at_number, start) = starts(axis);
+    let (number, start) = beside(axis, number, THICK);
 
     let long = TRACK - THICK - GAP;
 
@@ -349,13 +389,14 @@ fn wave(c: &Scheme, axis: &Axis, level: f32, symbol: &str, number: amane::Text, 
 
     let badge = axis.size(THICK, THICK).radius(Full).fill(c.secondary_container).align_child(Center, Center).child(icon(symbol, 22.0, c.on_secondary_container));
 
-    let parts: Items = vec![
+    let mut parts: Items = vec![
         Box::new(axis.put(rest, start + rest_at, PADDING + (THICK - STROKE) / 2.0)),
         Box::new(axis.put(dot, start + dot_at, PADDING + (THICK - 4.0) / 2.0)),
         Box::new(axis.put(axis.size(line.max(STROKE), THICK).child(Stack::new(children![front])), start + line_at, PADDING)),
         Box::new(axis.put(badge, start + badge_at, PADDING)),
-        Box::new(axis.put(axis.size(NUMBER, THICK).align_child(Center, Center).child(number), at_number, PADDING)),
     ];
+
+    parts.extend(number.map(|number| Box::new(number) as Box<dyn Widget>));
 
     (Stack::new(parts), across, across / 2.0)
 }

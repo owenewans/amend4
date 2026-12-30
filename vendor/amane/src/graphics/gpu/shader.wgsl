@@ -8,7 +8,7 @@ struct Placement {
     row_x: vec4<f32>,
     row_y: vec4<f32>,
 
-    // the canvas width and height in real pixels
+    // the canvas width and height in real pixels, and where in the window it starts
     canvas: vec4<f32>,
 }
 
@@ -39,8 +39,8 @@ fn vertex(@builtin(vertex_index) index: u32) -> Corner {
     let y = dot(placement.row_y.xyz, vec3<f32>(local, 1.0));
 
     // pixels grow right and down, the gpu's own coordinates grow right and up from -1 to 1
-    let gpu_x = x / placement.canvas.x * 2.0 - 1.0;
-    let gpu_y = 1.0 - y / placement.canvas.y * 2.0;
+    let gpu_x = (x - placement.canvas.z) / placement.canvas.x * 2.0 - 1.0;
+    let gpu_y = 1.0 - (y - placement.canvas.w) / placement.canvas.y * 2.0;
 
     return Corner(vec4<f32>(gpu_x, gpu_y, 0.0, 1.0), uv);
 }

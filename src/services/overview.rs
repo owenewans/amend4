@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use amane::Service;
 
+use super::socket;
 use super::windows::{Compositor, compositor};
 use crate::services::held::shared;
 use crate::shell::background::Backdrop;
-use crate::ui::motion;
 
 use super::niri::{Motion, Rules};
 
@@ -45,7 +45,7 @@ impl Service for Overview {
 
         let mut first = true;
 
-        for event in amane::lines("niri msg -j event-stream") {
+        for event in socket::niri_events() {
             if !event.starts_with("{\"OverviewOpenedOrClosed\"") {
                 continue;
             }
@@ -70,6 +70,19 @@ impl Service for Overview {
 }
 
 impl Overview {
+    /// Whether the windows are without the keyboard because of it, or have only just got that back.
+    pub fn covers(&self) -> bool {
+        const MOMENT: Duration = Duration::from_millis(400);
+
+        let lately = !self.open && self.turn.is_some_and(|turn| turn.since.elapsed() < MOMENT);
+
+        if lately {
+            amane::request_frame();
+        }
+
+        self.open || lately
+    }
+
     /// From 0 when it is closed to 1 when it is open, and whether it is still moving.
     fn progress(&self, now: Instant) -> (f64, bool) {
         let to = if self.open { 1.0 } else { 0.0 };
@@ -82,8 +95,6 @@ impl Overview {
         let (progress, moves) = self.progress(Instant::now() + AHEAD);
 
         if moves {
-            motion::moves();
-
             amane::request_frame();
         }
 

@@ -13,6 +13,7 @@ mod scale;
 mod seat;
 mod socket;
 mod surface;
+mod tidy;
 mod update;
 mod wake;
 mod windows;
@@ -255,10 +256,15 @@ impl WaylandApp {
     }
 
     pub fn run(&mut self) {
+        // sleeps until something happens, or until there is something to tidy up
+        let mut wait = None;
+
         while self.state.running {
             self.event_loop
-                .dispatch(None, &mut self.state)
+                .dispatch(wait, &mut self.state)
                 .expect("failed to dispatch events");
+
+            wait = self.state.tidy();
         }
     }
 }

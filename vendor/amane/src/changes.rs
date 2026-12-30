@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::timing;
+use crate::{timing, watch};
 
 // the backend sets this once, so services never name the event loop's types
 static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
@@ -49,6 +49,8 @@ pub fn mark_all() {
 
 // only the windows that read this service are drawn again
 pub fn mark(service: TypeId) {
+    watch::tell(service);
+
     let mut changes = CHANGED.lock().unwrap_or_else(PoisonError::into_inner);
 
     changes

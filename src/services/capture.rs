@@ -1,6 +1,7 @@
 //! Screenshots, recordings, codes and colours from the screen. The screen is frozen first, so
 //! what is chosen on it is what was there, and choosing happens in [`crate::shell::capture`].
 
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -191,10 +192,6 @@ impl Capture {
         }
 
         let part = self.veil.part.value();
-
-        if part < 1.0 {
-            motion::moves();
-        }
 
         (part < 1.0).then_some(part)
     }
@@ -497,8 +494,12 @@ impl Service for Recording {
         Self::default()
     }
 
-    fn interval() -> Duration {
-        Duration::from_secs(1)
+    fn follows() -> Vec<TypeId> {
+        vec![TypeId::of::<Self>()]
+    }
+
+    fn next(&self) -> Option<Duration> {
+        self.child.as_ref().map(|_| Duration::from_secs(1))
     }
 
     fn update(&mut self) -> bool {

@@ -9,7 +9,7 @@ use crate::config::{Gradients, Surface};
 use crate::shell::background::Backdrop;
 use crate::theme::{Scheme, alpha, luminance, mix};
 
-use super::parts::{height_of, width_of};
+use super::parts::{Corners, height_of, width_of};
 
 static OPACITY: AtomicU32 = AtomicU32::new(100);
 static GRADIENTS: AtomicU32 = AtomicU32::new(0);
@@ -52,6 +52,11 @@ pub fn inner(base: Color) -> Color {
     alpha(base, 0.4 + 0.6 * opacity())
 }
 
+/// What can be read on this colour.
+pub fn on(color: Color) -> Color {
+    if luminance(color) > 0.4 { mix(color, Color::BLACK, 0.78) } else { mix(color, Color::WHITE, 0.88) }
+}
+
 /// The sky behind the weather: the colour of the theme, turning darker or lighter towards the ground.
 pub fn sky(c: &Scheme) -> amane::Fill {
     if GRADIENTS.load(Ordering::Relaxed) == Gradients::Off as u32 {
@@ -84,16 +89,14 @@ impl Spot {
 
 /// Puts the blurred wallpaper and a shadow behind a finished card.
 pub fn mounted(c: &Scheme, card: Rectangle, spot: Spot, radius: f32, shadow: bool) -> Rectangle {
-    mounted_between(c, card, spot, (radius, radius), shadow)
+    mounted_with(c, card, spot, Corners::all(radius), shadow)
 }
 
-/// The same for a card with other corners at the top than at the bottom.
-pub fn mounted_between(c: &Scheme, card: Rectangle, spot: Spot, (top, bottom): (f32, f32), shadow: bool) -> Rectangle {
+/// The same for a card whose corners are not all alike.
+pub fn mounted_with(c: &Scheme, card: Rectangle, spot: Spot, corners: Corners, shadow: bool) -> Rectangle {
     let (width, height) = (width_of(&card), height_of(&card));
 
-    let mut back = Rectangle::new().width(width).height(height);
-
-    back = back.radius_top_left(top).radius_top_right(top).radius_bottom_left(bottom).radius_bottom_right(bottom);
+    let mut back = corners.on(Rectangle::new().width(width).height(height));
 
     if shadow && SHADOWS.load(Ordering::Relaxed) {
         let depth = if luminance(c.surface) > 0.5 { 0.22 } else { 0.5 };
@@ -107,11 +110,9 @@ pub fn mounted_between(c: &Scheme, card: Rectangle, spot: Spot, (top, bottom): (
 
         let picture = Rectangle::new().width(spot.screen.0).height(spot.screen.1).fill(picture).translate(-spot.x - IN, -spot.y - IN);
 
-        let (top, bottom) = ((top - IN).max(0.0), (bottom - IN).max(0.0));
-
         let inside = Rectangle::new().width((width - IN * 2.0).max(0.0)).height((height - IN * 2.0).max(0.0)).translate(IN, IN);
 
-        let inside = inside.radius_top_left(top).radius_top_right(top).radius_bottom_left(bottom).radius_bottom_right(bottom);
+        let inside = corners.inside(IN).on(inside);
 
         back = back.child(Stack::new(children![inside.clip().child(picture)]));
     }

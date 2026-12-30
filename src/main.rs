@@ -146,6 +146,9 @@ fn start() {
     services::portal::serve();
     services::updates::serve();
 
+    services::locking::prepare();
+    services::locking::watch();
+
     restart::lock_again();
 
     let app = App::new().font("Amend4 Sans").scale_factor(config::scale()).lock(lock::view);
@@ -179,6 +182,8 @@ fn start() {
         corners::top_right,
         corners::bottom_left,
         corners::bottom_right,
+        // over all of it, as the lock itself was
+        lock::over,
     );
 
     commands::register(app).run();

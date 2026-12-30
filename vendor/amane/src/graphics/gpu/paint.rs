@@ -1,55 +1,99 @@
-use vello::Scene;
+use std::mem;
+
 use vello::kurbo::Affine;
-use vello::peniko::{Fill, ImageData, Mix};
-use vello::wgpu::Texture;
+use vello::peniko::{Fill, Mix};
 
 use crate::graphics::renderer::Command;
 use crate::graphics::{Area, Corners, Transform};
 
-use super::Gpu;
+use super::Painter;
+use super::atlas::Found;
+use super::bounds::Bounds;
+use super::canvas::Canvas;
 use super::convert::bezier;
+use super::flush::Look;
 use super::quads::{Clip, Clips};
+use super::shade::Program;
+
+/*
+ * shapes that are apart are still drawn together when that costs at most so many empty
+ * pixels, about as much work for the gpu as starting vello another time
+ */
+const EMPTY: f32 = 400_000.0;
+
+/*
+ * shapes that wait for vello. every run of vello costs about the same however
+ * little it draws, so shapes are gathered for as long as they can lie below all
+ * the quads that wait: until one comes that belongs on top of a waiting quad
+ */
+#[derive(Default)]
+struct Shapes<'a> {
+    waiting: Vec<(&'a Command, Clips)>,
+
+    // around all of them
+    bounds: Option<Bounds>,
+
+    // the pixels each of them covers, summed up
+    covered: f32,
+}
+
+impl<'a> Shapes<'a> {
+    fn near(&self, bounds: Bounds) -> bool {
+        let Some(all) = self.bounds else {
+            return true;
+        };
+
+        all.union(bounds).pixels() <= self.covered + bounds.pixels() + EMPTY
+    }
+
+    fn push(&mut self, command: &'a Command, clips: Clips, bounds: Bounds) {
+        self.waiting.push((command, clips));
+
+        self.covered += bounds.pixels();
+
+        self.bounds = Some(match self.bounds {
+            Some(all) => all.union(bounds),
+            None => bounds,
+        });
+    }
+}
 
 /*
  * rectangles, borders and letters go to the quads, anything else to vello;
- * whichever was gathering is drawn first when the other takes over, so
- * everything still lands on the canvas in order
+ * the shapes that wait for vello are always below the quads that wait, and
+ * both are drawn before anything that has to come after them
  */
-impl Gpu {
+impl Painter {
     // draws each command over what the commands before it left on the canvas
-    pub(super) fn run(&mut self, commands: Vec<Command>, canvas: &Texture) {
+    pub(super) fn run(&mut self, commands: &[Command], canvas: &Canvas) {
         self.run_clipped(commands, canvas, Clips::default());
     }
 
-    fn run_clipped(&mut self, commands: Vec<Command>, canvas: &Texture, clips: Clips) {
-        let mut scene = Scene::new();
+    fn run_clipped(&mut self, commands: &[Command], canvas: &Canvas, clips: Clips) {
+        let mut shapes = Shapes::default();
 
-        // blurred copies vello reads from, dropped once the scene using them is drawn
-        let mut borrowed = Vec::new();
+        self.gather(commands, canvas, clips, &mut shapes);
 
-        self.gather(commands, canvas, clips, &mut scene, &mut borrowed);
-
-        self.flush(&mut scene, canvas, &mut borrowed);
+        self.flush(&mut shapes, canvas);
     }
 
-    fn gather(
+    fn gather<'a>(
         &mut self,
-        commands: Vec<Command>,
-        canvas: &Texture,
+        commands: &'a [Command],
+        canvas: &Canvas,
         clips: Clips,
-        scene: &mut Scene,
-        borrowed: &mut Vec<ImageData>,
+        shapes: &mut Shapes<'a>,
     ) {
         for command in commands {
-            match route(&command) {
+            match route(command) {
                 Route::Canvas => {
-                    self.flush(scene, canvas, borrowed);
+                    self.flush(shapes, canvas);
 
-                    self.change_canvas(command, canvas, scene, borrowed);
+                    self.change_canvas(command, canvas);
                 }
 
                 Route::OwnCanvas => {
-                    self.flush(scene, canvas, borrowed);
+                    self.flush(shapes, canvas);
 
                     self.draw_on_own_canvas(command, canvas, clips);
                 }
@@ -59,38 +103,33 @@ impl Gpu {
                         unreachable!("only clips are routed as quad clips");
                     };
 
-                    self.gather(commands, canvas, clips.within(clip), scene, borrowed);
+                    self.gather(commands, canvas, clips.within(clip), shapes);
                 }
 
                 Route::Quads => {
-                    self.paint_pending_vello(scene, canvas, borrowed);
+                    // a letter the atlas has no room for needs everything before it drawn
+                    if !self.add_to_quads(command, clips) {
+                        self.flush(shapes, canvas);
 
-                    self.add_to_quads(command, clips);
+                        self.empty_atlas();
+
+                        self.add_to_quads(command, clips);
+                    }
                 }
 
-                Route::Vello => self.add_to_vello(scene, command, canvas, clips),
+                Route::Vello => self.add_to_shapes(command, canvas, clips, shapes),
             }
         }
     }
 
     // runs a blur, cut or shader on what the canvas holds so far
-    fn change_canvas(
-        &mut self,
-        command: Command,
-        canvas: &Texture,
-        scene: &mut Scene,
-        borrowed: &mut Vec<ImageData>,
-    ) {
+    fn change_canvas(&mut self, command: &Command, canvas: &Canvas) {
         match command {
             Command::Blur {
                 path,
                 transform,
                 amount,
-            } => {
-                let blurred = self.blur(canvas, scene, &path, transform, amount);
-
-                borrowed.extend(blurred);
-            }
+            } => self.blur(canvas, path, *transform, *amount),
 
             Command::Cut {
                 area,
@@ -98,15 +137,15 @@ impl Gpu {
                 transform,
                 strength,
             } => {
-                if let Some(shape) = device_mask(area, radius, transform) {
+                if let Some(shape) = device_mask(*area, *radius, *transform) {
                     let mut encoder = self.take_encoder();
 
                     self.quads
-                        .erase(&self.device, &mut encoder, canvas, shape, strength);
+                        .erase(&self.device, &mut encoder, canvas, shape, *strength);
 
                     self.keep_encoder(encoder);
-                } else if let Some(path) = area.trace(radius) {
-                    self.cut(canvas, &path, transform, strength);
+                } else if let Some(path) = area.trace(*radius) {
+                    self.cut(canvas, &path, *transform, *strength);
                 }
             }
 
@@ -114,9 +153,18 @@ impl Gpu {
                 shader,
                 values,
                 area,
-                path,
+                radius,
                 transform,
-            } => self.shade(canvas, &shader, &values, area, path.as_ref(), transform),
+                erases,
+            } => {
+                let program = Program {
+                    shader,
+                    values,
+                    erases: *erases,
+                };
+
+                self.shade(canvas, program, *area, *radius, *transform);
+            }
 
             _ => unreachable!("only blurs, cuts and shaders change the canvas"),
         }
@@ -127,37 +175,58 @@ impl Gpu {
      * where its parts overlap they don't show through each other; a clip holding
      * a blur, cut or shader is drawn apart too, so those only see the clip's drawing
      */
-    fn draw_on_own_canvas(&mut self, command: Command, canvas: &Texture, clips: Clips) {
+    fn draw_on_own_canvas(&mut self, command: &Command, canvas: &Canvas, clips: Clips) {
         let (commands, opacity, clipped_to) = match command {
-            Command::Group { commands, opacity } => (commands, opacity, None),
+            Command::Group { commands, opacity } => (commands, *opacity, None),
 
             Command::Clip {
                 area,
                 radius,
                 transform,
                 commands,
-            } => (commands, 1.0, Some((area, radius, transform))),
+            } => (commands, 1.0, Some((*area, *radius, *transform))),
 
             _ => unreachable!("only groups and clips are drawn on their own canvas"),
         };
 
-        let own = self.take_canvas(canvas.width(), canvas.height());
+        let region = self
+            .bounds(command)
+            .and_then(|bounds| clips.limit(bounds))
+            .and_then(|bounds| bounds.region(canvas.region));
+
+        // nothing of it is in sight
+        let Some(region) = region else {
+            return;
+        };
+
+        let own = self.take_canvas(region);
 
         self.run_clipped(commands, &own, clips);
 
-        if let Some((area, radius, transform)) = clipped_to
-            && let Some(path) = area.trace(radius)
-        {
-            self.trim(&own, &path, transform);
+        let mut look = Look {
+            opacity,
+            ..Look::default()
+        };
+
+        if let Some((area, radius, transform)) = clipped_to {
+            look.clip = device_mask(area, radius, transform);
+
+            // a turned clip is cut out by vello
+            if look.clip.is_none()
+                && let Some(path) = area.trace(radius)
+            {
+                self.trim(&own, &path, transform);
+            }
         }
 
-        self.lay(&own, canvas, opacity, false);
-
-        self.give_back(own);
+        self.lay_canvas(own, canvas, look);
     }
 
-    // route only sends commands here that move and scale without turning
-    fn add_to_quads(&mut self, command: Command, clips: Clips) {
+    /*
+     * route only sends commands here that move and scale without turning;
+     * false when the atlas is too full for a letter, which is then left out
+     */
+    fn add_to_quads(&mut self, command: &Command, clips: Clips) -> bool {
         match command {
             Command::Rectangle {
                 area,
@@ -167,10 +236,10 @@ impl Gpu {
             } => {
                 let scale = transform.even_scale().unwrap_or(1.0);
 
-                let area = device_area(area, transform);
+                let area = device_area(*area, *transform);
 
                 self.quads
-                    .rectangle(area, radius.map(|corner| corner * scale), color, clips);
+                    .rectangle(area, radius.map(|corner| corner * scale), *color, clips);
             }
 
             Command::Border {
@@ -182,13 +251,13 @@ impl Gpu {
             } => {
                 let scale = transform.even_scale().unwrap_or(1.0);
 
-                let area = device_area(area, transform);
+                let area = device_area(*area, *transform);
 
                 self.quads.border(
                     area,
                     radius.map(|corner| corner * scale),
                     thickness * scale,
-                    color,
+                    *color,
                     clips,
                 );
             }
@@ -200,9 +269,11 @@ impl Gpu {
                 color,
                 x,
                 y,
-            } => self
-                .quads
-                .letter(&self.queue, font, id, size, color, x, y, clips),
+            } => match self.quads.find(&self.queue, font.0, *id, *size) {
+                Found::Ready(letter) => self.quads.letter(letter, *color, *x, *y, clips),
+                Found::Blank => {}
+                Found::Full(_) => return false,
+            },
 
             Command::Image {
                 image,
@@ -210,57 +281,137 @@ impl Gpu {
                 area,
                 radius,
                 clip_transform,
-                ..
             } => {
-                self.note_shown(&image);
+                self.note_shown(image);
+
+                if !self.quads.holds(image) {
+                    let texture = self.texture(image);
+
+                    self.quads.hold(&self.device, image, &texture);
+                }
 
                 // the image's own pixels, stretched by its transform onto the canvas
                 let size = Area::new(0.0, 0.0, image.width() as f32, image.height() as f32);
 
-                let placement = device_area(size, transform);
+                let placement = device_area(size, *transform);
 
-                let shape = device_clip(area, radius, clip_transform);
+                let shape = device_clip(*area, *radius, *clip_transform);
 
                 let clips = match shape {
                     Some(shape) => clips.within(shape),
                     None => clips,
                 };
 
-                self.quads
-                    .picture(&self.device, &self.queue, &image, placement, clips);
+                self.quads.picture(image, placement, clips);
             }
 
             _ => unreachable!("only rectangles, borders, letters and images go to the quads"),
         }
+
+        true
     }
 
-    // vello's drawing so far goes down first, so the quads land on top of it
-    fn paint_pending_vello(
-        &mut self,
-        scene: &mut Scene,
-        canvas: &Texture,
-        borrowed: &mut Vec<ImageData>,
-    ) {
-        if !scene.encoding().is_empty() {
-            self.paint(scene, canvas, borrowed);
-        }
+    // the letters drawn so far are sent off, so new ones can take their place
+    fn empty_atlas(&mut self) {
+        self.submit();
+
+        self.quads.empty_atlas();
     }
 
-    // and the other way round, with the quads' clip handed to vello
-    fn add_to_vello(
+    fn add_to_shapes<'a>(
         &mut self,
-        scene: &mut Scene,
-        command: Command,
-        canvas: &Texture,
+        command: &'a Command,
+        canvas: &Canvas,
         clips: Clips,
+        shapes: &mut Shapes<'a>,
     ) {
-        self.draw_quads(canvas);
+        let bounds = self
+            .bounds(command)
+            .and_then(|bounds| clips.limit(bounds))
+            .and_then(|bounds| bounds.grow(1.0).common(canvas.region.bounds()));
 
+        // nothing of it is in sight
+        let Some(bounds) = bounds else {
+            return;
+        };
+
+        if self.quads.meet(bounds) || !shapes.near(bounds) {
+            self.flush(shapes, canvas);
+        }
+
+        shapes.push(command, clips, bounds);
+    }
+
+    // everything that waits, the shapes first, since the quads lie on top of them
+    fn flush(&mut self, shapes: &mut Shapes, canvas: &Canvas) {
+        self.paint(shapes, canvas);
+
+        if self.quads.is_empty() {
+            return;
+        }
+
+        let mut encoder = self.take_encoder();
+
+        self.quads.draw(&self.device, &mut encoder, canvas);
+
+        self.keep_encoder(encoder);
+    }
+
+    // vello always clears what it draws into, so it draws apart and the result is laid on top
+    fn paint(&mut self, shapes: &mut Shapes, canvas: &Canvas) {
+        let Shapes {
+            waiting, bounds, ..
+        } = mem::take(shapes);
+
+        let Some(region) = bounds.and_then(|bounds| bounds.region(canvas.region)) else {
+            return;
+        };
+
+        let look = Look {
+            plain: true,
+            ..Look::default()
+        };
+
+        if let Some(kept) = self.unchanged(&waiting, region) {
+            self.lay(&kept, region, canvas, look);
+
+            return;
+        }
+
+        let mut scene = mem::take(&mut self.scene);
+
+        scene.reset();
+
+        for (command, clips) in &waiting {
+            self.add_clipped(&mut scene, command, *clips, region.shift());
+        }
+
+        if !scene.encoding().is_empty() {
+            let (texture, view) = self.render(&scene, region);
+
+            self.lay(&view, region, canvas, look);
+
+            self.keep(&waiting, region, texture, view);
+        }
+
+        self.scene = scene;
+    }
+
+    // vello gets the clips of the quads around the command as layers
+    fn add_clipped(
+        &mut self,
+        scene: &mut vello::Scene,
+        command: &Command,
+        clips: Clips,
+        shift: Transform,
+    ) {
         let mut paths = Vec::new();
 
         for clip in [clips.outer, clips.inner].into_iter().flatten() {
+            let area = device_area(clip.area, shift);
+
             // an empty clip shows nothing of what is inside it
-            let Some(path) = clip.area.trace(clip.radius) else {
+            let Some(path) = area.trace(clip.radius) else {
                 return;
             };
 
@@ -277,26 +428,121 @@ impl Gpu {
             );
         }
 
-        self.add(scene, command, canvas);
+        self.add(scene, command, shift);
 
         for _ in &paths {
             scene.pop_layer();
         }
     }
 
-    fn flush(&mut self, scene: &mut Scene, canvas: &Texture, borrowed: &mut Vec<ImageData>) {
-        self.draw_quads(canvas);
+    // where on the window the command can leave a mark, none when it leaves none
+    fn bounds(&mut self, command: &Command) -> Option<Bounds> {
+        match command {
+            Command::Rectangle {
+                area, transform, ..
+            }
+            | Command::Border {
+                area, transform, ..
+            }
+            | Command::Shader {
+                area, transform, ..
+            } => Some(Bounds::mapped(*area, *transform)),
 
-        self.paint(scene, canvas, borrowed);
+            Command::Glyph {
+                font,
+                id,
+                size,
+                x,
+                y,
+                ..
+            } => match self.quads.find(&self.queue, font.0, *id, *size) {
+                Found::Ready(letter) | Found::Full(letter) => {
+                    Some(Bounds::area(letter.area(*x, *y)))
+                }
+                Found::Blank => None,
+            },
+
+            Command::Fill {
+                path, transform, ..
+            }
+            | Command::Gradient {
+                path, transform, ..
+            }
+            | Command::Blur {
+                path, transform, ..
+            }
+            | Command::InnerShadow {
+                clip: path,
+                transform,
+                ..
+            } => Bounds::path(path, *transform, 0.0),
+
+            // a sharp corner of the line reaches at most twice its thickness past the path
+            Command::Stroke {
+                path,
+                transform,
+                thickness,
+                ..
+            } => Bounds::path(path, *transform, thickness * 2.0),
+
+            Command::Image {
+                area,
+                clip_transform,
+                ..
+            } => Some(Bounds::mapped(*area, *clip_transform)),
+
+            // vello lets a shadow end two and a half deviations out, which is a quarter past the blur
+            Command::Shadow {
+                area,
+                transform,
+                blur,
+                ..
+            } => {
+                let reach = blur * 1.25;
+
+                let area = Area::new(
+                    area.x - reach,
+                    area.y - reach,
+                    area.width + reach * 2.0,
+                    area.height + reach * 2.0,
+                );
+
+                Some(Bounds::mapped(area, *transform))
+            }
+
+            // it only takes away from what the commands around it drew
+            Command::Cut { .. } => None,
+
+            Command::Group { commands, .. } => self.bounds_of(commands),
+
+            Command::Clip {
+                area,
+                transform,
+                commands,
+                ..
+            } => {
+                let inside = self.bounds_of(commands)?;
+
+                Bounds::mapped(*area, *transform).common(inside)
+            }
+        }
     }
 
-    // the quads gathered so far, written onto the frame's encoder
-    fn draw_quads(&mut self, canvas: &Texture) {
-        let mut encoder = self.take_encoder();
+    fn bounds_of(&mut self, commands: &[Command]) -> Option<Bounds> {
+        let mut all: Option<Bounds> = None;
 
-        self.quads.draw(&self.device, &mut encoder, canvas);
+        for command in commands {
+            let Some(bounds) = self.bounds(command) else {
+                continue;
+            };
 
-        self.keep_encoder(encoder);
+            all = Some(match all {
+                Some(all) => all.union(bounds),
+                None => bounds,
+            });
+        }
+
+        all
     }
 }
 
@@ -405,7 +651,7 @@ fn device_clip(area: Area, radius: Corners, transform: Transform) -> Option<Clip
     })
 }
 
-fn device_mask(area: Area, radius: Corners, transform: Transform) -> Option<Clip> {
+pub(super) fn device_mask(area: Area, radius: Corners, transform: Transform) -> Option<Clip> {
     let shape = device_clip(area, radius, transform)?;
 
     // subpixel masks need area coverage; distance-based edges would erase too much

@@ -1,5 +1,6 @@
 //! The thread a plugin runs in, and what it can ask the shell for.
 
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use amane::{Audio, Battery, Service};
+use amane::{Audio, Battery, Service, Watch};
 use mlua::{Error, Function, HookTriggers, Lua, LuaSerdeExt, MultiValue, Table, Value, VmState};
 use serde_json::{Value as Json, json};
 
@@ -16,12 +17,14 @@ use super::node::{self, words};
 use super::scene::{self, Scene};
 use super::{Choice, ChoiceKind, Event, Found, Item, Launcher, Plugin, Plugins, State, Values, option, set_option, tell};
 use crate::commands;
-use crate::config::{Anchor, BarItem, Mode, Placement, Settings, WidgetKind, keep, write_atomically};
+use crate::config::{Anchor, BarItem, Mode, Placement, Settings, WidgetKind, keep, write_privately};
+use crate::services::clock::Clock;
 use crate::services::held::held;
 use crate::services::network::{Link, Network};
 use crate::services::player::Media;
 use crate::paths;
 use crate::services::notify::Note;
+use crate::services::toplevels::Toplevels;
 use crate::services::weather::{Weather, describe};
 use crate::services::windows::Windows;
 use crate::services::{self, quote, window_name, workspaces};
@@ -396,7 +399,8 @@ impl Host {
             return before;
         }
 
-        if let Err(error) = write_atomically(path, &text) {
+        // a plugin may keep keys in it
+        if let Err(error) = write_privately(path, &text) {
             self.log(&format!("could not save: {error}"));
         }
 
@@ -1018,7 +1022,7 @@ fn state(name: &str) -> Option<Json> {
                 "text": c.on_surface.hex(),
             })
         }
-        "minute" => json!(chrono::Local::now().format("%H:%M").to_string()),
+        "minute" => json!(Clock::read().now.format("%H:%M").to_string()),
         _ => return None,
     })
 }
@@ -1028,6 +1032,22 @@ pub fn watch() {
     const SEEN: [&str; 9] = ["window", "workspace", "media", "volume", "battery", "network", "weather", "theme", "minute"];
 
     let mut known = Values::new();
+
+    let news = Watch::new([
+        TypeId::of::<Plugins>(),
+        TypeId::of::<Windows>(),
+        TypeId::of::<amane::Workspaces>(),
+        TypeId::of::<Toplevels>(),
+        TypeId::of::<Media>(),
+        TypeId::of::<Audio>(),
+        TypeId::of::<Battery>(),
+        TypeId::of::<Network>(),
+        TypeId::of::<amane::Network>(),
+        TypeId::of::<Weather>(),
+        TypeId::of::<Settings>(),
+        TypeId::of::<Theme>(),
+        TypeId::of::<Clock>(),
+    ]);
 
     loop {
         let wanted: Vec<&'static str> = {
@@ -1049,7 +1069,10 @@ pub fn watch() {
             }
         }
 
-        std::thread::sleep(Duration::from_millis(if wanted.is_empty() { 2000 } else { 250 }));
+        // some of them change many times a second
+        std::thread::sleep(Duration::from_millis(250));
+
+        news.wait(None);
     }
 }
 
@@ -1141,6 +1164,58 @@ mod tests {
         let error = lua.load("while true do end").exec().unwrap_err();
 
         assert!(short(&error).contains("took longer"), "{error}");
+    }
+
+    #[test]
+    fn the_codes_for_signing_in_are_the_ones_of_the_rfc() {
+        let host = host();
+        let lua = lua(&host, "");
+
+        host.deadline.set(Instant::now() + Duration::from_secs(5));
+
+        lua.load(include_str!("../../plugins/2fa.lua")).set_name("@2fa.lua").exec().unwrap();
+
+        let call = |name: &str, words: &[&str]| -> Option<String> {
+            let command = host.inner.borrow().commands[name].clone();
+
+            command.call(mlua::Variadic::from_iter(words.iter().map(|word| String::from(*word)))).unwrap()
+        };
+
+        // the key is "12345678901234567890", or as much of it as the sum is long
+        let key = |long: usize| "GEZDGNBVGY3TQOJQ".repeat(7)[..(long * 8).div_ceil(5)].to_owned();
+
+        let cases = [
+            ("SHA1", 20, ["94287082", "07081804", "65353130"]),
+            ("SHA256", 32, ["46119246", "68084774", "77737706"]),
+            ("SHA512", 64, ["90693936", "25091201", "47863826"]),
+        ];
+
+        for (sum, long, codes) in cases {
+            let link = format!("otpauth://totp/Ship:me%40home?secret={}&issuer=Ship&algorithm={sum}&digits=8&period=30", key(long));
+
+            for (time, code) in [59_u64, 1_111_111_109, 20_000_000_000].into_iter().zip(codes) {
+                lua.load(format!("os.time = function() return {time} end")).exec().unwrap();
+
+                assert_eq!(call("code", &[&link]).as_deref(), Some(code), "{sum} at {time}");
+            }
+        }
+
+        // what a page shows is a key with spaces in it, which has no name yet
+        assert_eq!(call("code", &["gezd gnbv gy3t qojq gezd gnbv gy3t qojq"]).as_deref(), Some("353130"));
+        assert!(call("add", &["gezd gnbv gy3t qojq"]).is_some());
+        assert_eq!(call("add", &["gezd gnbv gy3t qojq", "My", "ship"]), None);
+        assert_eq!(call("add", &["otpauth://totp/GitHub:me?secret=GEZDGNBV&issuer=GitHub"]), None);
+
+        // two at once from Google Authenticator, the second of which counts and is left out
+        let export = "otpauth-migration://offline?data=ChwKCkhlbGxvId6tvu8SA2JvYhoDTGFiIAEoATACChAKBUhlbGxvEgFjIAEoATABEAEYASAA";
+
+        assert_eq!(call("add", &[export]), None);
+        assert_eq!(call("list", &[]).as_deref(), Some("My ship\nGitHub  me\nLab  bob"));
+        assert_eq!(call("code", &["lab"]), call("code", &["JBSWY3DPEHPK3PXP"]));
+
+        assert_eq!(call("delete", &["github"]), None);
+        assert_eq!(call("list", &[]).as_deref(), Some("My ship\nLab  bob"));
+        assert!(call("add", &["hello"]).is_some());
     }
 
     #[test]

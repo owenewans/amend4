@@ -84,6 +84,25 @@ impl Form {
     }
 }
 
+impl Form {
+    /// What stands for it in a shader: its kind, and how many lobes, rays or leaves it has.
+    pub fn code(self) -> (f32, f32) {
+        match self {
+            Form::Cookie(lobes) => (1.0, lobes as f32),
+            Form::Sunny(rays) => (2.0, rays as f32),
+            Form::Clover(leaves) => (3.0, leaves as f32),
+            Form::Circle | Form::Polygon(_) | Form::Pill => (0.0, 0.0),
+        }
+    }
+
+    /// The distance to the edge where that is the closest to the middle.
+    pub fn least(self) -> f32 {
+        const STEPS: u32 = 360;
+
+        (0..STEPS).map(|step| self.reach(step as f32 / STEPS as f32 * TAU)).fold(1.0, f32::min)
+    }
+}
+
 /// The outline of a shape `size` across, on its way from one form to another.
 fn outline(from: Form, to: Form, amount: f32, middle: (f32, f32), size: f32, turn: f32) -> Path {
     const STEPS: u32 = 144;

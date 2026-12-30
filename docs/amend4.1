@@ -1,4 +1,4 @@
-.TH AMEND4 1 2026-12-28 "amend4 0.1.0"
+.TH AMEND4 1 2026-12-30 "amend4 0.1.0"
 .SH NAME
 amend4 \- Material desktop shell for Wayland
 .SH SYNOPSIS
@@ -99,7 +99,8 @@ PNG and JPEG pictures work by themselves; MP4, WebM, MKV, MOV and GIF files are 
 .BR ffmpeg (1).
 .TP
 .BR mode " [" dark | light ]
-Switch between dark and light.
+Switch between dark and light, see
+.BR "LIGHT AND DARK" .
 .TP
 .BR quiet " [" on | off ]
 Turn do not disturb on or off. Urgent notifications still show and make a sound.
@@ -146,11 +147,17 @@ Dolphin, Gwenview and Haruna look like that whenever the shell starts them, unle
 Prism Launcher gets a theme named Amend4, to be chosen in its settings under Appearance.
 It follows the palette, and Prism shows new colors after a restart.
 .TP
-.B lock
+.BR lock " [" now | try ]
 Lock the screen.
 .BR su (1)
 of the system checks the password.
 Where it cannot, the screen is not locked and a notification says why, since nothing could unlock it again.
+With
+.B now
+the lock does not close over the desktop first but is there at once.
+The command does not wait for it, so whatever puts the computer to sleep after it should wait a second.
+.B try
+only shows what the lock screen looks like, until a key is pressed.
 .TP
 .B update
 Get and install the newest version of the chosen branch, see
@@ -183,7 +190,7 @@ Super+E	amend4 files
 In the overview the wallpaper stays as it is behind the workspaces, or gets smaller with them and goes on around them, or a blurred copy lies there.
 niri has to be told about it, and
 .B Set up
-in the wallpaper settings does that: it writes
+on the Wallpaper page of the settings does that: it writes
 .I amend4.kdl
 next to
 .I config.kdl
@@ -242,7 +249,7 @@ stays empty on it.
 .SH SCREEN SHARING
 When a browser or a video call wants to show the screen, the shell asks what to show: a monitor or a window, as pictures.
 .B Set up
-in the settings, under Screenshots, writes the files that lead there. Without them another window comes up, or nothing at all.
+on the page Screenshots, sharing of the settings writes the files that lead there. Without them another window comes up, or nothing at all.
 xdg\-desktop\-portal and PipeWire have to be installed.
 .PP
 On niri nothing else is needed: niri makes the pictures and the shell is the portal, in place of xdg\-desktop\-portal\-gnome.
@@ -296,6 +303,12 @@ screencopy {
 .RE
 .PP
 Jay asks with a window of its own.
+.SH LIGHT AND DARK
+.B amend4 mode
+switches the whole shell.
+Every widget on the desktop can also be light or dark on its own.
+The Desktop page of the settings has that choice for each of them and for all at once, and without one they follow the shell.
+While the widgets are being arranged, a button on each of them switches it too.
 .SH POWER
 Sleep, restart and shutdown go through logind or elogind when one of them runs.
 Without them the shell runs

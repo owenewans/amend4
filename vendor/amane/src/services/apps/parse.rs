@@ -17,8 +17,8 @@ pub fn id(applications: &Path, path: &Path) -> Option<String> {
     Some(id)
 }
 
-// none for files that are not programs, or that ask not to be shown in menus
-pub fn read(path: &Path, icon_folders: &[Vec<PathBuf>]) -> Option<DesktopApp> {
+// none for files that are not programs, or that ask not to be shown in menus unless those are wanted
+pub fn read(id: String, path: &Path, icon_folders: &[Vec<PathBuf>], hidden: bool) -> Option<DesktopApp> {
     let text = fs::read_to_string(path).ok()?;
 
     let fields = main_section(&text);
@@ -27,7 +27,7 @@ pub fn read(path: &Path, icon_folders: &[Vec<PathBuf>]) -> Option<DesktopApp> {
         return None;
     }
 
-    if is_true(fields.get("NoDisplay")) || is_true(fields.get("Hidden")) {
+    if !hidden && (is_true(fields.get("NoDisplay")) || is_true(fields.get("Hidden"))) {
         return None;
     }
 
@@ -43,7 +43,11 @@ pub fn read(path: &Path, icon_folders: &[Vec<PathBuf>]) -> Option<DesktopApp> {
         .or(fields.get("GenericName"))
         .map(|description| description.to_string());
 
+    let class = fields.get("StartupWMClass").map(|class| class.to_string());
+
     Some(DesktopApp {
+        id,
+        class,
         name,
         exec,
         icon,

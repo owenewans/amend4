@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::f32::consts::PI;
 
 use amane::{
     Apps, Button, Canvas, Center, Color, Column, Full, Image, Padding, Parent, Pointer, Rectangle, Row, Scroll, Size,
@@ -118,6 +119,80 @@ pub fn tap_with(rectangle: Rectangle, id: &str, action: impl Fn(Button) + 'stati
         })
 }
 
+/// How round a panel is.
+pub const SHEET: f32 = 28.0;
+
+/// Between two pieces that are joined, how round they are there, and between two groups.
+pub const ROW_GAP: f32 = 3.0;
+pub const INNER: f32 = 6.0;
+pub const APART: f32 = 8.0;
+
+/// How round a group is. It lies along the edge of a panel, so that both corners turn about one middle.
+pub fn corner() -> f32 {
+    (SHEET - crate::panels::inset()).clamp(12.0, 20.0)
+}
+
+/// On which sides a piece is at the end of its group.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ends {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl Ends {
+    pub const ALL: Self = Self { left: true, right: true, top: true, bottom: true };
+
+    /// The same for one of several pieces beside each other.
+    pub fn beside(self, index: usize, count: usize) -> Self {
+        Self { left: self.left && index == 0, right: self.right && index + 1 == count, ..self }
+    }
+
+    /// The same for one of several pieces under each other.
+    pub fn below(self, index: usize, count: usize) -> Self {
+        Self { top: self.top && index == 0, bottom: self.bottom && index + 1 == count, ..self }
+    }
+
+    /// Round where the group has a corner, and tight where it goes on.
+    pub fn corners(self, outer: f32, inner: f32) -> Corners {
+        let corner = |one: bool, other: bool| if one && other { outer } else { inner };
+
+        Corners(
+            corner(self.top, self.left),
+            corner(self.top, self.right),
+            corner(self.bottom, self.left),
+            corner(self.bottom, self.right),
+        )
+    }
+
+    /// The usual corners of a piece that does not change.
+    pub fn on(self, rectangle: Rectangle) -> Rectangle {
+        self.corners(corner(), INNER).on(rectangle)
+    }
+}
+
+/// How round the corners are: at the top left and right, then at the bottom left and right.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Corners(pub f32, pub f32, pub f32, pub f32);
+
+impl Corners {
+    pub fn all(radius: f32) -> Self {
+        Self(radius, radius, radius, radius)
+    }
+
+    pub fn on(self, rectangle: Rectangle) -> Rectangle {
+        rectangle.radius_top_left(self.0).radius_top_right(self.1).radius_bottom_left(self.2).radius_bottom_right(self.3)
+    }
+
+    /// The corners of what lies this far inside.
+    pub fn inside(self, by: f32) -> Self {
+        let less = |radius: f32| (radius - by).max(0.0);
+
+        Self(less(self.0), less(self.1), less(self.2), less(self.3))
+    }
+}
+
 /// A corner that tightens while its element is held, as Material buttons do.
 pub fn squeezed(id: &str, rest: f32, tight: f32) -> f32 {
     (rest + (tight - rest) * motion::pressed(id)).max(0.0)
@@ -132,26 +207,28 @@ pub fn joined(rectangle: Rectangle, (first, last): (bool, bool), outer: f32, inn
 
 /// Rows that belong together: a small gap between them, and round corners only around the group.
 pub fn rows(list: Vec<Rectangle>) -> Column {
-    const OUTER: f32 = ROUND.0;
-    const INNER: f32 = ROUND.1;
+    let count = list.len();
 
-    let last = list.len().saturating_sub(1);
-
-    let list = list.into_iter().enumerate().map(|(index, row)| {
-        let (top, bottom) = (if index == 0 { OUTER } else { INNER }, if index == last { OUTER } else { INNER });
-
-        let row = row.radius_top_left(top).radius_top_right(top).radius_bottom_left(bottom).radius_bottom_right(bottom);
-
-        Box::new(row) as Box<dyn Widget>
-    });
+    let list = list.into_iter().enumerate().map(|(index, row)| Box::new(Ends::ALL.below(index, count).on(row)) as Box<dyn Widget>);
 
     Column::new(list.collect()).gap(ROW_GAP).width(Parent)
 }
 
-pub const ROW_GAP: f32 = 3.0;
+/// A button that is a piece of a group.
+pub fn piece(
+    id: &str,
+    (width, height): (f32, f32),
+    ends: Ends,
+    (fill, ink): (Color, Color),
+    child: impl Widget + 'static,
+    action: impl Fn() + 'static,
+) -> Rectangle {
+    let corners = ends.corners(squeezed(id, corner(), 10.0), squeezed(id, INNER, 4.0));
 
-/// The corners at the ends of a group of rows, and between them.
-pub const ROUND: (f32, f32) = (20.0, 6.0);
+    let piece = corners.on(Rectangle::new().width(width).height(height)).fill(lit(id, fill, ink));
+
+    tap(piece.align_child(Center, Center).child(child), id, action)
+}
 
 /// A list whose rows move to their new places when it changes, and fade in when they are new.
 pub struct Sliding {
@@ -194,19 +271,21 @@ impl Sliding {
 
 /// The corners of a row that is the first or the last of a group. They change with its neighbours.
 pub fn grouped(id: &str, rectangle: Rectangle, (first, last): (bool, bool)) -> Rectangle {
-    const OUTER: f32 = 18.0;
-    const INNER: f32 = 6.0;
+    let (top, bottom) = turned(id, (first, last));
 
-    let corner = |side: &str, end: bool| motion::glide(format!("{id} {side} corner"), if end { OUTER } else { INNER }, motion::STEADY);
+    Corners(top, top, bottom, bottom).on(rectangle)
+}
 
-    let (top, bottom) = (corner("top", first), corner("bottom", last));
+/// How round such a row is right now, at the top and at the bottom.
+pub fn turned(id: &str, (first, last): (bool, bool)) -> (f32, f32) {
+    let now = |side: &str, end: bool| motion::glide(format!("{id} {side} corner"), if end { corner() } else { INNER }, motion::STEADY);
 
-    rectangle.radius_top_left(top).radius_top_right(top).radius_bottom_left(bottom).radius_bottom_right(bottom)
+    (now("top", first), now("bottom", last))
 }
 
 /// A card on a panel. One card holds one kind of thing.
 pub fn group(c: &Scheme, width: impl Into<Size>, height: f32, padding: impl Into<Padding>) -> Rectangle {
-    Rectangle::new().width(width).height(height).radius(20.0).fill(surface::inner(c.surface_container_high)).padding(padding)
+    Ends::ALL.on(Rectangle::new().width(width).height(height)).fill(surface::inner(c.surface_container_high)).padding(padding)
 }
 
 /// A surface colour with the hover of `id` laid over it.
@@ -248,26 +327,28 @@ pub fn icon_face(c: &Scheme, id: &str, name: &str, size: f32, look: Look) -> Rec
     Rectangle::new()
         .width(size)
         .height(size)
-        .radius(squeezed(id, size / 2.0, size * 0.26))
+        .radius(squeezed(id, tile_corner(size), size * 0.18))
         .fill(lit(id, fill, ink))
         .align_child(Center, Center)
         .child(icon(name, (size * 0.6).round(), ink))
 }
 
-/// A button that stays on: round when off, square when on, so the state does not hang on colour.
+/// A button that stays on. It is round while it is on, so the state does not hang on colour.
 pub fn icon_toggle(c: &Scheme, id: &str, name: &str, size: f32, on: bool, action: impl Fn() + 'static) -> Rectangle {
     let amount = motion::glide(format!("toggle {id}"), if on { 1.0 } else { 0.0 }, QUICK);
-    let square = motion::spring(format!("toggle shape {id}"), if on { 1.0 } else { 0.0 });
+    let round = motion::spring(format!("toggle shape {id}"), if on { 1.0 } else { 0.0 });
 
     let fill = mix(c.surface_container_highest, c.primary, amount);
     let ink = mix(c.on_surface_variant, c.on_primary, amount);
+
+    let rest = tile_corner(size);
 
     let symbol = if on { icon(name, (size * 0.55).round(), ink) } else { line_icon(name, (size * 0.55).round(), ink) };
 
     let button = Rectangle::new()
         .width(size)
         .height(size)
-        .radius(squeezed(id, size / 2.0 - size * 0.2 * square, size * 0.2))
+        .radius(squeezed(id, rest + (size / 2.0 - rest) * round, size * 0.18))
         .fill(lit(id, fill, ink))
         .align_child(Center, Center)
         .child(symbol);
@@ -317,7 +398,7 @@ pub fn button_in(
     let button = Rectangle::new()
         .width(width.max(least))
         .height(BUTTON)
-        .radius(squeezed(id, BUTTON / 2.0, 10.0))
+        .radius(squeezed(id, corner(), 10.0))
         .fill(lit(id, fill, ink))
         .align_child(Center, Center)
         .child(Row::new(row).gap(8.0).align(Center));
@@ -342,25 +423,27 @@ pub fn choice_in(
     ends: (bool, bool),
     action: impl Fn() + 'static,
 ) -> Rectangle {
-    let square = motion::spring(format!("choice {id}"), if chosen { 1.0 } else { 0.0 });
+    const TALL: f32 = 36.0;
 
     let (fill, ink) = if chosen { (c.primary, c.on_primary) } else { (c.surface_container_highest, c.on_surface_variant) };
 
     let button = Rectangle::new()
         .width(width)
-        .height(36.0)
+        .height(TALL)
         .fill(lit(id, fill, ink))
         .align_child(Center, Center)
         .child(strong(label, BODY, ink));
 
-    // on its own the chosen one is less round than the others, and in a row it is the round one
-    let button = if ends == (true, true) {
-        button.radius(squeezed(id, 18.0 - 7.0 * square, 8.0))
-    } else {
-        joined(button, ends, 18.0, squeezed(id, 6.0 + 12.0 * square, 4.0))
-    };
+    tap(chosen_round(id, button, ends, chosen, TALL), id, action)
+}
 
-    tap(button, id, action)
+/// A piece of a row of choices as tall as this. The chosen one is round, whatever is beside it.
+pub fn chosen_round(id: &str, piece: Rectangle, ends: (bool, bool), chosen: bool, tall: f32) -> Rectangle {
+    let round = motion::spring(format!("chosen {id}"), if chosen { 1.0 } else { 0.0 });
+
+    let on_the_way = |rest: f32, tight: f32| squeezed(id, rest + (tall / 2.0 - rest) * round, tight);
+
+    joined(piece, ends, on_the_way(corner().min(tall / 2.0), 8.0), on_the_way(INNER, 4.0))
 }
 
 pub fn switch(c: &Scheme, id: &str, on: bool, action: impl Fn(bool) + 'static) -> Rectangle {
@@ -400,12 +483,10 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     chosen: T,
     choose: impl Fn(T) + Clone + 'static,
 ) -> Rectangle {
-    const GAP: f32 = 2.0;
-
     let last = options.len().saturating_sub(1);
 
     let mut cells: Items = Vec::new();
-    let mut total = GAP * last as f32;
+    let mut total = ROW_GAP * last as f32;
 
     for (index, (value, label)) in options.iter().enumerate() {
         let name = format!("{id} {label}");
@@ -413,8 +494,6 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         let on = *value == chosen;
 
         let amount = motion::glide(format!("segment {name}"), if on { 1.0 } else { 0.0 }, QUICK);
-        let round = motion::spring(format!("segment shape {name}"), if on { 1.0 } else { 0.0 });
-
         let fill = mix(c.surface_container_highest, c.primary, amount);
         let ink = mix(c.on_surface_variant, c.on_primary, amount);
 
@@ -422,8 +501,6 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         let width = width_of(&label) + 32.0;
 
         total += width;
-
-        let inner = squeezed(&name, 8.0 + 12.0 * round, 4.0);
 
         let cell = Rectangle::new()
             .width(width)
@@ -434,10 +511,12 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
 
         let (value, choose) = (*value, choose.clone());
 
-        cells.push(Box::new(tap(joined(cell, (index == 0, index == last), 20.0, inner), &name, move || choose(value))));
+        let cell = chosen_round(&name, cell, (index == 0, index == last), on, BUTTON);
+
+        cells.push(Box::new(tap(cell, &name, move || choose(value))));
     }
 
-    Rectangle::new().width(total).height(BUTTON).child(Row::new(cells).gap(GAP))
+    Rectangle::new().width(total).height(BUTTON).child(Row::new(cells).gap(ROW_GAP))
 }
 
 /// How a slider is drawn.
@@ -489,7 +568,7 @@ pub fn slider_with(
     let tall = height + 12.0;
     let middle = 2.0 + (width - 4.0) * shown;
     let top = 6.0;
-    let outer = (height / 2.0).min(14.0);
+    let outer = (height / 2.0).min(corner());
 
     let (before, after) = (middle - 2.0 - GAP, middle + 2.0 + GAP);
 
@@ -571,14 +650,15 @@ pub fn slider_with(
     })
 }
 
-/// A load ring with a rippling edge and its number in the middle. It turns while `moving`,
-/// faster under more load.
+/// The rest of a ring or a line, in a faint version of the colour that fills it.
 pub fn track(c: &Scheme, front: Color) -> Color {
     mix(c.surface_container_high, front, 0.24)
 }
 
+/// A load ring with a rippling edge and its number in the middle. It turns while `moving`,
+/// faster under more load.
 pub fn load_ring(c: &Scheme, id: &str, value: f32, size: f32, (front, back): (Color, Color), moving: bool) -> Rectangle {
-    let shown = motion::glide(format!("load {id}"), value.clamp(0.0, 1.0), if moving { 900 } else { 0 });
+    let shown = motion::level(format!("load {id}"), value.clamp(0.0, 1.0), if moving { 900 } else { 0 }, size * PI);
 
     let scale = size / 100.0;
 
@@ -611,11 +691,14 @@ pub fn small_ring(value: f32, size: f32, stroke: f32, front: Color, back: Color)
     shapes::wavy_ring(size, value, wave, front, back)
 }
 
-/// A plain progress line, for things that cannot be dragged.
+/// A plain progress line, for things that cannot be dragged. A dot marks its end, as on a slider.
 pub fn meter(value: f32, width: f32, height: f32, front: Color, back: Color) -> Rectangle {
+    let dot = height.min(4.0);
+
     let filled = (width * value.clamp(0.0, 1.0)).max(height);
 
     let rest = width - filled - height.min(4.0);
+    let end = (height - dot) / 2.0;
 
     let mut parts: Items = Vec::new();
 
@@ -623,7 +706,7 @@ pub fn meter(value: f32, width: f32, height: f32, front: Color, back: Color) -> 
         parts.push(Box::new(Rectangle::new().width(rest).height(height).radius(Full).fill(back).translate(width - rest, 0.0)));
 
         parts.push(Box::new(
-            Rectangle::new().width(height).height(height).radius(Full).fill(front).translate(width - height, 0.0),
+            Rectangle::new().width(dot).height(dot).radius(Full).fill(front).translate(width - end - dot, end),
         ));
     }
 
@@ -654,7 +737,7 @@ pub fn list_row(
 ) -> Rectangle {
     let fill = if selected { c.secondary_container } else { lit(id, Color::TRANSPARENT, c.on_surface) };
 
-    tap_with(row_of(height, child).radius(squeezed(id, 16.0, 10.0)).fill(fill), id, action)
+    tap_with(row_of(height, child).radius(squeezed(id, corner(), 10.0)).fill(fill), id, action)
 }
 
 /// A row that is a card of its own, for lists put together with [`rows`], which rounds it.
@@ -696,10 +779,9 @@ pub fn field(c: &Scheme, name: Option<&str>, width: impl Into<Size>, height: f32
 
     row.push(Box::new(input));
 
-    Rectangle::new()
-        .width(width)
-        .height(height)
-        .radius(Full)
+    // it can be joined to a button beside it, which gives it other corners
+    Corners::all(corner().min(height / 2.0))
+        .on(Rectangle::new().width(width).height(height))
         .fill(c.surface_container_highest)
         .padding(Padding { top: 0.0, right: PAD, bottom: 0.0, left: PAD })
         .align_child(Start, Center)
@@ -809,7 +891,7 @@ fn paper(c: &Scheme, width: f32, height: f32, padding: f32) -> Rectangle {
     Rectangle::new()
         .width(width)
         .height(height)
-        .radius(28.0)
+        .radius(SHEET)
         .fill(surface::paint(c, c.surface_container_low))
         .border(1.0, rim(c))
         .on_hover(|_| motion::set_hovered("", true))
@@ -856,30 +938,61 @@ pub fn avatar(c: &Scheme, size: f32) -> Rectangle {
 
 /// The icon of a program, by the id its windows carry.
 pub fn app(c: &Scheme, app: &str, size: f32) -> Rectangle {
-    if let Some(symbol) = services::own_symbol(app) {
-        let sign = shapes::shape(Form::Cookie(9), size, 0.0, c.primary_container);
+    app_tile(c, app, size, tile_corner(size), 0.0)
+}
 
-        return boxed(size, size, stack_center(size, size, sign, icon(symbol, (size * 0.56).round(), c.on_primary_container)));
+/// How round a tile of this size is.
+pub fn tile_corner(size: f32) -> f32 {
+    (size * 0.29).round()
+}
+
+/// The same with other corners, and standing out by this much, from 0 to 1.
+pub fn app_tile(c: &Scheme, app: &str, size: f32, corner: f32, front: f32) -> Rectangle {
+    let (plate, ink) = super::tint::accent(c, front);
+
+    if let Some(symbol) = services::own_symbol(app) {
+        let tile = Rectangle::new().width(size).height(size).radius(corner).fill(plate);
+
+        return tile.align_child(Center, Center).child(icon(symbol, (size * 0.58).round(), ink));
     }
 
     match services::app_icon(&held::<Apps>(), app) {
-        Some(path) => super::tint::picture(c, &path, size),
+        Some(path) => super::tint::tile(c, &path, size, corner, front),
+        None => stand_in_with(c, app, size, corner),
+    }
+}
+
+/// Only the sign of a program, for a button, which is a plate already.
+pub fn app_sign(c: &Scheme, app: &str, size: f32, ink: Color) -> Rectangle {
+    if let Some(symbol) = services::own_symbol(app) {
+        return boxed(size, size, icon(symbol, size, ink));
+    }
+
+    match services::app_icon(&held::<Apps>(), app) {
+        Some(path) => super::tint::sign(&path, size, ink),
         None => stand_in(c, app, size),
     }
 }
 
-/// Stands in for the icon of a program that has none: a shape and a colour that stay the same for it.
+/// Stands in for the icon of a program that has none: its letter, on a colour that stays the same for it.
 pub fn stand_in(c: &Scheme, name: &str, size: f32) -> Rectangle {
-    const FORMS: [Form; 6] =
-        [Form::Cookie(4), Form::Circle, Form::Cookie(9), Form::Clover(4), Form::Polygon(5), Form::Cookie(6)];
+    stand_in_with(c, name, size, tile_corner(size))
+}
 
+fn stand_in_with(c: &Scheme, name: &str, size: f32, corner: f32) -> Rectangle {
     // FNV, as close names have to look different
     let mark = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |mark, byte| (mark ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
-    let mark = (mark >> 17) as usize;
 
-    let drawn = shapes::shape(FORMS[mark % FORMS.len()], size * 0.9, 0.0, own_color(c, mark / FORMS.len()));
+    let plate = own_color(c, (mark >> 17) as usize);
 
-    boxed(size, size, drawn)
+    let letter = services::short_id(name).chars().find(|letter| letter.is_alphanumeric());
+
+    let sign = match letter {
+        Some(letter) => text(letter.to_uppercase().to_string(), (size * 0.54).round(), surface::on(plate)).weight(Weight::Bold),
+        None => icon(icons::WINDOW, (size * 0.58).round(), surface::on(plate)),
+    };
+
+    Rectangle::new().width(size).height(size).radius(corner).fill(plate).align_child(Center, Center).child(sign)
 }
 
 /// An emoji in the font from the settings, or None when there is no picture of it.

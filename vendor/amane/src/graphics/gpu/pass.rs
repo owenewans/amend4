@@ -2,19 +2,34 @@ use vello::wgpu::util::{BufferInitDescriptor, DeviceExt};
 use vello::wgpu::{
     BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, BlendState, BufferBindingType,
-    BufferUsages, ColorTargetState, ColorWrites, CommandEncoder, Device, FragmentState, LoadOp,
-    Operations, PipelineLayoutDescriptor, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, ShaderStages, StoreOp, TextureFormat,
-    TextureSampleType, TextureView, TextureViewDimension, VertexState, include_wgsl,
+    BufferUsages, ColorTargetState, ColorWrites, CommandEncoder, Device, FragmentState,
+    PipelineLayoutDescriptor, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
+    ShaderSource, ShaderStages, TextureFormat, TextureSampleType, TextureView,
+    TextureViewDimension, VertexState,
 };
+
+use super::bounds::Region;
+use super::canvas::Canvas;
+use super::quads::{Clip, NO_CLIP};
 
 /*
  * a fragment shader from passes.wgsl run once for every pixel of the target,
- * reading one source texture of the same size and four settings numbers
+ * reading one source texture and its settings
  */
 pub struct Pass {
     pipeline: RenderPipeline,
     inputs: BindGroupLayout,
+}
+
+pub struct Settings {
+    // what they mean is up to the shader, see passes.wgsl
+    pub numbers: [f32; 4],
+
+    // only composite reads it, in the target's pixels
+    pub clip: Option<Clip>,
+
+    // the part of the target that is drawn, none for all of it
+    pub part: Option<Region>,
 }
 
 impl Pass {
@@ -35,7 +50,12 @@ impl Pass {
             immediate_size: 0,
         });
 
-        let module = device.create_shader_module(include_wgsl!("passes.wgsl"));
+        let source = concat!(include_str!("rounded.wgsl"), include_str!("passes.wgsl"));
+
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("passes"),
+            source: ShaderSource::Wgsl(source.into()),
+        });
 
         let target = ColorTargetState {
             format,
@@ -68,22 +88,25 @@ impl Pass {
         Self { pipeline, inputs }
     }
 
+    // the blend state decides how the new pixels land on what the target holds
     pub fn run(
         &self,
         device: &Device,
         encoder: &mut CommandEncoder,
         source: &TextureView,
-        target: &TextureView,
-        settings: [f32; 4],
+        target: &Canvas,
+        settings: Settings,
     ) {
-        let settings: Vec<u8> = settings
-            .iter()
-            .flat_map(|value| value.to_ne_bytes())
-            .collect();
+        let clip = settings.clip.unwrap_or(NO_CLIP);
 
-        let settings = device.create_buffer_init(&BufferInitDescriptor {
+        let area = [clip.area.x, clip.area.y, clip.area.width, clip.area.height];
+
+        // the fields of Settings in passes.wgsl, in the same order
+        let rows = [settings.numbers, area, clip.radius.to_array()];
+
+        let numbers = device.create_buffer_init(&BufferInitDescriptor {
             label: None,
-            contents: &settings,
+            contents: bytemuck::cast_slice(&rows),
             usage: BufferUsages::UNIFORM,
         });
 
@@ -97,30 +120,20 @@ impl Pass {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: settings.as_entire_binding(),
+                    resource: numbers.as_entire_binding(),
                 },
             ],
         });
 
-        // the target keeps what it had, the blend state decides how the new pixels land on it
-        let attachment = RenderPassColorAttachment {
-            view: target,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations {
-                load: LoadOp::Load,
-                store: StoreOp::Store,
-            },
-        };
-
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[Some(attachment)],
-            ..Default::default()
-        });
+        let mut pass = target.begin(encoder);
 
         pass.set_pipeline(&self.pipeline);
 
         pass.set_bind_group(0, &inputs, &[]);
+
+        if let Some(part) = settings.part {
+            pass.set_scissor_rect(part.x, part.y, part.width, part.height);
+        }
 
         // three corners make one triangle that covers the whole target
         pass.draw(0..3, 0..1);

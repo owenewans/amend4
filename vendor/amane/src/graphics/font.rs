@@ -1,8 +1,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fs::File;
+use std::os::unix::fs::MetadataExt;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use fontconfig::{CharSet, Fontconfig, Pattern, UnicodeCoverage};
+use memmap2::Mmap;
 use swash::FontRef;
 use swash::scale::ScaleContext;
 
@@ -83,14 +86,53 @@ fn read(family: &str, weight: Weight) -> FontRef<'static> {
     open(&found.path.to_string_lossy(), index)
 }
 
-fn open(path: &str, index: u32) -> FontRef<'static> {
-    let bytes = std::fs::read(path).expect("failed to read font file");
+/*
+ * fonts stay loaded until the program exits, so leaking gives bytes that are
+ * valid forever; every weight of a variable font is in the same file
+ */
+fn contents(path: &str) -> &'static [u8] {
+    static FILES: LazyLock<Mutex<HashMap<String, &'static [u8]>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
 
-    /*
-     * fonts stay loaded until the program exits,
-     * so leaking gives bytes that are valid forever
-     */
-    let bytes = Vec::leak(bytes);
+    let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+
+    if let Some(bytes) = files.get(path) {
+        return bytes;
+    }
+
+    let bytes: &'static [u8] = match map(path) {
+        Some(map) => {
+            let map: &'static Mmap = Box::leak(Box::new(map));
+
+            map
+        }
+
+        None => Vec::leak(std::fs::read(path).expect("failed to read font file")),
+    };
+
+    files.insert(String::from(path), bytes);
+
+    bytes
+}
+
+/*
+ * a font can be 20 mb, of which a few letters are needed, and the kernel only
+ * reads those; one that could be cut short while it is in use is read instead,
+ * package managers put a new file in place of the old one
+ */
+fn map(path: &str) -> Option<Mmap> {
+    let file = File::open(path).ok()?;
+
+    let about = file.metadata().ok()?;
+
+    let only_root_writes = about.uid() == 0 && about.mode() & 0o022 == 0;
+
+    // SAFETY: nobody who runs this program can change the file
+    only_root_writes.then(|| unsafe { Mmap::map(&file).ok() })?
+}
+
+fn open(path: &str, index: u32) -> FontRef<'static> {
+    let bytes = contents(path);
 
     // fontconfig keeps a variable font's named style in the upper half, the file only knows the lower
     let font_index = index & 0xffff;

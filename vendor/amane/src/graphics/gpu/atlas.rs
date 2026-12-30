@@ -3,12 +3,15 @@ use std::collections::HashMap;
 use swash::FontRef;
 use vello::wgpu::{
     Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
-    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 
-use crate::graphics::letter;
+use crate::graphics::{Area, letter};
 
-const SIZE: u32 = 1024;
+use super::texture;
+
+// the letters of every window are in it, at one byte a pixel
+const SIZE: u32 = 2048;
 
 // a gap between letters, so none reads a neighbour's pixels
 const PADDING: u32 = 1;
@@ -24,16 +27,41 @@ pub struct Letter {
     pub top: f32,
 }
 
+impl Letter {
+    // where it is drawn with the pen at x and y
+    pub fn area(&self, x: f32, y: f32) -> Area {
+        Area::new(
+            x + self.left,
+            y + self.top,
+            self.width as f32,
+            self.height as f32,
+        )
+    }
+}
+
+// what came of looking for a letter
+pub enum Found {
+    // in the atlas, ready to draw
+    Ready(Letter),
+
+    // no pixels, like a space
+    Blank,
+
+    // the atlas has no room for it before it is emptied; only the measures are right
+    Full(Letter),
+}
+
 // the font, the letter and its size in pixels
 type Key = (u64, u16, u32);
 
 /*
  * every letter drawn so far, in one texture of coverage values; letters fill
- * it in rows, and a full atlas is emptied when the next frame starts, since
- * letters queued this frame still read their pixels
+ * it in rows, and whoever draws empties a full atlas, once the letters that
+ * wait to be drawn have read their pixels
  */
 pub struct Atlas {
     texture: Texture,
+    view: TextureView,
 
     letters: HashMap<Key, Option<Letter>>,
 
@@ -41,9 +69,6 @@ pub struct Atlas {
     row_top: u32,
     row_x: u32,
     row_height: u32,
-
-    // no room was left this frame, so it starts over empty next frame
-    full: bool,
 }
 
 impl Atlas {
@@ -64,52 +89,42 @@ impl Atlas {
         });
 
         Self {
+            view: texture::view(&texture),
             texture,
             letters: HashMap::new(),
             row_top: 0,
             row_x: 0,
             row_height: 0,
-            full: false,
         }
     }
 
-    pub fn texture(&self) -> &Texture {
-        &self.texture
+    pub fn view(&self) -> &TextureView {
+        &self.view
     }
 
-    // the last frame's draws were submitted, so nothing reads the old pixels anymore
-    pub fn start_frame(&mut self) {
-        if !self.full {
-            return;
-        }
-
+    // everything that reads the old pixels has to be on its way to the gpu
+    pub fn empty(&mut self) {
         self.letters.clear();
 
         self.row_top = 0;
         self.row_x = 0;
         self.row_height = 0;
-
-        self.full = false;
     }
 
-    // none for a letter without pixels, like a space
-    pub fn letter(
-        &mut self,
-        queue: &Queue,
-        font: FontRef<'static>,
-        id: u16,
-        size: f32,
-    ) -> Option<Letter> {
+    pub fn letter(&mut self, queue: &Queue, font: FontRef<'static>, id: u16, size: f32) -> Found {
         let key = (font.key.value(), id, size.to_bits());
 
         if let Some(letter) = self.letters.get(&key) {
-            return *letter;
+            return match letter {
+                Some(letter) => Found::Ready(*letter),
+                None => Found::Blank,
+            };
         }
 
         let Some(pixels) = letter::rasterize(font, id, size) else {
             self.letters.insert(key, None);
 
-            return None;
+            return Found::Blank;
         };
 
         let width = pixels.width;
@@ -119,11 +134,25 @@ impl Atlas {
         if width + PADDING > SIZE || height + PADDING > SIZE {
             self.letters.insert(key, None);
 
-            return None;
+            return Found::Blank;
         }
 
-        // not kept, so it gets placed again once the atlas is emptied
-        let (x, y) = self.place(width, height)?;
+        let mut letter = Letter {
+            x: 0,
+            y: 0,
+            width,
+            height,
+            left: pixels.left,
+            top: pixels.top,
+        };
+
+        // not kept, so it gets placed once the atlas is emptied
+        let Some((x, y)) = self.place(width, height) else {
+            return Found::Full(letter);
+        };
+
+        letter.x = x;
+        letter.y = y;
 
         let target = TexelCopyTextureInfo {
             texture: &self.texture,
@@ -146,18 +175,9 @@ impl Atlas {
 
         queue.write_texture(target, &pixels.coverage, layout, extent);
 
-        let letter = Letter {
-            x,
-            y,
-            width,
-            height,
-            left: pixels.left,
-            top: pixels.top,
-        };
-
         self.letters.insert(key, Some(letter));
 
-        Some(letter)
+        Found::Ready(letter)
     }
 
     // the next free spot in the rows, none once the atlas is full
@@ -169,8 +189,6 @@ impl Atlas {
         }
 
         if self.row_top + height + PADDING > SIZE {
-            self.full = true;
-
             return None;
         }
 

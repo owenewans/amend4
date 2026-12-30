@@ -759,11 +759,8 @@ local function tunnel(name)
             icon = "delete",
             color = "error",
             ui.row {
-                gap = 4,
                 ui.button {
                     icon = "close",
-                    style = "plain",
-                    size = 36,
                     on_click = function()
                         leaving = nil
                     end,
@@ -771,7 +768,6 @@ local function tunnel(name)
                 ui.button {
                     icon = "check",
                     style = "filled",
-                    size = 36,
                     on_click = function()
                         leaving = nil
                         delete(name)
@@ -786,7 +782,8 @@ local function tunnel(name)
         text = name,
         detail = (link or busy[name]) and state(name),
         icon = silent and "vpn_key_alert" or on and "vpn_key" or "vpn_key_off",
-        color = silent and "error" or on and "primary" or "muted",
+        color = silent and "error" or not on and "muted" or "",
+        on = on,
         on_click = function()
             toggle(name)
         end,
@@ -809,9 +806,8 @@ local function tunnel(name)
     }
 end
 
-local function chooser()
-    local lines = { gap = 6 }
-
+-- puts the lines for a new tunnel into the panel
+local function choose(lines, empty)
     for index = 1, math.min(#offers, 6) do
         local offer = offers[index]
 
@@ -828,9 +824,16 @@ local function chooser()
         })
     end
 
-    table.insert(lines, ui.input { id = "path", text = t("vpn:// or ~/tunnel.conf", "vpn:// или ~/tunnel.conf"), icon = "file_open", on_submit = add })
-
-    return ui.column(lines)
+    table.insert(lines, ui.row {
+        ui.input { id = "path", text = t("vpn:// or ~/tunnel.conf", "vpn:// или ~/tunnel.conf"), icon = "file_open", on_submit = add },
+        -- without a tunnel there is nothing to go back to
+        not empty and ui.button {
+            icon = "close",
+            on_click = function()
+                offers = nil
+            end,
+        },
+    })
 end
 
 local function graph()
@@ -851,23 +854,28 @@ local function graph()
         values[index] = (history[index - 60 + #history] or 0) / most
     end
 
-    return ui.graph { values = values, height = 52 }
+    return ui.graph { values = values, height = 48 }
 end
 
-local function total()
+-- what has gone through all of them, over the last minute of it
+local function traffic()
     local rx, tx = 0, 0
 
     for _, link in pairs(links) do
         rx, tx = rx + link.rx, tx + link.tx
     end
 
-    return ui.row {
-        gap = 4,
-        ui.icon("arrow_downward", { size = 18, color = "muted" }),
-        ui.text(bytes(rx), { color = "muted" }),
-        ui.space { width = 8 },
-        ui.icon("arrow_upward", { size = 18, color = "muted" }),
-        ui.text(bytes(tx), { color = "muted" }),
+    return ui.card {
+        gap = 10,
+        ui.row {
+            gap = 4,
+            ui.icon("arrow_downward", { size = 18, color = "muted" }),
+            ui.text(bytes(rx)),
+            ui.space { width = 8 },
+            ui.icon("arrow_upward", { size = 18, color = "muted" }),
+            ui.text(bytes(tx)),
+        },
+        graph(),
     }
 end
 
@@ -900,13 +908,12 @@ item = amend4.item {
             list()
         end
 
-        local lines = { gap = 6 }
+        local lines = {}
 
         for _, name in ipairs(store.names) do
             table.insert(lines, tunnel(name))
         end
 
-        local up = next(links) ~= nil
         local empty = #store.names == 0
 
         -- nothing to choose from but new ones
@@ -914,33 +921,29 @@ item = amend4.item {
             offer()
         end
 
-        return ui.column {
-            not empty and ui.column(lines),
-            empty and access == "closed" and ui.entry {
+        if empty and access == "closed" then
+            table.insert(lines, ui.entry {
                 text = t("Show the tunnels", "Показать туннели"),
                 detail = folder(),
                 icon = "key",
                 on_click = unlock,
-            },
-            up and graph(),
-            offers and chooser(),
-            ui.row {
-                up and total(),
-                ui.spacer {},
-                access == "closed" and not empty and ui.button { icon = "refresh", style = "plain", on_click = unlock },
-                (access == "closed" or not empty) and ui.button {
-                    icon = offers and "close" or "add",
-                    style = "plain",
-                    on_click = function()
-                        if offers then
-                            offers = nil
-                        else
-                            offer()
-                        end
-                    end,
-                },
-            },
-        }
+            })
+        end
+
+        if next(links) then
+            table.insert(lines, traffic())
+        end
+
+        if offers then
+            choose(lines, empty and access ~= "closed")
+        elseif access == "closed" or not empty then
+            table.insert(lines, ui.row {
+                access == "closed" and not empty and ui.button { icon = "refresh", on_click = unlock },
+                ui.button { icon = "add", on_click = offer },
+            })
+        end
+
+        return ui.column(lines)
     end,
 }
 

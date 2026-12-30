@@ -137,7 +137,7 @@ fn field(c: &Scheme, place: &'static str, focused: bool) -> Rectangle {
     let button = Rectangle::new()
         .width(FIELD - 10.0)
         .height(FIELD - 10.0)
-        .radius(ui::squeezed(&id, 12.0 + 7.0 * (1.0 - on), 9.0))
+        .radius(ui::squeezed(&id, 12.0 + 7.0 * on, 9.0))
         .fill(ui::lit(&id, fill, ink))
         .align_child(Center, Center)
         .child(icon(icons::ADD, 22.0, ink));
@@ -145,7 +145,7 @@ fn field(c: &Scheme, place: &'static str, focused: bool) -> Rectangle {
     row.push(Box::new(tap(button, &id, move || add(&typed))));
 
     ui::fill_width(FIELD)
-        .radius(Full)
+        .radius(ui::corner())
         .fill(ui::surface::inner(c.surface_container_highest))
         .padding(Padding { left: 18.0, right: 5.0, ..Default::default() })
         .align_child(Start, Center)
@@ -244,7 +244,7 @@ fn tasks(c: &Scheme, place: &'static str, width: f32, room: f32) -> (Box<dyn Wid
 
     let tall = list.tall().max(EMPTY).min(room);
 
-    (Box::new(ui::scroll(c, keep(&format!("todo list {place}")), (width, tall), 0.0, list.done())), tall)
+    (Box::new(ui::scroll::rounded(c, keep(&format!("todo list {place}")), (width, tall), ui::corner(), 0.0, list.done())), tall)
 }
 
 /// What is due on one day, and how tall that is.

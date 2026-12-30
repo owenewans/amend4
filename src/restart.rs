@@ -46,10 +46,11 @@ fn replace(broke: &[u64]) -> std::io::Error {
         let times: Vec<String> = broke.iter().map(u64::to_string).collect();
 
         command.env(BROKE, times.join(","));
+    }
 
-        if Lock::held() || OWES_LOCK.load(Ordering::Relaxed) {
-            command.env(LOCKED, "1");
-        }
+    // nobody but the one that has locked the session can unlock it, and its end does not
+    if Lock::active() || OWES_LOCK.load(Ordering::Relaxed) {
+        command.env(LOCKED, "1");
     }
 
     command.exec()
@@ -62,7 +63,7 @@ pub fn again() {
 
         std::thread::sleep(Duration::from_millis(150));
 
-        while Lock::held() {
+        while Lock::active() {
             std::thread::sleep(Duration::from_millis(300));
         }
 
@@ -112,7 +113,7 @@ pub fn on_break_down() {
     }));
 }
 
-/// Whether the one before broke down behind the lock screen.
+/// Whether the one before ended behind the lock screen.
 fn was_locked() -> bool {
     std::env::var_os(LOCKED).is_some()
 }
@@ -130,13 +131,13 @@ pub fn lock_again() {
         amane::output(LET_BACK);
     }
 
-    Lock::start();
+    crate::services::locking::start(None);
 
     std::thread::spawn(|| {
         for _ in 0..TRIES {
             std::thread::sleep(Duration::from_millis(500));
 
-            if Lock::held() {
+            if Lock::active() {
                 OWES_LOCK.store(false, Ordering::Relaxed);
             }
 

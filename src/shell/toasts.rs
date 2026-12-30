@@ -1,21 +1,22 @@
 //! New notifications, which show up by themselves.
 
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use amane::{
     Horizontal, InputArea, Layer, LayerWindow, Margin, Monitor, Notifications, Rectangle, Service, Stack, Urgency,
-    Vertical, Zone,
+    Vertical, Watch, Zone,
 };
 
-use crate::config::{Settings, Side};
+use crate::config::{self, Settings, Side};
 use crate::panels::note::{self, PAD, Place};
 use crate::services::held::{held, shared};
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::Theme;
 use crate::ui::grip::{self, Release};
 use crate::ui::motion::{STEADY, glide, glide_from};
-use crate::ui::{self, Items};
+use crate::ui::{self, Corners, Items};
 
 use super::bar;
 
@@ -26,6 +27,8 @@ pub struct Popups {
     /// The ones on their way out, and since when.
     leaving: HashMap<u32, Instant>,
     held: Option<u32>,
+    /// The one held when it was last looked.
+    was_held: Option<u32>,
     until: HashMap<u32, Instant>,
 }
 
@@ -39,43 +42,94 @@ impl Service for Popups {
         Self::default()
     }
 
-    fn interval() -> Duration {
-        Duration::from_millis(100)
+    fn listen() {
+        // itself as well, since the pointer holds one
+        let news = Watch::new([TypeId::of::<Notifications>(), TypeId::of::<Settings>(), TypeId::of::<Self>()]);
+
+        loop {
+            // a window that shows them may hold one of the others, so they are not asked while it waits
+            let known = Known::now();
+
+            let settings = Settings::read().config.notifications.clone();
+
+            let mut popups = Self::write();
+
+            if !popups.update(&known, &settings) {
+                popups.quiet();
+            }
+
+            let next = popups.next();
+
+            drop(popups);
+
+            news.wait(next);
+        }
+    }
+}
+
+/// A notification, as far as it matters for how long it shows.
+struct Known {
+    id: u32,
+    urgent: bool,
+    age: Duration,
+}
+
+impl Known {
+    fn now() -> Vec<Self> {
+        let notifications = held::<Notifications>();
+
+        let known = notifications.list().iter().map(|note| Self {
+            id: note.id(),
+            urgent: note.urgency() == Urgency::Critical,
+            age: note.received().elapsed().unwrap_or_default(),
+        });
+
+        known.collect()
+    }
+}
+
+impl Popups {
+    /// When the next one starts to leave, or is gone.
+    fn next(&self) -> Option<Duration> {
+        let now = Instant::now();
+
+        let ends = self.shown.iter().filter(|id| self.held != Some(**id)).filter_map(|id| self.until.get(id)).copied();
+
+        let gone = self.leaving.values().map(|since| *since + FADES);
+
+        // urgent ones stay past their end
+        ends.filter(|end| *end > now).chain(gone).min().map(|then| then.saturating_duration_since(now) + Duration::from_millis(1))
     }
 
-    fn update(&mut self) -> bool {
-        let notifications = held::<Notifications>();
-        let settings = Settings::read();
-
-        let quiet = settings.config.notifications.quiet;
-        let wait = Duration::from_secs(u64::from(settings.config.notifications.seconds.max(1)));
+    /// Says whether other ones are to be shown.
+    fn update(&mut self, known: &[Known], settings: &config::Notify) -> bool {
+        let wait = Duration::from_secs(u64::from(settings.seconds.max(1)));
 
         let now = Instant::now();
 
         let mut shown = Vec::new();
 
-        for note in notifications.list() {
-            let urgent = note.urgency() == Urgency::Critical;
-
-            if quiet && !urgent {
+        for Known { id, urgent, age } in known {
+            if settings.quiet && !urgent {
                 continue;
             }
 
-            let age = note.received().elapsed().unwrap_or_default();
-
             // the end is set once, when the notification is first seen or replaced
-            let end = self.until.entry(note.id()).or_insert_with(|| now + wait.saturating_sub(age));
+            let end = self.until.entry(*id).or_insert_with(|| now + wait.saturating_sub(*age));
 
-            if age < Duration::from_millis(250) || self.held == Some(note.id()) {
+            // the one that was let go of just now starts over too
+            if *age < Duration::from_millis(250) || [self.held, self.was_held].contains(&Some(*id)) {
                 *end = now + wait;
             }
 
-            if urgent || *end > now {
-                shown.push(note.id());
+            if *urgent || *end > now {
+                shown.push(*id);
             }
         }
 
-        self.until.retain(|id, _| notifications.list().iter().any(|note| note.id() == *id));
+        self.was_held = self.held;
+
+        self.until.retain(|id, _| known.iter().any(|note| note.id == *id));
 
         let gone: Vec<u32> = self.shown.iter().copied().filter(|id| !shown.contains(id)).collect();
 
@@ -96,9 +150,9 @@ impl Service for Popups {
 const WIDTH: f32 = 400.0;
 
 /// They lie close together, and are round where the stack ends.
-const GAP: f32 = 4.0;
-const OUTER: f32 = 28.0;
-const INNER: f32 = 8.0;
+const GAP: f32 = ui::ROW_GAP;
+const OUTER: f32 = 24.0;
+const INNER: f32 = ui::INNER;
 
 /// Room beside the popups to throw them into.
 const ROOM: f32 = 180.0;
@@ -196,13 +250,10 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
 
         let (hovered, over) = (name.clone(), name.clone());
 
-        let card = Rectangle::new()
-            .width(WIDTH)
-            .height(height)
-            .radius_top_left(round)
-            .radius_top_right(round)
-            .radius_bottom_left(below)
-            .radius_bottom_right(below)
+        let corners = Corners(round, round, below, below);
+
+        let card = corners
+            .on(Rectangle::new().width(WIDTH).height(height))
             .fill(ui::surface::paint(&c, ui::lit(&name, paper, c.on_surface)))
             .border(1.0, ui::rim(&c))
             .padding(PAD)
@@ -217,7 +268,7 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
 
         let spot = place.moved(aside, down);
 
-        let card = ui::surface::mounted_between(&c, card, spot, (round, below), false)
+        let card = ui::surface::mounted_with(&c, card, spot, corners, false)
             .opacity(come * (1.0 - aside.abs() / WIDTH).clamp(0.0, 1.0).sqrt())
             .translate(aside + if stays_here { from.0 * (1.0 - come) } else { 0.0 }, from.1 * (1.0 - come));
 
@@ -255,7 +306,7 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
         .space(Zone::Ignore)
         .namespace("amend4-popups")
         .input_region(areas)
-        .child(grip::ground(Rectangle::new().width(window).height(tall), let_go).child(Stack::new(cards)))
+        .child(grip::ground("toasts ground", Rectangle::new().width(window).height(tall), let_go).child(Stack::new(cards)))
 }
 
 fn popup_name(id: u32) -> String {

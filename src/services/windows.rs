@@ -1,17 +1,15 @@
 //! Open windows, from whichever compositor is running.
 
 use std::env;
-use std::io::{BufRead, BufReader};
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use amane::Service;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::casts::Casts;
+use super::socket::Sway;
 use super::toplevels::{self, Toplevels};
-use super::{own_id, quote, session};
+use super::{own_id, quote, session, socket};
 use crate::services::held::shared;
 
 #[derive(Clone, PartialEq, Default, Debug)]
@@ -82,25 +80,32 @@ impl Service for Windows {
 
         match compositor() {
             Compositor::Niri => {
-                for event in amane::lines("niri msg -j event-stream") {
-                    if event.starts_with("{\"Window") {
-                        Self::refresh();
+                let mut windows = Vec::new();
+
+                for event in socket::niri_events() {
+                    // what is in the event is all there is to know, nobody has to be asked
+                    if event.starts_with("{\"Window")
+                        && let Ok(event) = serde_json::from_str(&event)
+                        && after(&mut windows, &event)
+                    {
+                        Self::found(windows.clone());
                     }
 
                     Casts::hear(&event);
                 }
             }
             Compositor::Sway => {
-                for _ in amane::lines("swaymsg -t subscribe -m '[\"window\", \"workspace\"]'") {
+                for () in socket::sway_events("[\"window\", \"workspace\"]") {
                     Self::refresh();
                 }
             }
             Compositor::Hyprland => {
                 amane::output(&still_layers());
 
-                for event in hyprland_events() {
+                for event in socket::hyprland_events() {
                     let name = event.split(">>").next().unwrap_or("");
 
+                    // it forgets what it was told whenever its file is read again
                     if name == "configreloaded" {
                         amane::output(&still_layers());
                     }
@@ -128,8 +133,10 @@ impl Windows {
     }
 
     pub fn refresh() {
-        let mut fresh = read_windows();
+        Self::found(read_windows());
+    }
 
+    fn found(mut fresh: Vec<Window>) {
         for window in &mut fresh {
             window.app = own_id(std::mem::take(&mut window.app), &window.title);
         }
@@ -160,6 +167,11 @@ impl Windows {
         }
     }
 
+    /// For how long all of them have been where they are.
+    pub fn rests(&self) -> Duration {
+        self.moved.map_or(Duration::MAX, |moved| moved.elapsed())
+    }
+
     /// Whether what was on the screen at that time is where the compositor says it is now.
     pub fn stood_still(&self, then: Instant) -> bool {
         self.moved.is_none_or(|moved| moved + SLIDES <= then)
@@ -174,22 +186,6 @@ pub fn are_listed() -> bool {
     }
 }
 
-pub fn hyprland_events() -> Box<dyn Iterator<Item = String>> {
-    let path = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap_or_default())
-        .join("hypr")
-        .join(env::var_os("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default())
-        .join(".socket2.sock");
-
-    match UnixStream::connect(path) {
-        Ok(stream) => Box::new(BufReader::new(stream).lines().map_while(Result::ok)),
-        Err(_) => Box::new(std::iter::empty()),
-    }
-}
-
-pub fn ask(command: &str) -> Value {
-    serde_json::from_str(&amane::output(command)).unwrap_or_default()
-}
-
 /// Where a monitor begins among all of them, for programs that count from the first one.
 pub fn origin(output: &str) -> (f64, f64) {
     let place = |of: &Value| (of["x"].as_f64().unwrap_or(0.0), of["y"].as_f64().unwrap_or(0.0));
@@ -197,9 +193,9 @@ pub fn origin(output: &str) -> (f64, f64) {
     let listed = |answer: &Value| answer.as_array().into_iter().flatten().find(|known| known["name"] == output).cloned().unwrap_or_default();
 
     match compositor() {
-        Compositor::Niri => place(&ask("niri msg -j outputs")[output]["logical"]),
-        Compositor::Sway => place(&listed(&ask("swaymsg -r -t get_outputs"))["rect"]),
-        Compositor::Hyprland => place(&listed(&ask("hyprctl monitors -j"))),
+        Compositor::Niri => place(&socket::niri("Outputs")[output]["logical"]),
+        Compositor::Sway => place(&listed(&socket::sway(Sway::Outputs))["rect"]),
+        Compositor::Hyprland => place(&listed(&socket::hyprland("monitors"))),
         Compositor::Mango | Compositor::Jay | Compositor::Unknown => {
             Toplevels::read().monitors.iter().find(|(name, _)| name == output).map(|(_, at)| *at).unwrap_or_default()
         }
@@ -208,12 +204,12 @@ pub fn origin(output: &str) -> (f64, f64) {
 
 fn read_windows() -> Vec<Window> {
     match compositor() {
-        Compositor::Niri => parse_niri(&ask("niri msg -j windows")),
-        Compositor::Hyprland => parse_hyprland(&ask("hyprctl clients -j")),
+        Compositor::Niri => parse_niri(&socket::niri("Windows")),
+        Compositor::Hyprland => parse_hyprland(&socket::hyprland("clients")),
         Compositor::Sway => {
             let mut windows = Vec::new();
 
-            parse_sway(&ask("swaymsg -r -t get_tree"), "", &mut windows);
+            parse_sway(&socket::sway(Sway::Tree), "", &mut windows);
 
             windows
         }
@@ -242,18 +238,54 @@ pub fn text(value: &Value) -> String {
 }
 
 fn parse_niri(answer: &Value) -> Vec<Window> {
-    answer
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|window| Window {
-            id: text(&window["id"]),
-            app: text(&window["app_id"]),
-            title: text(&window["title"]),
-            workspace: text(&window["workspace_id"]),
-            focused: window["is_focused"] == true,
-        })
-        .collect()
+    answer.as_array().into_iter().flatten().map(niri_window).collect()
+}
+
+fn niri_window(window: &Value) -> Window {
+    Window {
+        id: text(&window["id"]),
+        app: text(&window["app_id"]),
+        title: text(&window["title"]),
+        workspace: text(&window["workspace_id"]),
+        focused: window["is_focused"] == true,
+    }
+}
+
+/// Brings the windows of niri up to date with an event, and says whether it was about them.
+fn after(windows: &mut Vec<Window>, event: &Value) -> bool {
+    let Some((name, about)) = event.as_object().and_then(|event| event.iter().next()) else {
+        return false;
+    };
+
+    match name.as_str() {
+        "WindowsChanged" => *windows = parse_niri(&about["windows"]),
+        "WindowOpenedOrChanged" => {
+            let window = niri_window(&about["window"]);
+
+            // only one of them has the focus
+            if window.focused {
+                windows.iter_mut().for_each(|other| other.focused = false);
+            }
+
+            match windows.iter_mut().find(|known| known.id == window.id) {
+                Some(known) => *known = window,
+                None => windows.push(window),
+            }
+        }
+        "WindowClosed" => {
+            let id = text(&about["id"]);
+
+            windows.retain(|window| window.id != id);
+        }
+        "WindowFocusChanged" => {
+            let id = text(&about["id"]);
+
+            windows.iter_mut().for_each(|window| window.focused = window.id == id);
+        }
+        _ => return false,
+    }
+
+    true
 }
 
 fn parse_hyprland(answer: &Value) -> Vec<Window> {
@@ -298,12 +330,40 @@ fn parse_sway(node: &Value, workspace: &str, windows: &mut Vec<Window>) {
 }
 
 pub fn focus(id: &str) {
-    match compositor() {
-        Compositor::Niri => amane::spawn(&format!("niri msg action focus-window --id {}", quote(id))),
-        Compositor::Hyprland => hyprland(&format!("focuswindow address:{id}"), &format!("hl.dsp.focus({{ window = \"address:{id}\" }})")),
-        Compositor::Sway => amane::spawn(&format!("swaymsg {}", quote(&format!("[con_id={id}] focus")))),
-        Compositor::Mango | Compositor::Jay | Compositor::Unknown => toplevels::focus_window(id),
-    }
+    focus_and(id, || {});
+}
+
+/// Goes to a window, and does something else as well: after that where the compositor says when it is
+/// done, and before it anywhere else.
+pub fn focus_and(id: &str, then: impl FnOnce() + Send + 'static) {
+    let act = match compositor() {
+        Compositor::Niri => {
+            let action = json!({ "FocusWindow": { "id": id.parse::<u64>().unwrap_or_default() } });
+
+            Box::new(move || socket::niri_do(&action)) as Box<dyn FnOnce() + Send>
+        }
+        Compositor::Sway => {
+            let command = format!("[con_id={id}] focus");
+
+            Box::new(move || socket::sway_do(&command))
+        }
+        // Hyprland gives no window the focus while a panel has the keyboard
+        Compositor::Hyprland => {
+            then();
+
+            return hyprland(&format!("focuswindow address:{id}"), &format!("hl.dsp.focus({{ window = \"address:{id}\" }})"));
+        }
+        Compositor::Mango | Compositor::Jay | Compositor::Unknown => {
+            then();
+
+            return toplevels::focus_window(id);
+        }
+    };
+
+    std::thread::spawn(move || {
+        act();
+        then();
+    });
 }
 
 /// Goes to a window of the shell itself that is open already, and says whether there is one.
@@ -349,6 +409,8 @@ fn hyprland_command(old: &str, lua: &str) -> String {
     format!("[ \"$(hyprctl dispatch {old})\" = ok ] || hyprctl dispatch {}", quote(lua))
 }
 
+/// Tells Hyprland to leave the windows of the shell alone. They move by themselves, and its own
+/// animation on top of that makes them jump. Older and newer versions want it in other words.
 fn still_layers() -> String {
     const WHICH: &str = "^amend4-.*$";
 
@@ -380,7 +442,6 @@ pub fn log_out() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn hyprland_is_asked_both_ways() {
@@ -396,6 +457,38 @@ mod tests {
 
         assert!(command.starts_with("[ \"$(hyprctl keyword layerrule 'no_anim on, match:namespace ^amend4-.*$')\" = ok ] || "));
         assert!(command.ends_with("hyprctl eval 'hl.layer_rule({ name = \"amend4\", match = { namespace = \"^amend4-.*$\" }, no_anim = true })'"));
+    }
+
+    #[test]
+    fn niri_windows_follow_its_events() {
+        let window = |id: u32, title: &str, focused: bool| {
+            json!({"id": id, "app_id": "foot", "title": title, "workspace_id": 1, "is_focused": focused})
+        };
+
+        let mut windows = Vec::new();
+
+        let mut happens = |event: Value| after(&mut windows, &event).then(|| windows.clone());
+
+        happens(json!({"WindowsChanged": {"windows": [window(1, "a", true)]}})).unwrap();
+
+        let two = happens(json!({"WindowOpenedOrChanged": {"window": window(2, "b", true)}})).unwrap();
+
+        assert_eq!((two[0].focused, two[1].focused), (false, true));
+
+        let back = happens(json!({"WindowFocusChanged": {"id": 1}})).unwrap();
+
+        assert_eq!((back[0].focused, back[1].focused), (true, false));
+
+        let none = happens(json!({"WindowFocusChanged": {"id": null}})).unwrap();
+
+        assert!(none.iter().all(|window| !window.focused));
+
+        let renamed = happens(json!({"WindowOpenedOrChanged": {"window": window(1, "c", false)}})).unwrap();
+
+        assert_eq!((renamed.len(), renamed[0].title.as_str()), (2, "c"));
+
+        assert_eq!(happens(json!({"WindowClosed": {"id": 1}})).unwrap()[0].id, "2");
+        assert_eq!(happens(json!({"WindowLayoutsChanged": {"changes": []}})), None);
     }
 
     #[test]

@@ -19,9 +19,17 @@ pub struct Timing {
 
 /*
  * gap is the time since this window's last frame, so a drop shows as a
- * gap near 33 ms or more; view, draw and gpu are this frame's own steps
+ * gap near 33 ms or more; view, draw and gpu are this frame's own steps, and
+ * a frame that looks like the last one is not sent to the gpu
  */
-pub fn log(name: &str, width: u32, height: u32, last: Option<Instant>, timing: &Timing) {
+pub fn log(
+    name: &str,
+    width: u32,
+    height: u32,
+    last: Option<Instant>,
+    timing: &Timing,
+    same: bool,
+) {
     if !*ENABLED {
         return;
     }
@@ -33,8 +41,10 @@ pub fn log(name: &str, width: u32, height: u32, last: Option<Instant>, timing: &
         None => 0.0,
     };
 
+    let kind = if same { "same" } else { "frame" };
+
     eprintln!(
-        "frame {name} {width}x{height} gap {gap:.1} view {:.1} draw {:.1} gpu {:.1}",
+        "{kind} {name} {width}x{height} gap {gap:.1} view {:.1} draw {:.1} gpu {:.1}",
         milliseconds(timing.started, timing.viewed),
         milliseconds(timing.viewed, timing.drawn),
         milliseconds(timing.drawn, timing.presented),

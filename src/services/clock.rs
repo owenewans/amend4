@@ -1,3 +1,6 @@
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::time::Duration;
 
 use amane::Service;
@@ -19,20 +22,49 @@ impl Service for Clock {
         Self { now: Local::now() }
     }
 
-    fn interval() -> Duration {
-        Duration::from_millis(500)
-    }
-
-    fn update(&mut self) -> bool {
-        let now = Local::now();
-
+    fn listen() {
         // a day can change without the minute doing so, when the machine wakes from sleep
-        let changed = (now.date_naive(), now.hour(), now.minute())
-            != (self.now.date_naive(), self.now.hour(), self.now.minute());
+        let minute = |time: &DateTime<Local>| (time.date_naive(), time.hour(), time.minute());
 
-        self.now = now;
+        loop {
+            let now = Local::now();
 
-        changed
+            if minute(&now) != minute(&Self::read().now) {
+                Self::write().now = now;
+            }
+
+            if until(now.timestamp() + 60 - i64::from(now.second())).is_err() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+}
+
+/// Waits for a time of the clock, or until somebody sets it. A sleep would not count the time that
+/// the machine itself is asleep.
+fn until(second: i64) -> io::Result<()> {
+    let check = |answer: i32| if answer < 0 { Err(io::Error::last_os_error()) } else { Ok(answer) };
+
+    // SAFETY: these only read what is given to them, and the timer belongs to nobody else
+    let mut timer = unsafe {
+        let timer = check(libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_CLOEXEC))?;
+
+        File::from_raw_fd(timer)
+    };
+
+    let once = libc::itimerspec {
+        it_interval: libc::timespec { tv_sec: 0, tv_nsec: 0 },
+        it_value: libc::timespec { tv_sec: second, tv_nsec: 0 },
+    };
+
+    let when = libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET;
+
+    // SAFETY: as above
+    check(unsafe { libc::timerfd_settime(timer.as_raw_fd(), when, &once, std::ptr::null_mut()) })?;
+
+    match timer.read(&mut [0; 8]) {
+        Err(error) if error.raw_os_error() != Some(libc::ECANCELED) => Err(error),
+        _ => Ok(()),
     }
 }
 

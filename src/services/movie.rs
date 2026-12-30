@@ -1,6 +1,7 @@
 //! Plays videos as the wallpaper. ffmpeg turns them into plain pictures, and those go straight to
 //! the compositor: drawing them like the rest of the shell would keep every single one in memory.
 
+use std::any::TypeId;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
@@ -8,6 +9,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use amane::Watch;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
@@ -27,6 +29,8 @@ const PIXEL: usize = 4;
 /// Runs for as long as the shell does.
 pub fn serve() {
     std::thread::spawn(|| {
+        let news = Watch::new([TypeId::of::<Backdrop>()]);
+
         loop {
             let wanted = Backdrop::read().movie();
 
@@ -37,11 +41,13 @@ pub fn serve() {
 
                 // the same video would only fail again
                 while Backdrop::read().movie().as_ref() == Some(&path) {
-                    std::thread::sleep(Duration::from_secs(1));
+                    news.wait(None);
                 }
             }
 
-            std::thread::sleep(Duration::from_millis(300));
+            if Backdrop::read().movie().is_none() {
+                news.wait(None);
+            }
         }
     });
 }
