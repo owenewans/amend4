@@ -9,6 +9,7 @@ pub mod capture;
 pub mod corners;
 pub mod desktop;
 pub mod dock;
+pub mod doubt;
 pub mod frame;
 pub mod level;
 pub mod lock;

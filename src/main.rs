@@ -34,7 +34,7 @@ use services::sound::Bell;
 use services::stats::Stats;
 use services::todo::Todo;
 use services::windows::Windows;
-use shell::{arrange, ask, background, bar, bubble, capture, corners, desktop, dock, frame, level, lock, overlay, pick, toasts, typing};
+use shell::{arrange, ask, background, bar, bubble, capture, corners, desktop, dock, doubt, frame, level, lock, overlay, pick, toasts, typing};
 
 /// Opens each view on every monitor, once it has something to show.
 macro_rules! windows {
@@ -219,6 +219,7 @@ fn start() {
         capture::view,
         pick::view,
         ask::view,
+        doubt::view,
         corners::top_left,
         corners::top_right,
         corners::bottom_left,

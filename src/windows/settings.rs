@@ -41,7 +41,7 @@ use crate::services::wallpapers::random;
 use crate::services::windows::{self, Compositor, compositor};
 use crate::services::{bitwarden, emoji, niri, quote, scenery, sound, start, thunderbird};
 use crate::shell::background::{self, Backdrop};
-use crate::shell::{arrange, bar, desktop, frame, level};
+use crate::shell::{arrange, bar, desktop, doubt, frame, level};
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::{SCHEMES, Scheme, Theme, alpha, mix, parse_hex, ready_made};
 use crate::ui::motion::{self, QUICK, glide, spring};
@@ -1037,48 +1037,9 @@ fn colors(pen: Pen) -> Vec<Section> {
 }
 
 fn secret(pen: Pen, look: &looks::Look) -> Part {
-    let ask = |step: usize| format!("look {} {step}", look.id);
+    let ask = doubt::ask(look);
 
-    let step = [1, 2].into_iter().find(|step| Shown::read().leaving == ask(*step));
-
-    let row = format!("look {}", look.id);
-    let (first, second, id) = (ask(1), ask(2), look.id.clone());
-
-    let (name, detail, label, go): (String, String, &str, Box<dyn Fn()>) = match step {
-        None => return pen.program(&row, &look.icon, &look.name, look.about.text(), false, move |_| Shown::write().leaving.clone_from(&first)),
-        Some(1) => (
-            format!("{}: {}", look.name, t("does not work as it should", "работает не так, как нужно")),
-            String::from(t("Colors and the background may come in part or not at all", "Цвета и фон могут примениться частично или совсем не примениться")),
-            t("Go on", "Дальше"),
-            Box::new(move || Shown::write().leaving.clone_from(&second)),
-        ),
-        Some(_) => (
-            String::from(t("Turn it on anyway?", "Всё равно включить?")),
-            format!("{} {}", t("The shell will change the settings file of", "Шелл изменит файл настроек программы"), look.name),
-            t("Turn on", "Включить"),
-            Box::new(move || {
-                Shown::write().leaving.clear();
-
-                looks::open(&id);
-            }),
-        ),
-    };
-
-    let keep = ui::button(pen.c, &format!("{row} keep"), None, t("Cancel", "Отмена"), Look::Tonal, || Shown::write().leaving.clear());
-    let go = ui::button(pen.c, &format!("{row} go"), None, label, Look::Filled, go);
-
-    let wide = width_of(&keep) + 8.0 + width_of(&go);
-
-    let mut part = pen.detailed(
-        icons::ERROR,
-        &name,
-        &detail,
-        Rectangle::new().width(wide).height(ui::BUTTON).child(Row::new(children![keep, go]).gap(8.0).align(Center)),
-    );
-
-    part.words = format!("{} {}", look.name, look.about.text());
-
-    part
+    pen.program(&format!("look {}", look.id), &look.icon, &look.name, look.about.text(), false, move |_| ask())
 }
 
 fn programs(pen: Pen, own: Vec<Part>, on: bool, without: &[String], opened: &[String]) -> Vec<Part> {
