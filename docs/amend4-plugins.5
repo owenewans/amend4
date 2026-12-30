@@ -8,8 +8,8 @@ amend4-plugins \- Lua plugins for amend4
 .SH DESCRIPTION
 A plugin is a Lua 5.4 script.
 It can put items on the bar, open a panel under them, put widgets on the desktop, draw over the whole screen, add results to the launcher, have settings and answer commands.
-Six come with the shell, and the Plugins page of the settings adds them to the folder:
-.BR amneziawg ", " newyear ", " pomodoro ", " snow ", " ssh " and " updates .
+Seven come with the shell, and the Plugins page of the settings adds them to the folder:
+.BR 2fa ", " amneziawg ", " newyear ", " pomodoro ", " snow ", " ssh " and " updates .
 .PP
 The folder is watched: a plugin starts when its file appears and starts again when the file is saved.
 A plugin in a folder of its own can load its other files with
@@ -66,7 +66,7 @@ it is one of the fonts of the system, or an empty text for the usual one.
 The value of a setting. It can also be set.
 .TP
 .B amend4.store
-A table that is kept between starts. It is saved after every step that changes it.
+A table that is kept between starts. It is saved after every step that changes it, in a file that only you can read.
 .TP
 .B amend4.folder
 The folder the plugin is in.
@@ -373,6 +373,34 @@ and the reason.
 .BR amend4.base64() ", " amend4.inflate()
 Unpack base64, also in the form for addresses, and zlib. What is neither gives
 .BR nil .
+.SH 2FA
+Codes for signing in with a second factor, as in
+.BR 2fa.live ,
+but worked out on this computer: the keys are not sent anywhere.
+A click on an account copies its code, a right click on the item copies the last one again.
+.PP
+The button with a plus takes a key, an
+.B otpauth://
+link, or what Google Authenticator exports, from the field or the clipboard.
+The button beside the field reads the QR code that a page shows.
+.PP
+.BI "2fa " name
+in the launcher finds an account, and
+.BI "2fa " key
+gives the code of a key without keeping it.
+.PP
+The keys are in
+.IR ~/.local/state/amend4/plugins/2fa.json ,
+which only you can read. They are not encrypted.
+.TP
+.BI "amend4 plugin 2fa add " "link or key" " \fR[\fIname\fR]"
+Adds an account. A key alone needs a name.
+.TP
+.BI "amend4 plugin 2fa code " "name or key"
+Prints the code.
+.TP
+.BR "amend4 plugin 2fa copy" " \fIname\fR, " delete " \fIname\fR, " list
+Copy a code, delete an account and list all of them.
 .SH AMNEZIAWG
 Switches the tunnels of
 .BR awg-quick (8).

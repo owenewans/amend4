@@ -118,7 +118,7 @@ One slider makes the whole interface larger or smaller
 <h3><a name="plugins"></a><img src="docs/images/head-plugins.svg" alt="Plugins in plain Lua" width="100%"></h3>
 
 A file in `~/.config/amend4/plugins` adds bar items, panels, widgets, launcher results, commands and shaders over the whole screen<br>
-[AmneziaWG](plugins/amneziawg.lua), [Snow](plugins/snow.lua), [New Year](plugins/newyear.lua), [Pomodoro](plugins/pomodoro.lua), [SSH](plugins/ssh.lua) and [Updates](plugins/updates.lua) come along, and [amend4-plugins(5)](docs/amend4-plugins.5) has the rest
+[2FA](plugins/2fa.lua), [AmneziaWG](plugins/amneziawg.lua), [Snow](plugins/snow.lua), [New Year](plugins/newyear.lua), [Pomodoro](plugins/pomodoro.lua), [SSH](plugins/ssh.lua) and [Updates](plugins/updates.lua) come along, and [amend4-plugins(5)](docs/amend4-plugins.5) has the rest
 
 <p><img src="docs/images/plugins.webp" alt="Snow on the bar, the widgets and the dock, a countdown to the new year and fireworks" width="100%"></p>
 
