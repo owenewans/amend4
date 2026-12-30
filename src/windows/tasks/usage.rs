@@ -3,10 +3,9 @@ use chrono::{Local, NaiveDate, Timelike};
 
 use super::{Card, EDGE, INDENT, LIST, NUMBER, Order, PAD, PICTURE, ROW, Show, Tasks, lay};
 use crate::config::Settings;
-use crate::i18n::{russian, t};
+use crate::i18n::t;
 use crate::services::held::held;
-use crate::services::stats::size_text;
-use crate::services::usage::{self, Day, REST, Spent, Usage};
+use crate::services::usage::{self, Day, Measure, REST, Spent, Usage, energy_text, time_text, traffic_text};
 use crate::services::window_name;
 use crate::theme::Scheme;
 use crate::ui::shapes::Form;
@@ -28,40 +27,11 @@ pub(super) fn beside(which: Rectangle, periods: Rectangle) -> Rectangle {
     Rectangle::new().width(wide).height(40.0).align_child(Start, Center).child(Row::new(children![which, periods]).gap(12.0).align(Center))
 }
 
-fn time_text(seconds: f32) -> String {
-    let minutes = (seconds / 60.0) as u64;
-
-    let (hour, minute) = (t("h", "ч"), t("min", "мин"));
-
-    match (minutes / 60, minutes % 60) {
-        (0, 0) if seconds < 1.0 => String::from("–"),
-        (0, 0) => format!("< 1 {minute}"),
-        (0, minutes) => format!("{minutes} {minute}"),
-        (hours, 0) => format!("{hours} {hour}"),
-        (hours, minutes) => format!("{hours} {hour} {minutes} {minute}"),
-    }
-}
-
-fn traffic_text(bytes: u64) -> String {
-    if bytes == 0 { String::from("–") } else { size_text(bytes as f64) }
-}
-
-fn energy_text(energy: f32, capacity: f32) -> String {
-    let text = match () {
-        () if energy <= 0.0 => return String::from("–"),
-        () if capacity > 0.0 && energy / capacity < 0.01 => return String::from("< 1%"),
-        () if capacity > 0.0 => return format!("{:.0}%", energy / capacity * 100.0),
-        () => format!("{energy:.1} {}", t("Wh", "Вт·ч")),
-    };
-
-    if russian() { text.replace('.', ",") } else { text }
-}
-
 fn value_of(spent: &Spent, order: Order) -> f32 {
     match order {
-        Order::Traffic => spent.traffic() as f32,
-        Order::Energy => spent.energy,
-        _ => spent.seconds,
+        Order::Traffic => Measure::Traffic.of(spent),
+        Order::Energy => Measure::Energy.of(spent),
+        _ => Measure::Time.of(spent),
     }
 }
 
@@ -233,23 +203,4 @@ pub(super) fn programs(c: &Scheme, tasks: &Tasks, width: f32, height: f32) -> Re
         .collect();
 
     ui::scroll(c, LIST, (width + EDGE, height), EDGE, Rectangle::new().width(width).height(whole).child(Stack::new(rows)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn times_are_short() {
-        assert_eq!(time_text(0.0), "–");
-        assert!(time_text(40.0).starts_with("< 1 "));
-        assert!(time_text(3600.0).starts_with("1 ") && !time_text(3600.0).contains("0 "));
-        assert_eq!(time_text(3720.0).matches(' ').count(), 3);
-    }
-
-    #[test]
-    fn energy_is_a_part_of_the_battery() {
-        assert_eq!((energy_text(25.0, 50.0), energy_text(0.1, 50.0)), (String::from("50%"), String::from("< 1%")));
-        assert!(energy_text(2.5, 0.0).starts_with('2'));
-    }
 }

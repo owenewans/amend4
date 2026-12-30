@@ -44,7 +44,7 @@ What the branch `tv.gif` adds to amend4
 
 <h3><a name="usage"></a><img src="docs/images/done-usage.svg" alt="What programs take" width="100%"></h3>
 
-- **Time, internet and battery of every program**<br>In the task manager under Usage, the battery on laptops
+- **Time, internet and battery of every program**<br>A page in the settings like on Android, with every day and week, and a tab in the task manager. The battery on laptops
 - **Today, 7 days or 30**<br>With a graph by hours or by days, sorted by a press on a card
 - **Only on this computer**<br>The numbers are sent nowhere, and the settings turn the counting off or clear it
 

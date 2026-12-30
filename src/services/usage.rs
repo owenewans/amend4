@@ -17,6 +17,7 @@ use super::held::shared;
 use super::processes::{parse_stat, program_of};
 use super::windows::Windows;
 use super::{idle, menu_icon, same_app, stats};
+use crate::i18n::{russian, t};
 use crate::config::{Settings, write_privately};
 use crate::paths;
 
@@ -101,10 +102,89 @@ impl Service for Usage {
 
 impl Usage {
     pub fn last(&self, days: u64) -> Vec<(NaiveDate, Day)> {
-        let today = Local::now().date_naive();
-
-        (0..days).rev().filter_map(|back| today.checked_sub_days(Days::new(back))).map(|date| (date, self.days.get(&date).cloned().unwrap_or_default())).collect()
+        self.until(Local::now().date_naive(), days)
     }
+
+    pub fn until(&self, last: NaiveDate, days: u64) -> Vec<(NaiveDate, Day)> {
+        (0..days).rev().filter_map(|back| last.checked_sub_days(Days::new(back))).map(|date| (date, self.days.get(&date).cloned().unwrap_or_default())).collect()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Measure {
+    Time,
+    Traffic,
+    Energy,
+}
+
+impl Measure {
+    pub fn of(self, spent: &Spent) -> f32 {
+        match self {
+            Self::Time => spent.seconds,
+            Self::Traffic => spent.traffic() as f32,
+            Self::Energy => spent.energy,
+        }
+    }
+
+    pub fn is_seen(self, spent: &Spent) -> bool {
+        match self {
+            Self::Time => spent.seconds >= 30.0,
+            Self::Traffic => spent.traffic() >= 64 * 1024,
+            Self::Energy => spent.energy >= 0.01,
+        }
+    }
+
+    pub fn text(self, value: f32, capacity: f32) -> String {
+        match self {
+            Self::Time => time_text(value),
+            Self::Traffic => traffic_text(value as u64),
+            Self::Energy => energy_text(value, capacity),
+        }
+    }
+
+    pub fn top(self, most: f32, capacity: f32) -> f32 {
+        const MINUTES: [f32; 9] = [20.0, 60.0, 120.0, 240.0, 360.0, 480.0, 720.0, 960.0, 1440.0];
+        const STEPS: [f32; 9] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0];
+
+        match self {
+            Self::Time => MINUTES.iter().map(|minutes| minutes * 60.0).find(|top| *top >= most).unwrap_or(most),
+            Self::Traffic => (2..5).flat_map(|power| STEPS.map(|step| step * 1024_f32.powi(power))).find(|top| *top >= most).unwrap_or(most),
+            Self::Energy => {
+                let part = if capacity > 0.0 { capacity / 100.0 } else { 1.0 };
+
+                STEPS[1..].iter().map(|step| step * part).find(|top| *top >= most).unwrap_or(most)
+            }
+        }
+    }
+}
+
+pub fn time_text(seconds: f32) -> String {
+    let minutes = (seconds / 60.0) as u64;
+
+    let (hour, minute) = (t("h", "ч"), t("min", "мин"));
+
+    match (minutes / 60, minutes % 60) {
+        (0, 0) if seconds < 1.0 => String::from("–"),
+        (0, 0) => format!("< 1 {minute}"),
+        (0, minutes) => format!("{minutes} {minute}"),
+        (hours, 0) => format!("{hours} {hour}"),
+        (hours, minutes) => format!("{hours} {hour} {minutes} {minute}"),
+    }
+}
+
+pub fn traffic_text(bytes: u64) -> String {
+    if bytes == 0 { String::from("–") } else { stats::size_text(bytes as f64) }
+}
+
+pub fn energy_text(energy: f32, capacity: f32) -> String {
+    let text = match () {
+        () if energy <= 0.0 => return String::from("–"),
+        () if capacity > 0.0 && energy / capacity < 0.01 => return String::from("< 1%"),
+        () if capacity > 0.0 => return format!("{:.0}%", energy / capacity * 100.0),
+        () => format!("{energy:.1} {}", t("Wh", "Вт·ч")),
+    };
+
+    if russian() { text.replace('.', ",") } else { text }
 }
 
 pub fn programs(days: &[(NaiveDate, Day)]) -> Vec<(String, Spent)> {
@@ -710,6 +790,28 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     use super::*;
+
+    #[test]
+    fn times_are_short() {
+        assert_eq!(time_text(0.0), "–");
+        assert!(time_text(40.0).starts_with("< 1 "));
+        assert!(time_text(3600.0).starts_with("1 ") && !time_text(3600.0).contains("0 "));
+        assert_eq!(time_text(3720.0).matches(' ').count(), 3);
+    }
+
+    #[test]
+    fn energy_is_a_part_of_the_battery() {
+        assert_eq!((energy_text(25.0, 50.0), energy_text(0.1, 50.0)), (String::from("50%"), String::from("< 1%")));
+        assert!(energy_text(2.5, 0.0).starts_with('2'));
+    }
+
+    #[test]
+    fn a_graph_ends_at_a_round_number() {
+        assert_eq!((Measure::Time.top(0.0, 0.0), Measure::Time.top(5000.0, 0.0)), (1200.0, 7200.0));
+        assert_eq!(Measure::Traffic.top(3.0 * 1024_f32.powi(3), 0.0), 5.0 * 1024_f32.powi(3));
+        assert_eq!((Measure::Energy.top(30.0, 50.0), Measure::Energy.top(3.0, 0.0)), (50.0, 5.0));
+        assert_eq!(Measure::Time.top(90_000.0, 0.0), 90_000.0);
+    }
 
     #[test]
     fn the_kernel_tells_what_a_connection_moved() {

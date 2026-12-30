@@ -94,7 +94,7 @@ pub fn short(day: NaiveDate) -> String {
 }
 
 /// Russian weekdays are not written with a capital, except at the start of a line.
-fn capital(word: &str) -> String {
+pub fn capital(word: &str) -> String {
     let mut letters = word.chars();
 
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())

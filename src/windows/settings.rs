@@ -1,6 +1,7 @@
 //! Settings. Every change shows and is saved at once.
 
 mod locked;
+mod usage;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -35,7 +36,6 @@ use crate::services::openers::{self, Opener, Openers};
 use crate::services::polkit::Asking;
 use crate::services::sharing::{self, Sharing, Standing};
 use crate::services::updates::{self, Step, Updates};
-use crate::services::usage;
 use crate::services::wallpapers::random;
 use crate::services::windows::{self, Compositor, compositor};
 use crate::services::{emoji, niri, quote, scenery, sound, start, thunderbird};
@@ -89,10 +89,11 @@ pub enum Page {
     Capture,
     Plugins,
     Openers,
+    Usage,
     General,
 }
 
-const PAGES: [(Page, &str, &str, &str); 15] = [
+const PAGES: [(Page, &str, &str, &str); 16] = [
     (Page::User, icons::PERSON, "User", "Пользователь"),
     (Page::Wallpaper, icons::WALLPAPER, "Wallpaper", "Обои"),
     (Page::Colors, icons::PALETTE, "Colors", "Цвета"),
@@ -107,11 +108,12 @@ const PAGES: [(Page, &str, &str, &str); 15] = [
     (Page::Capture, icons::SCREENSHOT_REGION, "Screenshots, sharing", "Снимки, показ экрана"),
     (Page::Plugins, icons::EXTENSION, "Plugins", "Плагины"),
     (Page::Openers, icons::OPEN_IN_NEW, "Default apps", "Чем открывать"),
+    (Page::Usage, icons::DATA_USAGE, "Usage", "Использование"),
     (Page::General, icons::TUNE, "General", "Общие"),
 ];
 
 /// The user, how all of it looks, what is on the screen, what comes up on it, and the rest.
-const GROUPS: [usize; 5] = [1, 4, 5, 2, 3];
+const GROUPS: [usize; 5] = [1, 4, 5, 2, 4];
 
 pub struct Shown {
     page: Page,
@@ -444,6 +446,7 @@ fn page(pen: Pen, page: Page) -> Vec<Section> {
         Page::Capture => capture(pen),
         Page::Plugins => plugged(pen),
         Page::Openers => opening(pen),
+        Page::Usage => usage::page(pen),
         Page::General => general(pen),
     }
 }
@@ -3252,17 +3255,6 @@ fn general(pen: Pen) -> Vec<Section> {
     vec![
         section(t("Updates", "Обновления"), updating(pen, &config.updates)),
         section(t("Statistics", "Статистика"), counted(pen)),
-        section(t("Usage", "Использование"), vec![
-            pen.switched(
-                "count usage",
-                icons::SCHEDULE,
-                t("Count time, internet and battery of programs", "Считать время, интернет и батарею программ"),
-                t("Stays on this computer, seen in the task manager", "Остаётся на этом компьютере, видно в диспетчере задач"),
-                config.count_usage,
-                |on| Settings::change(|config| config.count_usage = on),
-            ),
-            pen.button("forget usage", icons::DELETE_SWEEP, t("What was counted", "Что насчитано"), t("Clear", "Очистить"), Look::Tonal, usage::forget),
-        ]),
         section(t("Memory", "Память"), filling(pen, &config.memory)),
         section(t("Region", "Регион"), vec![
             pen.pick(
