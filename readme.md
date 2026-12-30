@@ -101,7 +101,13 @@ On niri the shell is its own portal, so nothing of GNOME has to be installed
 <h3><a name="settings"></a><img src="docs/images/head-settings.svg" alt="Settings without a restart" width="100%"></h3>
 
 Every change shows right away and is kept in one JSON file<br>
-One slider makes the whole interface larger or smaller
+One slider makes the whole interface larger or smaller<br>
+Which program opens links, folders, pictures or PDF is chosen there too
+
+When a program needs root, the shell asks for the password itself, and KeePassXC can fill it in<br>
+`amend4 passwords` types any other entry into the window in front, and `amend4 files` opens Dolphin in the colors of the theme<br>
+Prism Launcher finds a theme named Amend4 in its settings, with the same colors<br>
+How to set that up is under PASSWORDS in [amend4(1)](docs/amend4.1)
 
 <p><img src="docs/images/settings.webp" alt="The settings window" width="100%"></p>
 
@@ -135,6 +141,9 @@ git clone https://github.com/owenewans/amend4
 cargo install --locked --path amend4
 sudo install -Dm755 ~/.cargo/bin/amend4 /usr/local/bin/amend4
 ```
+
+From then on the shell can update itself, from the branch chosen in its settings<br>
+`amend4 update` does it right away
 
 After every `git pull` the last two lines are needed again
 

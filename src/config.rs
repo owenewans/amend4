@@ -312,6 +312,22 @@ pub enum FrameColor {
     Accent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdateMode {
+    Off,
+    #[default]
+    Tell,
+    Install,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    pub mode: UpdateMode,
+    pub branch: String,
+}
+
 /// How the load widget draws a share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -582,7 +598,7 @@ pub struct PanelRoom {
     pub padding: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
     pub mode: Mode,
@@ -595,6 +611,8 @@ pub struct ThemeConfig {
     pub scheme: String,
     /// Tell GTK and portal apps about light and dark.
     pub sync_apps: bool,
+    pub dolphin: bool,
+    pub prism: bool,
     /// Runs after the palette files are written.
     pub hook: String,
 }
@@ -662,6 +680,14 @@ pub struct Capture {
     pub round: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Polkit {
+    pub agent: bool,
+    pub fill: bool,
+    pub entry: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Corners {
@@ -725,6 +751,8 @@ pub struct Config {
     pub notifications: Notify,
     pub capture: Capture,
     pub clipboard: Clipboard,
+    pub polkit: Polkit,
+    pub updates: UpdateSettings,
     pub corners: Corners,
     pub dock: Dock,
     pub plugins: PluginSettings,
@@ -893,6 +921,28 @@ impl Default for Clipboard {
     }
 }
 
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            mode: Mode::default(),
+            variant: Variant::default(),
+            accent: String::new(),
+            pick: 0,
+            scheme: String::new(),
+            sync_apps: false,
+            dolphin: true,
+            prism: true,
+            hook: String::new(),
+        }
+    }
+}
+
+impl Default for Polkit {
+    fn default() -> Self {
+        Self { agent: true, fill: true, entry: String::from("amend4") }
+    }
+}
+
 impl Default for Dock {
     fn default() -> Self {
         let pinned = ["kitty", "firefox", "org.gnome.Nautilus"];
@@ -934,6 +984,8 @@ impl Default for Config {
             notifications: Notify::default(),
             capture: Capture::default(),
             clipboard: Clipboard::default(),
+            polkit: Polkit::default(),
+            updates: UpdateSettings::default(),
             corners: Corners::default(),
             dock: Dock::default(),
             plugins: PluginSettings::default(),
@@ -1161,6 +1213,7 @@ impl Settings {
         crate::ui::tint::set_on(self.config.tint_icons);
         crate::ui::surface::set(&self.config.surface);
         crate::services::clipboard::set(&self.config.clipboard);
+        crate::services::polkit::set(self.config.polkit.agent);
         amane::set_scale_factor(usable(self.config.scale));
     }
 

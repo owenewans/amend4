@@ -12,17 +12,20 @@ use serde_json::json;
 
 use crate::config::{
     BarStyle, Behind, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, LauncherLook, LayoutSign, LevelLook, LoadStyle, Mode,
-    Numerals, Pace, SCALES, Scene, Settings, Side, Sound, Transition, Wall, Wallpaper, Way, keep, scale, set_scale,
+    Numerals, Pace, Polkit, SCALES, Scene, Settings, Side, Sound, Transition, UpdateMode, UpdateSettings, Wall, Wallpaper, Way, keep, scale, set_scale,
 };
 use crate::fonts::EmojiFont;
-use crate::i18n::t;
+use crate::i18n::{plural, t};
 use crate::panels::launcher;
 use crate::panels::wallpapers::{seeds, swatches, variant_name};
 use crate::plugins::{self, ChoiceKind, Plugins, State as Running};
 use crate::services::clipboard::Clips;
 use crate::services::held::shared;
 use crate::services::notify::Note;
+use crate::services::openers::{self, Opener, Openers};
+use crate::services::polkit::Asking;
 use crate::services::sharing::{self, Sharing, Standing};
+use crate::services::updates::{self, Step, Updates};
 use crate::services::wallpapers::random;
 use crate::services::windows::{self, Compositor, compositor};
 use crate::services::{emoji, niri, quote, scenery, sound, start};
@@ -64,10 +67,11 @@ pub enum Page {
     Notifications,
     Capture,
     Plugins,
+    Openers,
     General,
 }
 
-const PAGES: [(Page, &str, &str, &str); 9] = [
+const PAGES: [(Page, &str, &str, &str); 10] = [
     (Page::Style, icons::PALETTE, "Wallpaper and colors", "Обои и цвета"),
     (Page::Surfaces, icons::ANIMATION, "Surfaces and motion", "Поверхности и движение"),
     (Page::Bar, icons::TOOLBAR, "Bar and border", "Панель и обводка"),
@@ -76,11 +80,12 @@ const PAGES: [(Page, &str, &str, &str); 9] = [
     (Page::Notifications, icons::NOTIFICATIONS, "Notifications", "Уведомления"),
     (Page::Capture, icons::SCREENSHOT_REGION, "Screenshots", "Снимки экрана"),
     (Page::Plugins, icons::EXTENSION, "Plugins", "Плагины"),
+    (Page::Openers, icons::OPEN_IN_NEW, "Default apps", "Чем открывать"),
     (Page::General, icons::TUNE, "General", "Общие"),
 ];
 
 /// Pages that are about the same thing stand together in the list.
-const GROUPS: [usize; 4] = [2, 3, 2, 2];
+const GROUPS: [usize; 4] = [2, 3, 2, 3];
 
 pub struct Shown {
     page: Page,
@@ -151,6 +156,7 @@ pub fn open() {
 
     // something may have been installed or written by hand since
     std::thread::spawn(sharing::refresh);
+    std::thread::spawn(openers::refresh);
 
     open_window(NAME, || crate::ui::motion::settled(NAME, view));
 }
@@ -304,8 +310,10 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
             tap(body, &id, move || {
                 TextInput::set_text("settings find", "");
 
-                if known == Page::Capture {
-                    std::thread::spawn(sharing::refresh);
+                match known {
+                    Page::Capture => drop(std::thread::spawn(sharing::refresh)),
+                    Page::Openers => drop(std::thread::spawn(openers::refresh)),
+                    _ => {}
                 }
 
                 let mut shown = Shown::write();
@@ -358,6 +366,7 @@ fn page(pen: Pen, page: Page) -> Vec<Section> {
         Page::Notifications => notifications(pen),
         Page::Capture => capture(pen),
         Page::Plugins => plugged(pen),
+        Page::Openers => opening(pen),
         Page::General => general(pen),
     }
 }
@@ -905,6 +914,12 @@ fn style(pen: Pen) -> Vec<Section> {
         section(t("Other apps", "Другие программы"), vec![
             pen.toggle("sync apps", icons::CONTRAST, t("Follow light and dark", "Следуют за темой"), theme.sync_apps, |config, on| {
                 config.theme.sync_apps = on;
+            }),
+            pen.toggle("dolphin", icons::FOLDER, t("KDE apps in these colors", "Программы KDE в этих цветах"), theme.dolphin, |config, on| {
+                config.theme.dolphin = on;
+            }),
+            pen.toggle("prism", icons::APPS, t("Theme for Prism Launcher", "Тема для Prism Launcher"), theme.prism, |config, on| {
+                config.theme.prism = on;
             }),
             pen.line(
                 icons::TERMINAL,
@@ -2342,6 +2357,166 @@ fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Vec<Part> 
     }]
 }
 
+fn updating(pen: Pen, chosen: &UpdateSettings) -> Vec<Part> {
+    if updates::packaged() {
+        return vec![pen.fact(icons::UPDATE, t("Updates", "Обновления"), t("By the package manager", "Через менеджер пакетов"))];
+    }
+
+    let updates = Updates::read();
+
+    let check = (t("Check", "Проверить"), updates::check as fn());
+    let update = (t("Update", "Обновить"), updates::update as fn());
+
+    let (state, act) = match &updates.step {
+        Step::Unknown => (String::new(), Some(check)),
+        Step::Checking => (String::from(t("Checking", "Проверяю")), None),
+        Step::Latest => (String::from(t("Up to date", "Установлена последняя")), Some(check)),
+        Step::Newer(count) => {
+            let changes = t(if *count == 1 { "change" } else { "changes" }, plural(u64::from(*count), "изменение", "изменения", "изменений"));
+
+            (format!("{count} {changes}"), Some(update))
+        }
+        Step::Switch => (format!("{} {}", t("Switches to", "Переход на"), updates::branch()), Some(update)),
+        Step::Apart => (String::from(t("Replaces your own build", "Заменит вашу сборку")), Some(update)),
+        Step::Building => (String::from(t("Building, takes minutes", "Собираю, это минуты")), None),
+        Step::NeedsRoot => (String::from(t("Built", "Собрано")), Some((t("Install", "Установить"), updates::install_as_root as fn()))),
+        Step::Installed => (String::from(t("Installed", "Установлено")), Some((t("Restart", "Перезапустить"), crate::restart::again as fn()))),
+        Step::Failed(error) => (error.clone(), Some(check)),
+    };
+
+    let control = match act {
+        Some((label, act)) => ui::button(pen.c, "settings update", None, label, Look::Tonal, act),
+        None => ui::boxed(40.0, 40.0, icon(icons::HOURGLASS_EMPTY, 24.0, pen.c.on_surface_variant)),
+    };
+
+    let mut parts = vec![
+        pen.detailed(icons::UPDATE, t("Version", "Версия"), &state, control),
+        pen.pick(
+            "update mode",
+            icons::NOTIFICATIONS,
+            t("When there is a newer one", "Когда есть новая"),
+            &[
+                (UpdateMode::Off, t("Do not check", "Не проверять")),
+                (UpdateMode::Tell, t("Tell", "Сообщать")),
+                (UpdateMode::Install, t("Install", "Ставить")),
+            ],
+            chosen.mode,
+            |config, mode| config.updates.mode = mode,
+        ),
+    ];
+
+    let current = updates::branch();
+
+    let label = |name: &str, ink: Color| Row::new(children![strong(name, BODY, ink)]);
+
+    parts.extend(unfolding(pen, "settings branch", (icons::SHUFFLE, t("Branch", "Ветка")), label(&current, pen.c.on_surface), || {
+        let missing = std::iter::once(&current).filter(|current| !updates.branches.contains(current));
+
+        missing
+            .chain(&updates.branches)
+            .map(|name| {
+                let (shown, name) = (name.clone(), name.clone());
+
+                let is = shown == current;
+
+                let line = move |ink| Row::new(children![strong(shown.as_str(), BODY, ink)]);
+
+                let choose = move || {
+                    Settings::change(|config| config.updates.branch.clone_from(&name));
+
+                    updates::check();
+                };
+
+                (is, Box::new(line) as Box<dyn Fn(Color) -> Row>, Box::new(choose) as Box<dyn Fn()>)
+            })
+            .collect()
+    }));
+
+    parts
+}
+
+fn opening(pen: Pen) -> Vec<Section> {
+    let openers = Openers::read();
+
+    fn line(c: &Scheme, opener: Option<&Opener>, ink: Color) -> Row {
+        let name = strong(opener.map_or(t("Not chosen", "Не выбрано"), |opener| opener.name.as_str()), BODY, ink);
+
+        match opener {
+            Some(opener) => Row::new(children![ui::app(c, opener.id.trim_end_matches(".desktop"), 24.0), name]),
+            None => Row::new(children![name]),
+        }
+        .gap(10.0)
+        .align(Center)
+    }
+
+    let kinds = openers::KINDS.iter().zip(&openers.choices).flat_map(|(kind, choice)| {
+        let title = (kind.symbol, t(kind.english, kind.russian));
+
+        if choice.able.is_empty() && choice.chosen.is_none() {
+            return vec![pen.fact(title.0, title.1, t("No programs", "Нет программ"))];
+        }
+
+        let ink = if choice.chosen.is_some() { pen.c.on_surface } else { pen.c.on_surface_variant };
+
+        unfolding(pen, kind.key, title, line(pen.c, choice.chosen.as_ref(), ink), || {
+            let other = choice.chosen.iter().filter(|chosen| !choice.able.contains(chosen));
+
+            std::iter::once(None)
+                .chain(other.chain(&choice.able).map(Some))
+                .map(|opener| {
+                    let is = opener == choice.chosen.as_ref();
+                    let opener = opener.cloned();
+                    let id = opener.as_ref().map(|opener| opener.id.clone());
+
+                    let scheme = *pen.c;
+
+                    let shown = move |ink| line(&scheme, opener.as_ref(), ink);
+
+                    (is, Box::new(shown) as Box<dyn Fn(Color) -> Row>, Box::new(move || openers::choose(kind, id.clone())) as Box<dyn Fn()>)
+                })
+                .collect()
+        })
+    });
+
+    let mut rows: Vec<Part> = kinds.collect();
+
+    if !openers.trouble.is_empty() {
+        rows.push(pen.detailed(icons::ERROR, t("Could not be saved", "Не удалось сохранить"), &openers.trouble, ui::boxed(0.0, 0.0, ui::space(0.0, 0.0))));
+    }
+
+    vec![section("", rows)]
+}
+
+fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
+    let mut parts = vec![pen.switched(
+        "polkit agent",
+        icons::LOCK,
+        t("Ask for the root password", "Спрашивать пароль администратора"),
+        Asking::read().trouble,
+        polkit.agent,
+        |on| Settings::change(|config| config.polkit.agent = on),
+    )];
+
+    if polkit.agent {
+        parts.push(pen.toggle("polkit fill", icons::KEY, t("Fill in from KeePassXC", "Подставлять из KeePassXC"), polkit.fill, |config, on| {
+            config.polkit.fill = on;
+        }));
+
+        parts.push(pen.detailed(
+            icons::LABEL,
+            t("Title of the entry", "Название записи"),
+            &polkit.entry,
+            pen.input("settings polkit entry", "amend4", pen.beside(), |entry| {
+                if !entry.trim().is_empty() {
+                    Settings::change(|config| config.polkit.entry = String::from(entry.trim()));
+                }
+            }),
+        ));
+    }
+
+    parts
+}
+
 fn general(pen: Pen) -> Vec<Section> {
     use crate::services::weather::{State, Weather};
 
@@ -2390,6 +2565,7 @@ fn general(pen: Pen) -> Vec<Section> {
     ]);
 
     vec![
+        section(t("Updates", "Обновления"), updating(pen, &config.updates)),
         section(t("Region", "Регион"), vec![
             pen.pick(
                 "language",
@@ -2437,8 +2613,9 @@ fn general(pen: Pen) -> Vec<Section> {
                 |config, most| config.clipboard.most = most,
             ),
         ]),
+        section(t("Passwords", "Пароли"), passwords(pen, &config.polkit)),
         section(t("System", "Система"), vec![
-            pen.fact(icons::INFO, "amend4", env!("CARGO_PKG_VERSION")),
+            pen.fact(icons::INFO, "amend4", &updates::version()),
         ]),
     ]
 }

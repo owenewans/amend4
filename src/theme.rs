@@ -495,12 +495,18 @@ fn export(scheme: &Scheme, mode: Mode) {
     let terminal = terminal_colors(scheme, mode);
 
     let kitty = format!(
-        "foreground {fg}\nbackground {bg}\ncursor {cursor}\nselection_foreground {on}\nselection_background {cursor}\n{}",
+        "foreground {fg}\nbackground {bg}\ncursor {cursor}\nselection_foreground {on}\nselection_background {cursor}\n\
+         active_border_color {cursor}\ninactive_border_color {line}\n\
+         active_tab_foreground {on}\nactive_tab_background {cursor}\n\
+         inactive_tab_foreground {quiet}\ninactive_tab_background {raised}\ntab_bar_background none\n{}",
         terminal.iter().enumerate().map(|(index, color)| format!("color{index} {}\n", color.hex())).collect::<String>(),
         fg = scheme.on_surface.hex(),
         bg = scheme.surface.hex(),
         cursor = scheme.primary.hex(),
         on = scheme.on_primary.hex(),
+        line = scheme.outline_variant.hex(),
+        quiet = scheme.on_surface_variant.hex(),
+        raised = scheme.surface_container_high.hex(),
     );
 
     let bare = |color: Color| String::from(color.hex().trim_start_matches('#'));
@@ -525,6 +531,8 @@ fn export(scheme: &Scheme, mode: Mode) {
         ("colors.css", css),
         ("kitty.conf", kitty),
         ("foot.ini", foot),
+        ("fish.fish", fish(scheme)),
+        ("starship.toml", starship(scheme)),
     ];
 
     for (name, text) in files {
@@ -533,10 +541,16 @@ fn export(scheme: &Scheme, mode: Mode) {
         }
     }
 
+    crate::services::dolphin::export(scheme);
+
     let settings = Settings::read();
     let theme = settings.config.theme.clone();
 
     drop(settings);
+
+    if theme.prism {
+        crate::services::prism::export(scheme);
+    }
 
     if theme.sync_apps {
         let preference = if mode == Mode::Dark { "prefer-dark" } else { "prefer-light" };
@@ -547,6 +561,67 @@ fn export(scheme: &Scheme, mode: Mode) {
     if !theme.hook.is_empty() {
         amane::spawn(&theme.hook);
     }
+}
+
+fn fish(scheme: &Scheme) -> String {
+    let colors = [
+        ("normal", scheme.on_surface),
+        ("command", scheme.primary),
+        ("keyword", scheme.primary),
+        ("param", scheme.on_surface),
+        ("option", scheme.secondary),
+        ("quote", scheme.tertiary),
+        ("redirection", scheme.secondary),
+        ("end", scheme.secondary),
+        ("operator", scheme.tertiary),
+        ("escape", scheme.tertiary),
+        ("error", scheme.error),
+        ("comment", scheme.outline),
+        ("autosuggestion", scheme.outline),
+        ("cancel", scheme.error),
+        ("cwd", scheme.primary),
+        ("user", scheme.secondary),
+        ("host", scheme.secondary),
+    ];
+
+    let bare = |color: Color| String::from(color.hex().trim_start_matches('#'));
+
+    let mut text: String = colors.iter().map(|(name, color)| format!("set -g fish_color_{name} {}\n", bare(*color))).collect();
+
+    text += &format!(
+        "set -g fish_color_valid_path --underline\n\
+         set -g fish_color_selection {on} --background={chosen}\n\
+         set -g fish_color_search_match --background={chosen}\n\
+         set -g fish_pager_color_completion {ink}\n\
+         set -g fish_pager_color_description {quiet}\n\
+         set -g fish_pager_color_prefix {primary} --bold\n\
+         set -g fish_pager_color_progress {quiet}\n\
+         set -g fish_pager_color_selected_background --background={chosen}\n",
+        on = bare(scheme.on_secondary_container),
+        chosen = bare(scheme.secondary_container),
+        ink = bare(scheme.on_surface),
+        quiet = bare(scheme.on_surface_variant),
+        primary = bare(scheme.primary),
+    );
+
+    text + include_str!("theme.fish")
+}
+
+fn starship(scheme: &Scheme) -> String {
+    let colors = [
+        ("black", scheme.on_primary),
+        ("red", scheme.error),
+        ("green", scheme.primary),
+        ("yellow", scheme.secondary),
+        ("blue", scheme.primary),
+        ("purple", scheme.tertiary),
+        ("cyan", scheme.tertiary),
+        ("white", scheme.on_surface),
+    ];
+
+    let lines: String = colors.iter().map(|(name, color)| format!("{name} = '{}'\n", color.hex())).collect();
+
+    format!("\n[palettes.amend4]\n{lines}")
 }
 
 // the usual sixteen, pulled a little towards the primary so they belong with it

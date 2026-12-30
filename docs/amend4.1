@@ -135,11 +135,26 @@ List the plugins, load them again, or run a command of one of them.
 Open the settings, the tools or the task manager.
 A window that is open already gets the focus.
 .TP
+.B passwords
+Choose an entry of KeePassXC and type it into the window in front, see
+.BR PASSWORDS .
+.TP
+.BR files " [ \fIfolder\fR ]"
+Open Dolphin in the colors and shapes of the shell.
+Dolphin, Gwenview and Haruna look like that whenever the shell starts them, unless the settings turn it off, and what is set in the programs themselves wins.
+.IP
+Prism Launcher gets a theme named Amend4, to be chosen in its settings under Appearance.
+It follows the palette, and Prism shows new colors after a restart.
+.TP
 .B lock
 Lock the screen.
 .BR su (1)
 of the system checks the password.
 Where it cannot, the screen is not locked and a notification says why, since nothing could unlock it again.
+.TP
+.B update
+Build and install the newest version of the chosen branch, see
+.BR UPDATES .
 .TP
 .B restart
 Start the shell again in its place, also to begin using a newly installed version.
@@ -160,6 +175,8 @@ Print, Super+S	amend4 screenshot
 Alt+Tab	amend4 windows next
 Alt+Shift+Tab	amend4 windows previous
 Super+L	amend4 lock
+Super+K	amend4 passwords
+Super+E	amend4 files
 .fi
 .RE
 .SH NIRI
@@ -307,6 +324,61 @@ permit nopass :wheel cmd tlp
 .RE
 .PP
 power\-profiles\-daemon works in place of TLP.
+.SH PASSWORDS
+The shell is an agent of
+.BR polkit (8):
+when a program needs the rights of root, it asks for the password.
+No other agent has to run, and only one of them can. The settings turn it off.
+A click on the name of the user takes the next one who may allow it.
+.PP
+The password can come from KeePassXC. It is put into the field and never sent by itself.
+In KeePassXC, turn on
+.B Secret Service Integration
+in the settings of the program and choose there which group of the database other programs may see.
+The entry in it has the title
+.BR amend4 ,
+or the one from the settings of the shell, and the user name is empty or that of the user whose password it is.
+.PP
+A locked database is left alone until the button with the key is pressed. KeePassXC then asks for its own password.
+.PP
+.B amend4 passwords
+lists all entries of that group and types the chosen one into the window that was in front: the user name, Tab and the password, or only one of them.
+Enter is never pressed. Entries whose title or site is in the title of the window come first, which says nothing about whether the site is genuine.
+When another window has come to the front in the meantime, nothing is typed.
+The compositor has to support the virtual keyboard protocol, as Hyprland, niri and Sway do.
+.SH DEFAULT APPS
+The settings choose which program opens links, mail, folders, pictures, video, music, text, PDF, archives and torrents.
+A program gets every type of that sort it says it can open, and types it does not know stay with the one that had them.
+The choice is kept in
+.IR ~/.config/mimeapps.list ,
+where
+.BR xdg-open (1),
+file managers and browsers look for it, so it holds without the shell too.
+Programs that need a terminal are only offered when
+.B xdg-terminal-exec
+is installed.
+.SH UPDATES
+Every six hours the shell looks for a newer version. The settings, under General, say what happens then:
+nothing, a notification, or the update itself. There the branch is chosen too. Without a choice it is the one the shell was built from.
+.PP
+The source is kept in
+.I ~/.cache/amend4/source
+and built with
+.BR git (1)
+and
+.BR cargo (1)
+at the lowest priority, which takes minutes and about two gigabytes. No other copy of the source is touched.
+A version that does not build or start is not installed. Where the program belongs to root, the password is asked for once it is built.
+The new version is used after
+.BR "amend4 restart" ,
+which the shell never does by itself. The one before stays in
+.IR ~/.local/state/amend4/previous .
+.PP
+A shell built from a changed source is not replaced without being asked.
+Branches without this feature cannot lead back from it, so the way back from them is to build the shell by hand.
+A shell in
+.I /usr/bin
+is left to the package manager.
 .SH FILES
 .TP
 .I ~/.config/amend4/config.json
@@ -316,7 +388,10 @@ A file with a mistake in it is reported and left out; on start it is also kept a
 .TP
 .I ~/.local/state/amend4/theme/
 The palette for other programs, written again on every change:
-.IR colors.json ", " colors.css ", " kitty.conf " and " foot.ini .
+.IR colors.json ", " colors.css ", " kitty.conf ", " foot.ini " and " fish.fish .
+The last one is for the
+.I config.fish
+to source, before starship is started. It gives starship the colors too, without changing its own file.
 .TP
 .I ~/.config/amend4/plugins/
 Plugins, described in
@@ -381,5 +456,6 @@ Set to 1 to print every drawn frame and what caused it.
 .SH SEE ALSO
 .BR amend4-plugins (5),
 .BR niri (1),
+.BR polkit (8),
 .BR sway (5),
 .BR Hyprland (1)

@@ -7,11 +7,12 @@ use crate::panels::{control, launcher, switcher};
 use crate::plugins;
 use crate::restart;
 use crate::services::capture::{self, Shot};
+use crate::services::{self, filling};
 use crate::services::held::held;
 use crate::services::player::Media;
 use crate::services::timers::{Timers, parse};
 use crate::services::todo::{Task, Todo};
-use crate::services::{brightness, password, wallpapers};
+use crate::services::{brightness, password, updates, wallpapers};
 use crate::shell::{arrange, desktop};
 use crate::state::{Panel, Panels, focused_output};
 use crate::windows;
@@ -401,11 +402,52 @@ pub const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        name: "passwords",
+        usage: "passwords",
+        does: "choose an entry of KeePassXC and type it into the window in front",
+        run: |_| {
+            filling::toggle();
+
+            ok()
+        },
+    },
+    Command {
+        name: "files",
+        usage: "files [folder]",
+        does: "open Dolphin in the colors of the shell",
+        run: |words| {
+            if !services::has("dolphin") {
+                return String::from("no such program: dolphin");
+            }
+
+            let folder = words.join(" ");
+
+            services::start(&if folder.is_empty() { String::from("dolphin") } else { format!("dolphin -- {}", services::quote(&folder)) });
+
+            ok()
+        },
+    },
+    Command {
         name: "lock",
         usage: "lock",
         does: "lock the screen",
         run: |_| {
             password::lock();
+
+            ok()
+        },
+    },
+    Command {
+        name: "update",
+        usage: "update",
+        does: "build and install the newest version of the chosen branch",
+        run: |_| {
+            if updates::packaged() {
+                return String::from("installed by a package manager, which updates it");
+            }
+
+            updates::update();
+            windows::settings::open_at(windows::settings::Page::General);
 
             ok()
         },

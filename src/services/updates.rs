@@ -1,0 +1,512 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+use amane::Service;
+
+use super::held::shared;
+use super::notify::Note;
+use crate::config::{Settings, UpdateMode};
+use crate::i18n::t;
+use crate::{paths, restart};
+
+const REPOSITORY: &str = "https://github.com/owenewans/amend4";
+const MAIN: &str = "main";
+
+const COMMIT: &str = env!("AMEND4_COMMIT");
+const BRANCH: &str = env!("AMEND4_BRANCH");
+const CHANGED: bool = !env!("AMEND4_CHANGED").is_empty();
+
+const REST: Duration = Duration::from_secs(60);
+const FIRST: Duration = Duration::from_secs(120);
+const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Step {
+    #[default]
+    Unknown,
+    Checking,
+    Latest,
+    Newer(u32),
+    Switch,
+    Apart,
+    Building,
+    NeedsRoot,
+    Installed,
+    Failed(String),
+}
+
+#[derive(Default)]
+pub struct Updates {
+    pub step: Step,
+    pub branches: Vec<String>,
+    tip: String,
+    news: Vec<String>,
+    told: String,
+    done: String,
+    installed: String,
+}
+
+shared!(Updates);
+
+impl Service for Updates {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn listen() {}
+}
+
+struct Place {
+    repository: String,
+    source: PathBuf,
+    program: PathBuf,
+    previous: PathBuf,
+}
+
+struct Running<'a> {
+    commit: &'a str,
+    branch: &'a str,
+}
+
+struct Found {
+    step: Step,
+    branches: Vec<String>,
+    tip: String,
+    news: Vec<String>,
+}
+
+static BUSY: Mutex<()> = Mutex::new(());
+
+pub fn version() -> String {
+    let number = env!("CARGO_PKG_VERSION");
+
+    if COMMIT.is_empty() {
+        return String::from(number);
+    }
+
+    let short = &COMMIT[..COMMIT.len().min(7)];
+    let mark = if CHANGED { "+" } else { "" };
+
+    format!("{number} ({} {short}{mark})", own_branch())
+}
+
+fn own_branch() -> &'static str {
+    if BRANCH.is_empty() { MAIN } else { BRANCH }
+}
+
+pub fn branch() -> String {
+    let chosen = Settings::read().config.updates.branch.clone();
+
+    if chosen.is_empty() { String::from(own_branch()) } else { chosen }
+}
+
+pub fn packaged() -> bool {
+    let program = restart::program();
+
+    ["/usr/bin", "/nix/store", "/gnu/store"].iter().any(|folder| program.starts_with(folder))
+}
+
+fn place() -> Place {
+    Place {
+        repository: String::from(REPOSITORY),
+        source: paths::cache("source"),
+        program: restart::program(),
+        previous: paths::state("previous"),
+    }
+}
+
+pub fn serve() {
+    std::thread::spawn(|| {
+        std::thread::sleep(FIRST);
+
+        let mut last: Option<SystemTime> = None;
+
+        loop {
+            let due = last.is_none_or(|last| last.elapsed().map_or(true, |passed| passed >= EVERY));
+
+            let mode = Settings::read().config.updates.mode;
+
+            if due && mode != UpdateMode::Off && !packaged() {
+                by_itself(mode);
+
+                last = Some(SystemTime::now());
+            }
+
+            std::thread::sleep(REST);
+        }
+    });
+}
+
+pub fn check() {
+    std::thread::spawn(|| {
+        let Ok(_busy) = BUSY.try_lock() else {
+            return;
+        };
+
+        look();
+    });
+}
+
+pub fn update() {
+    std::thread::spawn(|| {
+        let Ok(_busy) = BUSY.try_lock() else {
+            return;
+        };
+
+        if matches!(look(), Step::Newer(_) | Step::Switch | Step::Apart) {
+            make();
+        }
+    });
+}
+
+pub fn install_as_root() {
+    std::thread::spawn(|| {
+        let Ok(_busy) = BUSY.try_lock() else {
+            return;
+        };
+
+        let place = place();
+
+        let step = match keep(&place).and_then(|()| {
+            run(Command::new("pkexec").args(["install", "-m755"]).arg(built(&place)).arg(&place.program))
+        }) {
+            Ok(_) => Step::Installed,
+            Err(error) => Step::Failed(error),
+        };
+
+        finish(step);
+    });
+}
+
+fn by_itself(mode: UpdateMode) {
+    let Ok(_busy) = BUSY.try_lock() else {
+        return;
+    };
+
+    let step = look();
+
+    let known = Updates::read();
+    let is_done = known.done == known.tip;
+    let is_told = known.told == known.tip;
+
+    drop(known);
+
+    match step {
+        Step::Newer(_) | Step::Switch if mode == UpdateMode::Install && !CHANGED => {
+            if !is_done {
+                make();
+                tell();
+            }
+        }
+        Step::Newer(_) | Step::Switch if !is_told => tell(),
+        _ => {}
+    }
+}
+
+fn tell() {
+    let mut updates = Updates::write();
+
+    updates.told = updates.tip.clone();
+
+    let (step, news) = (updates.step.clone(), updates.news.join("\n"));
+
+    drop(updates);
+
+    let note = match step {
+        Step::Newer(_) | Step::Switch => Note::new(t("There is a newer amend4", "Есть новая версия amend4"), &news)
+            .action("update", t("Update", "Обновить"), update),
+        Step::NeedsRoot => Note::new(t("A newer amend4 is built", "Новая версия amend4 собрана"), &news)
+            .action("install", t("Install", "Установить"), install_as_root),
+        Step::Installed => Note::new(t("amend4 is updated", "amend4 обновлён"), &news)
+            .action("restart", t("Restart", "Перезапустить"), restart::again),
+        Step::Failed(error) => Note::new(t("amend4 could not be updated", "Не удалось обновить amend4"), &error),
+        _ => return,
+    };
+
+    note.symbol(crate::ui::icons::UPDATE).send();
+}
+
+fn set(step: Step) {
+    Updates::write().step = step;
+}
+
+fn finish(step: Step) {
+    let mut updates = Updates::write();
+
+    updates.done = updates.tip.clone();
+
+    if step == Step::Installed {
+        updates.installed = updates.tip.clone();
+    }
+
+    updates.step = step;
+}
+
+fn look() -> Step {
+    set(Step::Checking);
+
+    let found = find(&place(), &Running { commit: COMMIT, branch: own_branch() }, &branch());
+
+    let mut updates = Updates::write();
+
+    updates.step = match found {
+        Ok(found) => {
+            updates.branches = found.branches;
+            updates.news = found.news;
+
+            let is_installed = !found.tip.is_empty() && updates.installed == found.tip;
+
+            updates.tip = found.tip;
+
+            if is_installed { Step::Installed } else { found.step }
+        }
+        Err(error) => Step::Failed(error),
+    };
+
+    updates.step.clone()
+}
+
+fn make() {
+    set(Step::Building);
+
+    let tip = Updates::read().tip.clone();
+
+    let place = place();
+
+    let step = match build(&place, &tip, &branch()).and_then(|()| install(&place)) {
+        Ok(step) => step,
+        Err(error) => Step::Failed(error),
+    };
+
+    finish(step);
+}
+
+fn program(name: &str) -> Result<PathBuf, String> {
+    super::find(name)
+        .or_else(|| Some(paths::home().join(".cargo/bin").join(name)).filter(|path| path.is_file()))
+        .ok_or_else(|| format!("{} {name}", t("Not installed:", "Не установлено:")))
+}
+
+fn run(command: &mut Command) -> Result<String, String> {
+    let output = command.stdin(Stdio::null()).output().map_err(|error| error.to_string())?;
+
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+    }
+
+    let text = String::from_utf8_lossy(&output.stderr);
+
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+
+    let line = lines.clone().find(|line| line.starts_with("error") || line.starts_with("fatal")).or_else(|| lines.next_back());
+
+    Err(line.map_or_else(|| output.status.to_string(), String::from))
+}
+
+fn git(place: &Place, words: &[&str]) -> Result<String, String> {
+    run(Command::new(program("git")?)
+        .arg("-C")
+        .arg(&place.source)
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "credential.helper="])
+        .args(words)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE"))
+}
+
+fn find(place: &Place, running: &Running, branch: &str) -> Result<Found, String> {
+    fs::create_dir_all(&place.source).map_err(|error| error.to_string())?;
+
+    git(place, &["init", "-q"])?;
+    git(place, &["config", "remote.origin.url", &place.repository])?;
+    git(place, &["fetch", "-q", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"])?;
+
+    let branches: Vec<String> = git(place, &["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin"])?
+        .lines()
+        .filter(|name| *name != "HEAD")
+        .map(String::from)
+        .collect();
+
+    if !branches.iter().any(|known| known == branch) {
+        let step = Step::Failed(format!("{} {branch}", t("There is no branch", "Нет ветки")));
+
+        return Ok(Found { step, branches, tip: String::new(), news: Vec::new() });
+    }
+
+    let tip = git(place, &["rev-parse", "--verify", &format!("refs/remotes/origin/{branch}")])?;
+
+    let commit = running.commit;
+
+    let within = |old: &str, new: &str| !commit.is_empty() && git(place, &["merge-base", "--is-ancestor", old, new]).is_ok();
+
+    let is_newer = within(commit, &tip);
+
+    let step = if tip == commit {
+        Step::Latest
+    } else if branch != running.branch {
+        Step::Switch
+    } else if is_newer {
+        Step::Newer(git(place, &["rev-list", "--count", &format!("{commit}..{tip}")])?.parse().unwrap_or(1))
+    } else if within(&tip, commit) {
+        Step::Latest
+    } else {
+        Step::Apart
+    };
+
+    let range = if is_newer { format!("{commit}..{tip}") } else { tip.clone() };
+
+    let news = git(place, &["log", "-3", "--format=%s", &range])?.lines().map(String::from).collect();
+
+    Ok(Found { step, branches, tip, news })
+}
+
+fn built(place: &Place) -> PathBuf {
+    place.source.join("target/release/amend4")
+}
+
+fn build(place: &Place, tip: &str, branch: &str) -> Result<(), String> {
+    git(place, &["checkout", "-q", "--force", "--detach", tip])?;
+
+    let cargo = program("cargo")?;
+
+    let mut folders: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+
+    folders.extend(cargo.parent().map(Path::to_path_buf));
+
+    let jobs = std::thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2));
+
+    run(Command::new("nice")
+        .args(["-n", "19"])
+        .arg(&cargo)
+        .args(["build", "--release", "--locked", "--jobs", &jobs.to_string()])
+        .current_dir(&place.source)
+        .env("PATH", std::env::join_paths(folders).map_err(|error| error.to_string())?)
+        .env("CARGO_TARGET_DIR", place.source.join("target"))
+        .env("AMEND4_BRANCH", branch))?;
+
+    let answer = run(Command::new(built(place)).arg("--version"))?;
+
+    if answer.starts_with("amend4 ") { Ok(()) } else { Err(answer) }
+}
+
+fn keep(place: &Place) -> Result<(), String> {
+    if let Some(folder) = place.previous.parent() {
+        fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+
+    let part = place.previous.with_extension("part");
+
+    fs::copy(&place.program, &part).and_then(|_| fs::rename(&part, &place.previous)).map_err(|error| error.to_string())
+}
+
+fn install(place: &Place) -> Result<Step, String> {
+    keep(place)?;
+
+    let part = place.program.with_file_name(".amend4.new");
+
+    let put = fs::copy(built(place), &part)
+        .and_then(|_| fs::set_permissions(&part, fs::Permissions::from_mode(0o755)))
+        .and_then(|()| fs::rename(&part, &place.program));
+
+    match put {
+        Ok(()) => Ok(Step::Installed),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(Step::NeedsRoot),
+        Err(error) => {
+            let _ = fs::remove_file(&part);
+
+            Err(error.to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(folder: &Path, words: &[&str]) -> String {
+        run(Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(words))
+        .unwrap()
+    }
+
+    fn commit(folder: &Path, says: &str) -> String {
+        fs::write(folder.join("src/main.rs"), format!("fn main() {{ println!(\"{says}\"); }}\n")).unwrap();
+
+        at(folder, &["add", "-A"]);
+        at(folder, &["commit", "-qm", says]);
+        at(folder, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    #[ignore = "needs git and cargo"]
+    fn a_newer_version_is_found_built_and_put_in_place() {
+        let root = std::env::temp_dir().join(format!("amend4-updates-{}", std::process::id()));
+        let origin = root.join("origin");
+
+        fs::create_dir_all(origin.join("src")).unwrap();
+        fs::write(origin.join("Cargo.toml"), "[package]\nname = \"amend4\"\nversion = \"0.0.1\"\nedition = \"2024\"\n").unwrap();
+        fs::write(origin.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = \"amend4\"\nversion = \"0.0.1\"\n").unwrap();
+
+        at(&origin, &["init", "-q", "-b", "main"]);
+
+        let old = commit(&origin, "amend4 old");
+        let new = commit(&origin, "amend4 new");
+
+        at(&origin, &["checkout", "-qb", "tv.gif"]);
+
+        let other = commit(&origin, "amend4 other");
+
+        at(&origin, &["checkout", "-qb", "broken", "main"]);
+
+        let broken = commit(&origin, "something else");
+
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("bin/amend4"), "before").unwrap();
+
+        let place = Place {
+            repository: origin.to_string_lossy().into_owned(),
+            source: root.join("source"),
+            program: root.join("bin/amend4"),
+            previous: root.join("state/previous"),
+        };
+
+        let step = |commit: &str, own: &str, branch: &str| find(&place, &Running { commit, branch: own }, branch).unwrap().step;
+
+        assert_eq!(step(&old, "main", "main"), Step::Newer(1));
+        assert_eq!(step(&new, "main", "main"), Step::Latest);
+        assert_eq!(step(&other, "main", "main"), Step::Latest);
+        assert_eq!(step(&other, "tv.gif", "main"), Step::Switch);
+        assert_eq!(step(&broken, "tv.gif", "tv.gif"), Step::Apart);
+        assert_eq!(step("", "main", "main"), Step::Apart);
+        assert!(matches!(step(&old, "main", "gone"), Step::Failed(_)));
+
+        let found = find(&place, &Running { commit: &old, branch: "main" }, "tv.gif").unwrap();
+
+        assert_eq!(found.branches, ["broken", "main", "tv.gif"]);
+        assert_eq!(found.news, ["amend4 other", "amend4 new"]);
+
+        build(&place, &found.tip, "tv.gif").unwrap();
+
+        assert_eq!(install(&place), Ok(Step::Installed));
+        assert_eq!(run(&mut Command::new(&place.program)), Ok(String::from("amend4 other")));
+        assert_eq!(fs::read_to_string(&place.previous).unwrap(), "before");
+
+        assert!(build(&place, &broken, "broken").is_err());
+
+        fs::set_permissions(root.join("bin"), fs::Permissions::from_mode(0o555)).unwrap();
+
+        assert_eq!(install(&place), Ok(Step::NeedsRoot));
+
+        fs::set_permissions(root.join("bin"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}

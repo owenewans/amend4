@@ -1,6 +1,7 @@
 //! The surfaces that are always there.
 
 pub mod arrange;
+pub mod ask;
 pub mod background;
 pub mod bar;
 pub mod capture;
@@ -11,6 +12,7 @@ pub mod frame;
 pub mod level;
 pub mod lock;
 pub mod overlay;
+pub mod pick;
 pub mod toasts;
 pub mod typing;
 

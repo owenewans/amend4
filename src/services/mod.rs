@@ -9,12 +9,15 @@ pub mod clipboard;
 pub mod clock;
 pub mod codes;
 pub mod devices;
+pub mod dolphin;
 pub mod emoji;
 pub mod files;
+pub mod filling;
 pub mod held;
 pub mod frames;
 pub mod glyph;
 pub mod kdl;
+pub mod keepass;
 pub mod layout;
 pub mod marks;
 pub mod movie;
@@ -23,11 +26,14 @@ pub mod niri;
 pub mod notify;
 pub mod overview;
 pub mod packed;
+pub mod openers;
 pub mod password;
 pub mod places;
 pub mod player;
 pub mod pointer;
+pub mod polkit;
 pub mod portal;
+pub mod prism;
 pub mod processes;
 pub mod root;
 pub mod scenery;
@@ -44,7 +50,9 @@ pub mod toggles;
 pub mod toplevels;
 pub mod track;
 pub mod tray;
+pub mod typing;
 pub mod visualizer;
+pub mod updates;
 pub mod wallpapers;
 pub mod weather;
 pub mod web;
@@ -260,7 +268,7 @@ fn find_app<'a>(apps: &'a Apps, app_id: &str) -> Option<&'a DesktopApp> {
 pub fn start(command: &str) {
     let mut shell = Command::new("sh");
 
-    shell.arg("-c").arg(command).process_group(0);
+    shell.arg("-c").arg(dolphin::dressed(command).as_ref()).process_group(0);
 
     // the trust Jay has in the shell is not meant for what it starts
     if let Some(open) = env::var("WAYLAND_DISPLAY").ok().as_deref().and_then(|display| display.strip_suffix(windows::TRUSTED)) {

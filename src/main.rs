@@ -31,7 +31,7 @@ use services::snapshots::Snapshots;
 use services::sound::Bell;
 use services::todo::Todo;
 use services::windows::Windows;
-use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, toasts, typing};
+use shell::{arrange, ask, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, pick, toasts, typing};
 
 fn main() -> ExitCode {
     let mut words = std::env::args().skip(1);
@@ -62,7 +62,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "version" | "--version" | "-V" => {
-            println!("amend4 {}", env!("CARGO_PKG_VERSION"));
+            println!("amend4 {}", services::updates::version());
 
             ExitCode::SUCCESS
         }
@@ -140,6 +140,7 @@ fn start() {
 
     services::movie::serve();
     services::portal::serve();
+    services::updates::serve();
 
     if restart::was_locked() {
         Lock::start();
@@ -170,6 +171,8 @@ fn start() {
         level::view,
         arrange::view,
         capture::view,
+        pick::view,
+        ask::view,
         corners::top_left,
         corners::top_right,
         corners::bottom_left,

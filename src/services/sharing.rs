@@ -218,7 +218,7 @@ fn data_file(name: &str) -> Option<PathBuf> {
     [paths::data(name)].into_iter().chain(system.into_iter().map(|folder| folder.join(name))).find(|path| path.is_file())
 }
 
-fn desktops() -> Vec<String> {
+pub(super) fn desktops() -> Vec<String> {
     let known = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
 
     let mut list: Vec<String> = known.split(':').filter(|name| !name.is_empty()).map(String::from).collect();
@@ -278,7 +278,7 @@ fn hyprland_file() -> PathBuf {
 }
 
 /// What a file with sections says for a name. The last one counts.
-fn get<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
+pub(super) fn get<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
     let mut inside = false;
     let mut found = None;
 
@@ -294,7 +294,7 @@ fn get<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
 }
 
 /// The same file with this said in it, and once.
-fn put(text: &str, section: &str, key: &str, value: &str) -> String {
+pub(super) fn put(text: &str, section: &str, key: &str, value: &str) -> String {
     let said = format!("{key}={value}");
     let head = format!("[{section}]");
 

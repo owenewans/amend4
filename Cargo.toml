@@ -7,10 +7,13 @@ license = "GPL-3.0-or-later"
 description = "Material desktop shell for Wayland, built on Amane"
 
 [dependencies]
+aes = "0.9"
 # with changes of our own, see vendor/amane/readme.md
 amane = { path = "vendor/amane" }
+cbc = { version = "0.2", features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 emojis = "0.8"
+hkdf = "0.13"
 # the fonts of the system are looked through before amane opens any of them
 fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6" }
 inotify = { version = "0.11", default-features = false }
@@ -22,12 +25,14 @@ material-colors = { version = "0.5", default-features = false, features = ["std"
 # a shader of a plugin that the graphics card does not take would end the shell
 naga = { version = "30", features = ["wgsl-in"] }
 mlua = { version = "0.11", features = ["lua54", "vendored", "serde"] }
+num-bigint = "0.5"
 png = "0.18"
 qrcode = { version = "0.14", default-features = false }
 # the version amane draws svg icons with
 # svgz is for the emoji fonts that hold packed svg files
 resvg = { version = "0.48.1", default-features = false, features = ["svgz"] }
 rqrr = { version = "0.11", default-features = false }
+sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 flate2 = "1"
@@ -36,6 +41,7 @@ ureq = { version = "3", features = ["json"] }
 # what has been copied is asked for without amane, which only keeps text
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # what amane talks to the bus with. the portal needs types that amane does not pass on
 zbus = "5.19.0"
