@@ -21,21 +21,25 @@ enum Known {
 const DOLPHIN: Known = Known::Drawn(include_str!("../../../assets/signs/dolphin.svg"));
 const VIM: Known = Known::Drawn(include_str!("../../../assets/signs/vim.svg"));
 
-const KNOWN: [(&str, Known); 22] = [
+const KNOWN: [(&str, Known); 27] = [
     ("applications-system", Known::Whole),
     ("btop", Known::Drawn(include_str!("../../../assets/signs/btop.svg"))),
     ("dolphin", DOLPHIN),
     ("donutbrowser", Known::Drawn(include_str!("../../../assets/signs/donutbrowser.svg"))),
+    ("gtk", Known::Drawn(include_str!("../../../assets/signs/gtk.svg"))),
     ("gvim", VIM),
     ("gwenview", Known::Drawn(include_str!("../../../assets/signs/gwenview.svg"))),
     ("hwloc", Known::Drawn(include_str!("../../../assets/signs/hwloc.svg"))),
+    ("kde", Known::Drawn(include_str!("../../../assets/signs/kde.svg"))),
     ("krita", Known::Drawn(include_str!("../../../assets/signs/krita.svg"))),
+    ("nano", Known::Drawn(include_str!("../../../assets/signs/nano.svg"))),
     ("org.kde.dolphin", DOLPHIN),
     ("org.kde.gwenview", Known::Drawn(include_str!("../../../assets/signs/gwenview.svg"))),
     ("org.prismlauncher.prismlauncher", Known::Drawn(include_str!("../../../assets/signs/prismlauncher.svg"))),
     ("org.vinegarhq.sober", Known::Drawn(include_str!("../../../assets/signs/sober.svg"))),
     ("preferences-system-network", Known::Drawn(include_str!("../../../assets/signs/network.svg"))),
     ("prismlauncher", Known::Drawn(include_str!("../../../assets/signs/prismlauncher.svg"))),
+    ("qt", Known::Drawn(include_str!("../../../assets/signs/qt.svg"))),
     ("qv4l2", Known::Drawn(include_str!("../../../assets/signs/qv4l2.svg"))),
     ("qvidcap", Known::Drawn(include_str!("../../../assets/signs/qvidcap.svg"))),
     ("scrcpy", Known::Drawn(include_str!("../../../assets/signs/scrcpy.svg"))),
@@ -44,12 +48,17 @@ const KNOWN: [(&str, Known); 22] = [
     ("thunderbird", Known::Drawn(include_str!("../../../assets/signs/thunderbird.svg"))),
     ("tuxblox", Known::Drawn(include_str!("../../../assets/signs/tuxblox.svg"))),
     ("vim", VIM),
+    ("wofi", Known::Drawn(include_str!("../../../assets/signs/wofi.svg"))),
 ];
 
 fn known(name: &str) -> Option<&'static Known> {
     let name = name.to_lowercase();
 
     KNOWN.iter().find(|(known, _)| *known == name).map(|(_, known)| known)
+}
+
+pub fn is_drawn(name: &str) -> bool {
+    matches!(known(name), Some(Known::Drawn(_)))
 }
 
 fn sign(path: &Path) -> Option<Vec<f32>> {

@@ -764,6 +764,8 @@ pub struct ThemeConfig {
     /// Tell GTK and portal apps about light and dark.
     pub sync_apps: bool,
     pub dolphin: bool,
+    pub qt: bool,
+    pub gtk: bool,
     pub prism: bool,
     pub thunderbird: bool,
     pub programs: bool,
@@ -1116,6 +1118,8 @@ impl Default for ThemeConfig {
             scheme: String::new(),
             sync_apps: false,
             dolphin: true,
+            qt: false,
+            gtk: false,
             prism: true,
             thunderbird: true,
             programs: false,

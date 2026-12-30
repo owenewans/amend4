@@ -181,6 +181,7 @@ fn start() {
     services::greet::serve();
     services::finger::serve();
     services::looks::serve();
+    services::qt::serve();
     services::usage::serve();
 
     services::locking::prepare();

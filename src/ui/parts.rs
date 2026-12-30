@@ -956,7 +956,7 @@ pub fn app_tile(c: &Scheme, app: &str, size: f32, corner: f32, front: f32) -> Re
         return tile.align_child(Center, Center).child(icon(symbol, (size * 0.58).round(), ink));
     }
 
-    match services::app_icon(&held::<Apps>(), app) {
+    match services::app_icon(&held::<Apps>(), app).or_else(|| super::tint::drawn(app)) {
         Some(path) => super::tint::tile(c, &path, size, corner, front),
         None => stand_in_with(c, app, size, corner),
     }
@@ -968,7 +968,7 @@ pub fn app_sign(c: &Scheme, app: &str, size: f32, ink: Color) -> Rectangle {
         return boxed(size, size, icon(symbol, size, ink));
     }
 
-    match services::app_icon(&held::<Apps>(), app) {
+    match services::app_icon(&held::<Apps>(), app).or_else(|| super::tint::drawn(app)) {
         Some(path) => super::tint::sign(&path, size, ink),
         None => stand_in(c, app, size),
     }

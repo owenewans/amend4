@@ -2,8 +2,8 @@
   "name": "KeePassXC",
   "icon": "org.keepassxc.KeePassXC",
   "about": {
-    "en": "Colors of GTK, when amend4 starts it",
-    "ru": "Цвета GTK, если его запускает amend4"
+    "en": "Takes the colors of Qt 6 or GTK apps",
+    "ru": "Берёт цвета программ на Qt 6 или GTK"
   },
   "programs": [
     "keepassxc"

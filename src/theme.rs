@@ -601,6 +601,7 @@ fn export(scheme: &Scheme, mode: Mode) {
     }
 
     crate::services::dolphin::export(scheme);
+    crate::services::qt::export(scheme);
 
     let settings = Settings::read();
     let theme = settings.config.theme.clone();

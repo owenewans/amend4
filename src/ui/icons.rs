@@ -104,7 +104,6 @@ pub const LOCATION_ON: &str = "\u{f1db}";
 pub const LOCK: &str = "\u{e899}";
 pub const LOCK_OPEN_RIGHT: &str = "\u{f656}";
 pub const LOGOUT: &str = "\u{e9ba}";
-pub const MAIL: &str = "\u{e159}";
 pub const MEMORY: &str = "\u{e322}";
 pub const MEMORY_ALT: &str = "\u{f7a3}";
 pub const MIC: &str = "\u{e31d}";

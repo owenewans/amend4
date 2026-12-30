@@ -414,7 +414,18 @@ The choice is in the settings, under Desktop, for each widget and for all of the
 While the widgets are being arranged, a button on each of them switches it too.
 .SH APP THEMES
 The settings, under App themes, bring the colors of the shell into other programs.
-It is off at first, because it changes their settings: a file of the shell is added, and a line or a key points to it.
+.PP
+Qt 6 programs read the colors by themselves when
+.B QT_QPA_PLATFORMTHEME
+says so. The shell sets it, with
+.B KDE_SESSION_VERSION
+and a folder of its own in
+.BR XDG_CONFIG_DIRS ,
+for what it starts, and under Hyprland for what is started by a key too.
+Open windows change with the palette, except in programs that draw their own style.
+Nothing has to be installed, and no file of a program is changed.
+.PP
+GTK and the programs in the list are off at first, because it changes their settings: a file of the shell is added, and a line or a key points to it.
 Turning it off, for all or for one of them, takes that out and puts the old values back.
 A program that saves its settings when it ends is changed once it is closed.
 .PP

@@ -8,7 +8,7 @@ use crate::config::{Settings, write_atomically};
 use crate::paths;
 use crate::theme::{Scheme, luminance, mix};
 
-const NAME: &str = "Amend4";
+pub(super) const NAME: &str = "Amend4";
 
 fn folder() -> PathBuf {
     paths::state("theme").join("dolphin")
@@ -18,11 +18,11 @@ pub fn export(scheme: &Scheme) {
     let folder = folder();
 
     let files = [
-        (folder.join("share/color-schemes").join(format!("{NAME}.colors")), colors(scheme)),
+        (folder.join("share/color-schemes").join(format!("{NAME}.colors")), colors(scheme, true)),
         (folder.join("xdg/dolphinrc"), settings()),
         (folder.join("xdg/gwenviewrc"), format!("[UiSettings]\nColorScheme={NAME}\n")),
         (folder.join("xdg/haruna/haruna.conf"), format!("[UiSettings]\nColorScheme={NAME}\n")),
-        (folder.join("xdg/kdeglobals"), colors(scheme)),
+        (folder.join("xdg/kdeglobals"), colors(scheme, true)),
         (folder.join("style.qss"), style(scheme)),
     ];
 
@@ -75,7 +75,11 @@ fn settings() -> String {
     )
 }
 
-fn colors(c: &Scheme) -> String {
+fn numbers(color: Color) -> String {
+    format!("{},{},{}", color.red(), color.green(), color.blue())
+}
+
+pub(super) fn colors(c: &Scheme, clear: bool) -> String {
     let group = |name: &str, back: Color, other: Color, ink: Color, quiet: Color| {
         let lines = [
             ("BackgroundNormal", back),
@@ -92,7 +96,7 @@ fn colors(c: &Scheme) -> String {
             ("DecorationHover", c.primary),
         ];
 
-        let lines: String = lines.iter().map(|(key, color)| format!("{key}={}\n", color.hex())).collect();
+        let lines: String = lines.iter().map(|(key, color)| format!("{key}={}\n", numbers(*color))).collect();
 
         format!("[Colors:{name}]\n{lines}\n")
     };
@@ -107,13 +111,18 @@ fn colors(c: &Scheme) -> String {
         plain("Header", c.surface_container, c.surface_container_high),
         plain("Tooltip", c.surface_container_highest, c.surface_container_high),
         plain("Complementary", c.surface_container_low, c.surface_container),
-        group("Selection", c.primary, c.primary_container, c.on_surface, c.on_surface_variant)
-            .replacen(&c.primary.hex(), &format!("{},{},{},64", c.primary.red(), c.primary.green(), c.primary.blue()), 1),
+        if clear {
+            let chosen = numbers(c.primary);
+
+            group("Selection", c.primary, c.primary_container, c.on_surface, c.on_surface_variant).replacen(&chosen, &format!("{chosen},64"), 1)
+        } else {
+            group("Selection", c.primary, c.primary_container, c.on_primary, c.on_primary)
+        },
         format!(
             "[WM]\nactiveBackground={0}\nactiveForeground={1}\ninactiveBackground={0}\ninactiveForeground={2}\n",
-            c.surface_container.hex(),
-            c.on_surface.hex(),
-            c.on_surface_variant.hex(),
+            numbers(c.surface_container),
+            numbers(c.on_surface),
+            numbers(c.on_surface_variant),
         ),
     ]
     .concat()

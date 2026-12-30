@@ -23,9 +23,10 @@ What the branch `tv.gif` adds to amend4
 
 - **Dolphin in theme colors**<br>`amend4 files` opens it, and KDE settings stay as they are
 - **Gwenview and Haruna in theme colors**<br>Pictures and video look the same as the files
+- **Qt 6 and GTK apps in theme colors**<br>KeePassXC, Throne, LibreOffice and others, nothing has to be installed. Open Qt windows change at once
 - **Theme for Prism Launcher**<br>It is in the settings of Prism under the name Amend4
 - **Theme for Thunderbird**<br>Mail, letters, the calendar and its settings, new colors show after a restart of Thunderbird
-- **Themes for 18 more programs**<br>Firefox, Telegram, OBS, Krita, Blender, Zed, qBittorrent, KeePassXC, LibreOffice, the terminals and others. Off until you turn it on, and everything is put back when you turn it off
+- **Themes for 17 more programs**<br>Firefox, Telegram, OBS, Krita, Blender, Zed, qBittorrent, the terminals and others. Off until you turn it on, and everything is put back when you turn it off
 - **Themes of your own**<br>A folder in `~/.config/amend4/looks` with a template, and the shell fills in the colors
 - **Rules for other AIs**<br>[One file](.agents/skills/amend4-theme/SKILL.md) that explains to any assistant how to make a theme for a program
 - **A page for app themes**<br>All of these switches are in one place in the settings

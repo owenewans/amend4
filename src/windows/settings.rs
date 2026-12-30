@@ -1028,14 +1028,18 @@ fn colors(pen: Pen) -> Vec<Section> {
     ]
 }
 
-fn programs(pen: Pen, on: bool, without: &[String]) -> Vec<Part> {
+fn programs(pen: Pen, own: Vec<Part>, on: bool, without: &[String]) -> Vec<Part> {
     let looks = Looks::read();
 
-    let count = format!("{} {}", t("Programs found:", "Найдено программ:"), looks.list.len());
+    let list = || looks.list.iter().filter(|look| look.id != looks::GTK);
 
-    let mut parts = vec![pen.switched("programs", icons::STYLE, t("Color other programs too", "Красить и другие программы"), &count, on, looks::switch_all)];
+    let count = format!("{} {}", t("Programs found:", "Найдено программ:"), list().count());
 
-    for look in looks.list.iter().filter(|_| on) {
+    let mut parts = own;
+
+    parts.push(pen.switched("programs", icons::STYLE, t("Color other programs too", "Красить и другие программы"), &count, on, looks::switch_all));
+
+    for look in list().filter(|_| on) {
         let trouble = looks.broken.iter().find(|(id, _)| *id == look.id).map(|(_, trouble)| trouble.as_str());
 
         let detail = match trouble {
@@ -1061,7 +1065,22 @@ fn apps(pen: Pen) -> Vec<Section> {
     let config = &settings.config;
     let theme = &config.theme;
 
-    let restart = if theme.thunderbird { t("New colors after its restart", "Новые цвета после его перезапуска") } else { "" };
+    let looks = Looks::read();
+
+    let gtk = looks.broken.iter().find(|(id, _)| id == looks::GTK).map_or(t("LibreOffice, network connections and others", "LibreOffice, сетевые подключения и другие"), |(_, trouble)| trouble);
+
+    let own = vec![
+        pen.program("prism", "prismlauncher", "Prism Launcher", t("Choose Amend4 in its settings", "Выберите Amend4 в его настройках"), theme.prism, |on| {
+            Settings::change(|config| config.theme.prism = on);
+        }),
+        pen.program("thunderbird", "thunderbird", "Thunderbird", t("New colors after its restart", "Новые цвета после его перезапуска"), theme.thunderbird, |on| {
+            Settings::change(|config| {
+                config.theme.thunderbird = on;
+
+                thunderbird::switch(on, config.theme.mode);
+            });
+        }),
+    ];
 
     vec![
         section(t("All apps", "Все программы"), vec![
@@ -1073,21 +1092,17 @@ fn apps(pen: Pen) -> Vec<Section> {
             }),
         ]),
         section(t("Themes", "Темы"), vec![
-            pen.toggle("dolphin", icons::FOLDER, t("KDE apps in these colors", "Программы KDE в этих цветах"), theme.dolphin, |config, on| {
-                config.theme.dolphin = on;
+            pen.program("dolphin", "kde", t("KDE apps in these colors", "Программы KDE в этих цветах"), t("Dolphin, Gwenview and Haruna", "Dolphin, Gwenview и Haruna"), theme.dolphin, |on| {
+                Settings::change(|config| config.theme.dolphin = on);
             }),
-            pen.toggle("prism", icons::APPS, t("Theme for Prism Launcher", "Тема для Prism Launcher"), theme.prism, |config, on| {
-                config.theme.prism = on;
+            pen.program("qt", "qt", t("Qt 6 apps in these colors", "Программы на Qt 6 в этих цветах"), t("KeePassXC, Throne and others", "KeePassXC, Throne и другие"), theme.qt, |on| {
+                Settings::change(|config| config.theme.qt = on);
             }),
-            pen.switched("thunderbird", icons::MAIL, t("Theme for Thunderbird", "Тема для Thunderbird"), restart, theme.thunderbird, |on| {
-                Settings::change(|config| {
-                    config.theme.thunderbird = on;
-
-                    thunderbird::switch(on, config.theme.mode);
-                });
+            pen.program("gtk", "gtk", t("GTK apps in these colors", "Программы на GTK в этих цветах"), gtk, theme.gtk, |on| {
+                Settings::change(|config| config.theme.gtk = on);
             }),
         ]),
-        section(t("More programs", "Другие программы"), programs(pen, theme.programs, &theme.without)),
+        section(t("More programs", "Другие программы"), programs(pen, own, theme.programs, &theme.without)),
         section(t("Your own", "Своё"), vec![pen.line(
             icons::TERMINAL,
             t("Theme hook", "Команда при смене"),

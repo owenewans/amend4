@@ -149,7 +149,7 @@ Take the first that works:
 | --- | --- | --- |
 | GTK 3 and 4 | `amend4.css` with `@define-color`, imported from `gtk.css` | `gtk` |
 | Qt with its own style sheet | a `.qss`, given by a key or by `-stylesheet` | `qt`, `qbittorrent` |
-| Qt without one | the platform theme `gtk3`, so it follows the look for GTK | `keepassxc` |
+| Qt without one | nothing to do, the switch for Qt 6 apps brings the colors, at most a key that chooses the plain style | `keepassxc` |
 | KDE | a color scheme `.colors`, chosen in the settings of the program | `krita` |
 | Firefox and its relatives | `userChrome.css`, `userContent.css` and a line in `user.js` | `firefox` |
 | Electron and Tauri | only if it has themes of its own: a key in its JSON | `donut`, `zed` |
@@ -167,6 +167,7 @@ If a program is no part of this table, search its documentation for: theme, colo
 
 - GTK names: LibreOffice and older programs read `theme_bg_color`, `theme_fg_color`, `theme_selected_bg_color` and the `_unfocused_` ones, newer ones `window_bg_color`, `accent_bg_color` and so on. Define both.
 - `userChrome.css` is only read with `toolkit.legacyUserProfileCustomizations.stylesheets`, and only after a restart. Pages of Firefox itself need `userContent.css` with `@-moz-document`.
+- Qt reads the colors of KDE only as `r,g,b`, `#rrggbb` and a fourth number are skipped without a word. See `src/services/qt.rs`.
 - A `.qss` that sets a background for `QWidget` also paints icons, previews and videos. Name the widgets.
 - KeePassXC and Throne ignore `-stylesheet`.
 - OBS wants an `id` in the theme, and `user.ini` holds the id and not the name of the file.

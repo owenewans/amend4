@@ -46,6 +46,7 @@ pub mod polkit;
 pub mod portal;
 pub mod prism;
 pub mod processes;
+pub mod qt;
 pub mod root;
 pub mod scenery;
 pub mod screens;
@@ -299,6 +300,8 @@ pub fn start(command: &str) {
     let mut shell = Command::new("sh");
 
     shell.arg("-c").arg(dolphin::dressed(command).as_ref()).process_group(0);
+
+    qt::dress(&mut shell);
 
     // the trust Jay has in the shell is not meant for what it starts
     if let Some(open) = env::var("WAYLAND_DISPLAY").ok().as_deref().and_then(|display| display.strip_suffix(windows::TRUSTED)) {

@@ -409,6 +409,18 @@ fn hyprland_command(old: &str, lua: &str) -> String {
     format!("[ \"$(hyprctl dispatch {old})\" = ok ] || hyprctl dispatch {}", quote(lua))
 }
 
+pub fn set_variable(name: &str, value: &str) {
+    if compositor() == Compositor::Hyprland {
+        amane::spawn(&variable_command(name, value));
+    }
+}
+
+fn variable_command(name: &str, value: &str) -> String {
+    let lua = format!("hl.env({}, {})", Value::from(name), Value::from(value));
+
+    format!("[ \"$(hyprctl keyword env {})\" = ok ] || hyprctl eval {}", quote(&format!("{name},{value}")), quote(&lua))
+}
+
 /// Tells Hyprland to leave the windows of the shell alone. They move by themselves, and its own
 /// animation on top of that makes them jump. Older and newer versions want it in other words.
 fn still_layers() -> String {
@@ -457,6 +469,14 @@ mod tests {
 
         assert!(command.starts_with("[ \"$(hyprctl keyword layerrule 'no_anim on, match:namespace ^amend4-.*$')\" = ok ] || "));
         assert!(command.ends_with("hyprctl eval 'hl.layer_rule({ name = \"amend4\", match = { namespace = \"^amend4-.*$\" }, no_anim = true })'"));
+    }
+
+    #[test]
+    fn hyprland_gives_a_variable_to_what_it_starts() {
+        assert_eq!(
+            variable_command("A", "/it's:/b"),
+            r#"[ "$(hyprctl keyword env 'A,/it'\''s:/b')" = ok ] || hyprctl eval 'hl.env("A", "/it'\''s:/b")'"#
+        );
     }
 
     #[test]

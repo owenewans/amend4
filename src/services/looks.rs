@@ -13,11 +13,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::held::shared;
-use super::{find, greet, ini};
+use super::{find, greet, ini, qt};
 use crate::config::{Mode, Settings, write_atomically, write_privately};
 use crate::i18n;
 use crate::paths;
 use crate::theme::{Scheme, mix, terminal_colors};
+
+pub const GTK: &str = "gtk";
 
 const KEPT: &str = "looks.json";
 const OWN: &str = "looks";
@@ -399,16 +401,17 @@ pub fn serve() {
     });
 }
 
-fn wanted() -> (bool, Vec<String>) {
+fn wanted() -> (bool, bool, Vec<String>) {
     let settings = Settings::read();
+    let theme = &settings.config.theme;
 
-    (settings.config.theme.programs, settings.config.theme.without.clone())
+    (theme.gtk, theme.programs, theme.without.clone())
 }
 
 pub fn dressed(name: &str, program: &str, rest: &str) -> Option<String> {
     match name {
         "keepassxc" | "throne" => {
-            let is_on = paths::settings("gtk-3.0/amend4.css").is_file();
+            let is_on = !qt::is_on() && paths::settings("gtk-3.0/amend4.css").is_file();
 
             is_on.then(|| format!("QT_QPA_PLATFORMTHEME=gtk3 exec {program} {rest}"))
         }
@@ -448,7 +451,7 @@ fn apply(colors: Option<(Scheme, Mode)>) {
         return;
     };
 
-    let (programs, without) = wanted();
+    let (gtk, programs, without) = wanted();
 
     let paint = Paint { scheme, mode: *mode, home: Path::new("") };
 
@@ -464,7 +467,7 @@ fn apply(colors: Option<(Scheme, Mode)>) {
     let mut here = Vec::new();
 
     for look in list {
-        let on = programs && !without.contains(&look.id);
+        let on = if look.id == GTK { gtk } else { programs && !without.contains(&look.id) };
 
         if on && !look.is_here() {
             continue;

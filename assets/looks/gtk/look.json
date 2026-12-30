@@ -1,9 +1,9 @@
 {
   "name": "GTK",
-  "icon": "org.gtk.Demo4",
+  "icon": "gtk",
   "about": {
-    "en": "LibreOffice, network connections, Throne and others",
-    "ru": "LibreOffice, сетевые подключения, Throne и другие"
+    "en": "LibreOffice, network connections and others",
+    "ru": "LibreOffice, сетевые подключения и другие"
   },
   "programs": [],
   "homes": [

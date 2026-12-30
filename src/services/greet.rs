@@ -608,6 +608,8 @@ fn dressed(config: &Config, wallpaper: String, picture: String) -> Config {
     dressed.theme.hook.clear();
     dressed.theme.sync_apps = false;
     dressed.theme.dolphin = false;
+    dressed.theme.qt = false;
+    dressed.theme.gtk = false;
     dressed.theme.prism = false;
     dressed.theme.thunderbird = false;
 

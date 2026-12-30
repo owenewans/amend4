@@ -82,6 +82,10 @@ pub fn accent(c: &Scheme, front: f32) -> (Color, Color) {
     (mix(c.primary_container, c.primary, front), ink)
 }
 
+pub fn drawn(app: &str) -> Option<PathBuf> {
+    flat::is_drawn(app).then(|| PathBuf::from(format!("{app}.svg")))
+}
+
 /// The icon as a tile. Whatever it stands on, they are all of one size and one shape.
 pub fn tile(c: &Scheme, path: &Path, size: f32, corner: f32, front: f32) -> Rectangle {
     let place = Rectangle::new().width(size).height(size).radius(corner);
@@ -166,6 +170,8 @@ fn make(path: &Path, look: Look) -> Option<(PathBuf, bool)> {
     let flat = match look {
         Look::Tile(ink) => flat::draw(path, ink, flat::TILE),
         Look::Sign(ink, true) => flat::draw(path, ink, 1.0),
+        Look::Own(dark) if !path.is_file() => flat::draw(path, if dark { [255; 3] } else { [0; 3] }, flat::TILE),
+        Look::Sign(ink, false) if !path.is_file() => flat::draw(path, ink, 1.0),
         _ => None,
     };
 
