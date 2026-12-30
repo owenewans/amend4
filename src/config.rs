@@ -797,6 +797,7 @@ pub struct Notify {
     pub quiet: bool,
     pub side: Side,
     pub sound: Sound,
+    pub drives: bool,
 }
 
 /// Screenshots and recordings.
@@ -1058,7 +1059,7 @@ impl Default for Wallpaper {
 
 impl Default for Notify {
     fn default() -> Self {
-        Self { seconds: 5, quiet: false, side: Side::Right, sound: Sound::default() }
+        Self { seconds: 5, quiet: false, side: Side::Right, sound: Sound::default(), drives: true }
     }
 }
 

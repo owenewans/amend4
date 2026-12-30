@@ -145,6 +145,7 @@ fn start() {
     services::movie::serve();
     services::portal::serve();
     services::updates::serve();
+    services::drives::serve();
 
     services::locking::prepare();
     services::locking::watch();

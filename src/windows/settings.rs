@@ -2157,6 +2157,9 @@ fn notifications(pen: Pen) -> Vec<Section> {
                 // to hear what it is
                 sound::play(chosen);
             }),
+            pen.toggle("settings drives", icons::USB, t("USB sticks and drives", "Флешки и USB-диски"), notifications.drives, |config, on| {
+                config.notifications.drives = on;
+            }),
             pen.pick(
                 "side",
                 icons::NOTIFICATIONS_ACTIVE,

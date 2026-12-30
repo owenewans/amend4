@@ -11,6 +11,7 @@ pub mod clock;
 pub mod codes;
 pub mod devices;
 pub mod dolphin;
+pub mod drives;
 pub mod emoji;
 pub mod files;
 pub mod filling;
