@@ -253,13 +253,6 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
 
     let inside = side - 24.0;
 
-    // each page keeps its colour, so it is found before its name is read
-    let colors = [
-        (c.primary_container, c.on_primary_container),
-        (c.tertiary_container, c.on_tertiary_container),
-        (c.secondary_container, c.on_secondary_container),
-    ];
-
     let mut parts: Items = vec![Box::new(ui::space(1.0, 16.0))];
 
     if !narrow {
@@ -274,7 +267,7 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
     let mut index = 0;
 
     for count in GROUPS {
-        let rows = PAGES[index..index + count].iter().enumerate().map(|(place, (known, symbol, english, russian))| {
+        let rows = PAGES[index..index + count].iter().map(|(known, symbol, english, russian)| {
             let known = *known;
 
             let id = format!("settings {known:?}");
@@ -283,15 +276,13 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
 
             let part = glide(format!("{id} chosen"), if chosen { 1.0 } else { 0.0 }, QUICK);
 
-            let (fill, ink) = colors[(index + place) % colors.len()];
-
             let badge = Rectangle::new()
                 .width(BADGE)
                 .height(BADGE)
                 .radius(Full)
-                .fill(mix(fill, c.primary, part))
+                .fill(mix(c.primary_container, c.primary, part))
                 .align_child(Center, Center)
-                .child(icon(symbol, 20.0, mix(ink, c.on_primary, part)));
+                .child(icon(symbol, 20.0, mix(c.on_primary_container, c.on_primary, part)));
 
             let mut row: Items = vec![Box::new(badge)];
 

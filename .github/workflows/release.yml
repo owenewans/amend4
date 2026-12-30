@@ -67,6 +67,4 @@ jobs:
           chmod 755 ready/amend4
           mv ready/amend4 amend4-x86_64
           sha256sum amend4-x86_64 > amend4-x86_64.sha256
-          kind=--prerelease
-          if git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT"; then kind=--latest; fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "$kind" amend4-x86_64 amend4-x86_64.sha256
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --latest amend4-x86_64 amend4-x86_64.sha256
