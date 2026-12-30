@@ -2,7 +2,7 @@
 //! the pictures. niri makes those itself, and hands them out the way GNOME does.
 
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
@@ -19,6 +19,8 @@ use super::share::{self, Ask, Source};
 use super::windows::{Compositor, Window, Windows, compositor, text};
 use super::socket::{self, Sway};
 use super::{quote, sharing};
+use crate::config::{Mode, Settings};
+use crate::paths;
 
 pub const NAME: &str = "org.freedesktop.impl.portal.desktop.amend4";
 
@@ -26,6 +28,7 @@ pub const NAME: &str = "org.freedesktop.impl.portal.desktop.amend4";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 
 const CAST: &str = "org.freedesktop.impl.portal.ScreenCast";
+const SETTINGS: &str = "org.freedesktop.impl.portal.Settings";
 const SESSION: &str = "org.freedesktop.impl.portal.Session";
 const REQUEST: &str = "org.freedesktop.impl.portal.Request";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -82,6 +85,12 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static NEWS: Condvar = Condvar::new();
 
+/// Light or dark and the accent, for GTK, Qt and browsers.
+const APPEARANCE: &str = "org.freedesktop.appearance";
+
+/// Where the ones who asked for the appearance hear of a change.
+static BUS: OnceLock<Connection> = OnceLock::new();
+
 fn change<T>(act: impl FnOnce(&mut State) -> T) -> T {
     let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -117,6 +126,8 @@ fn listen() -> zbus::Result<()> {
 
     // the shell before this one may still hold it for a moment
     connection.request_name_with_flags(NAME, RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement)?;
+
+    let _ = BUS.set(connection.clone());
 
     {
         let connection = connection.clone();
@@ -188,6 +199,20 @@ fn called(connection: &Connection, message: &Message) {
                 return;
             }
         }
+        (SETTINGS, "ReadAll") => {
+            if let Ok(names) = body.deserialize::<Vec<String>>() {
+                let all: HashMap<&str, Results> = asked_for(&names).then(|| (APPEARANCE, appearance())).into_iter().collect();
+
+                return answer(connection, &header, (all,));
+            }
+        }
+        (SETTINGS, "Read") => {
+            if let Ok((APPEARANCE, key)) = body.deserialize::<(&str, &str)>()
+                && let Some(value) = appearance().remove(key)
+            {
+                return answer(connection, &header, (value,));
+            }
+        }
         (SESSION, "Close") => {
             let cast = change(|state| state.sessions.remove(path)).and_then(|session| session.cast);
 
@@ -246,7 +271,52 @@ fn properties(interface: &str) -> Results {
         ]
         .into(),
         SESSION | REQUEST => [("version", Value::from(1u32))].into(),
+        SETTINGS => [("version", Value::from(2u32))].into(),
         _ => Results::new(),
+    }
+}
+
+/// Whether one of these names, which may end in a star, means the appearance. None at all mean everything.
+fn asked_for(names: &[String]) -> bool {
+    names.is_empty()
+        || names.iter().any(|name| match name.strip_suffix('*') {
+            Some(start) => APPEARANCE.starts_with(start),
+            None => name.is_empty() || name == APPEARANCE,
+        })
+}
+
+fn appearance() -> Results {
+    let scheme: u32 = match Settings::read().config.theme.mode {
+        Mode::Dark => 1,
+        Mode::Light => 2,
+    };
+
+    let mut results = Results::from([("color-scheme", Value::from(scheme)), ("contrast", Value::from(0u32))]);
+
+    let colors = fs::read_to_string(paths::state("theme/colors.json")).unwrap_or_default();
+    let colors: Json = serde_json::from_str(&colors).unwrap_or_default();
+
+    if let Some(accent) = colors["primary"].as_str().and_then(accent) {
+        results.insert("accent-color", Value::from(accent));
+    }
+
+    results
+}
+
+fn accent(hex: &str) -> Option<(f64, f64, f64)> {
+    let number = u32::from_str_radix(hex.strip_prefix('#')?, 16).ok()?;
+
+    let part = |shift: u32| f64::from(number >> shift & 0xff) / 255.0;
+
+    Some((part(16), part(8), part(0)))
+}
+
+/// Tells everybody that the colours have changed.
+pub fn recolored() {
+    if let Some(bus) = BUS.get() {
+        for (key, value) in appearance() {
+            let _ = bus.emit_signal(None::<BusName>, PATH, SETTINGS, "SettingChanged", &(APPEARANCE, key, value));
+        }
     }
 }
 
@@ -824,6 +894,17 @@ mod tests {
 
         assert_eq!(names["0x55aa"], "7");
         assert_eq!(names["0x66bb"], "9");
+    }
+
+    #[test]
+    fn the_appearance_is_found_by_its_name() {
+        let names = |names: &[&str]| asked_for(&names.iter().map(ToString::to_string).collect::<Vec<_>>());
+
+        assert!(names(&[]) && names(&[""]) && names(&["org.freedesktop.*"]) && names(&["org.gnome.x", APPEARANCE]));
+        assert!(!names(&["org.gnome.*"]) && !names(&["org.freedesktop.appearance.more"]));
+
+        assert_eq!(accent("#ff0033"), Some((1.0, 0.0, 0.2)));
+        assert_eq!(accent("red"), None);
     }
 
     #[test]

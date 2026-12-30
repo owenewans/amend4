@@ -259,6 +259,15 @@ org.freedesktop.impl.portal.ScreenCast=amend4
 .fi
 .RE
 .PP
+The shell can also tell GTK, Qt and browsers whether the colors are dark or light, and which accent they have.
+This needs one more line there, and then those programs get no other settings through the portal:
+.PP
+.RS
+.nf
+org.freedesktop.impl.portal.Settings=amend4
+.fi
+.RE
+.PP
 Sway and Mango use xdg\-desktop\-portal\-wlr, and
 .I ~/.config/xdg\-desktop\-portal\-wlr/config
 gets

@@ -586,6 +586,8 @@ fn export(scheme: &Scheme, mode: Mode) {
         save(name, &text);
     }
 
+    crate::services::portal::recolored();
+
     let settings = Settings::read();
     let theme = settings.config.theme.clone();
 
