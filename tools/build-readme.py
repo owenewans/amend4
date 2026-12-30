@@ -9,7 +9,7 @@ from pathlib import Path
 LISTS = {
     "": (
         "To do",
-        ["Everything here in main"],
+        ["Everything here in main", "Builds uploaded to GitHub"],
         "Done",
         [
             "Root password asked by the shell",
@@ -22,7 +22,7 @@ LISTS = {
     ),
     "-ru": (
         "В планах",
-        ["Всё это в main"],
+        ["Всё это в main", "Загрузка билдов на GitHub"],
         "Готово",
         [
             "Пароль root спрашивает shell",
