@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use amane::Service;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use serde_json::Value;
 
 use super::held::shared;
 use super::notify::Note;
@@ -17,6 +18,7 @@ use crate::i18n::t;
 use crate::{paths, restart};
 
 const REPOSITORY: &str = "https://github.com/owenewans/amend4";
+const RELEASE: &str = "https://api.github.com/repos/owenewans/amend4/releases/tags/";
 const MAIN: &str = "main";
 
 const COMMIT: &str = env!("AMEND4_COMMIT");
@@ -24,9 +26,10 @@ const BRANCH: &str = env!("AMEND4_BRANCH");
 const CHANGED: bool = !env!("AMEND4_CHANGED").is_empty();
 
 const REST: Duration = Duration::from_secs(60);
-const FIRST: Duration = Duration::from_secs(120);
-const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-const SOON: Duration = Duration::from_secs(15 * 60);
+const FIRST: Duration = Duration::from_secs(1);
+const EVERY: Duration = Duration::from_secs(30 * 60);
+const SOON: Duration = Duration::from_secs(5 * 60);
+const RECENT: Duration = Duration::from_secs(5 * 60);
 const SHOWN: usize = 5;
 const FRESH: Duration = Duration::from_secs(60 * 60);
 
@@ -61,6 +64,7 @@ pub struct Updates {
     tip: String,
     release: String,
     seen: Option<SystemTime>,
+    looked: Option<SystemTime>,
     news: Vec<String>,
     told: String,
     done: String,
@@ -179,6 +183,21 @@ pub fn check() {
     });
 }
 
+pub fn refresh() {
+    let updates = Updates::read();
+
+    let is_settled = matches!(updates.step, Step::NeedsRoot | Step::Installed);
+    let is_recent = updates.looked.is_some_and(|looked| is_within(looked, RECENT));
+
+    drop(updates);
+
+    if is_settled || is_recent || packaged() || Settings::read().config.updates.mode == UpdateMode::Off {
+        return;
+    }
+
+    check();
+}
+
 pub fn update() {
     std::thread::spawn(|| {
         let Ok(_busy) = BUSY.try_lock() else {
@@ -220,7 +239,7 @@ fn by_itself(mode: UpdateMode) -> Duration {
     let known = Updates::read();
     let is_done = known.done == known.tip;
     let is_told = known.told == known.tip;
-    let is_fresh = known.seen.and_then(|seen| seen.elapsed().ok()).is_some_and(|passed| passed < FRESH);
+    let is_fresh = known.seen.is_some_and(|seen| is_within(seen, FRESH));
     let (tip, release) = (known.tip.clone(), known.release.clone());
 
     drop(known);
@@ -238,12 +257,32 @@ fn by_itself(mode: UpdateMode) -> Duration {
                 tell();
             }
         }
-        Step::Newer(_) | Step::Switch if !is_told => tell(),
+        Step::Newer(_) | Step::Switch if !is_told => {
+            if is_fresh && !release.is_empty() && !is_out(&release) {
+                return SOON;
+            }
+
+            tell();
+        }
         Step::Failed(_) => return SOON,
         _ => {}
     }
 
     EVERY
+}
+
+fn is_within(since: SystemTime, time: Duration) -> bool {
+    since.elapsed().is_ok_and(|passed| passed < time)
+}
+
+fn is_out(release: &str) -> bool {
+    web::json(&format!("{RELEASE}{}", web::encode(release))).is_some_and(|release| has_program(&release))
+}
+
+fn has_program(release: &Value) -> bool {
+    let wanted = format!("amend4-{}", std::env::consts::ARCH);
+
+    release["assets"].as_array().is_some_and(|files| files.iter().any(|file| file["name"] == wanted.as_str()))
 }
 
 fn starts(program: &Path, tip: &str) -> bool {
@@ -316,6 +355,8 @@ fn look() -> Step {
     let found = find(&place(), &Running { commit: COMMIT, branch: own_branch() }, &branch());
 
     let mut updates = Updates::write();
+
+    updates.looked = found.is_ok().then(SystemTime::now);
 
     updates.step = match found {
         Ok(found) => {
@@ -566,6 +607,7 @@ fn install(place: &Place) -> Result<Step, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn at(folder: &Path, words: &[&str]) -> String {
         run(Command::new("git")
@@ -592,6 +634,17 @@ mod tests {
 
         for name in ["v0.2.0", "build-tv.gif", "djAuMg==", "MC4yLjA=", ""] {
             assert_eq!(number(name), None);
+        }
+    }
+
+    #[test]
+    fn a_release_without_the_program_is_not_out_yet() {
+        let own = format!("amend4-{}", std::env::consts::ARCH);
+
+        assert!(has_program(&json!({ "assets": [{ "name": "installed-main" }, { "name": own }] })));
+
+        for release in [json!({ "assets": [{ "name": format!("{own}.sha256") }] }), json!({ "assets": [] }), json!({ "message": "Not Found" })] {
+            assert!(!has_program(&release), "{release}");
         }
     }
 

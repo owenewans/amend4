@@ -4,7 +4,7 @@ use super::toasts::is_here;
 use super::{bar, dock};
 use crate::i18n::t;
 use crate::services::counting::{self, Counting};
-use crate::services::updates;
+use crate::services::updates::{self, Step, Updates};
 use crate::services::welcome::{self, Reason, Welcome};
 use crate::theme::{Scheme, Theme};
 use crate::ui::shapes::Form;
@@ -87,10 +87,14 @@ fn greeting(c: &Scheme, reason: Reason) -> Row {
             String::from(t("The gear on the bar opens the settings: colors, widgets, app themes.", "Шестерёнка на панели открывает настройки: цвета, виджеты, темы программ.")),
         ),
         (Reason::Updated, "") => (t("amend4 is updated", "amend4 обновлён"), String::from(t("Good to see you again.", "Рады видеть вас снова."))),
-        (Reason::Updated, release) => (
-            t("amend4 is updated", "amend4 обновлён"),
-            format!("{}\u{a0}{release}.", t("Good to see you again. Now it is version", "Рады видеть вас снова. Теперь это\u{a0}версия")),
-        ),
+        (Reason::Updated, release) => {
+            let last = if Updates::read().step == Step::Latest { t(", the latest one", ", последняя") } else { "" };
+
+            (
+                t("amend4 is updated", "amend4 обновлён"),
+                format!("{}\u{a0}{release}{last}.", t("Good to see you again. Now it is version", "Рады видеть вас снова. Теперь это\u{a0}версия")),
+            )
+        }
     };
 
     let badge = ui::badge(icons::CELEBRATION, Form::Cookie(9), BADGE, c.primary_container, c.on_primary_container);

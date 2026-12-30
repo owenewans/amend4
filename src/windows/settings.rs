@@ -189,6 +189,8 @@ pub fn open() {
     std::thread::spawn(openers::refresh);
     std::thread::spawn(counting::refresh);
 
+    updates::refresh();
+
     open_window(NAME, view);
 }
 
@@ -365,7 +367,11 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
                 match known {
                     Page::Capture => drop(std::thread::spawn(sharing::refresh)),
                     Page::Openers => drop(std::thread::spawn(openers::refresh)),
-                    Page::General => drop(std::thread::spawn(counting::refresh)),
+                    Page::General => {
+                        std::thread::spawn(counting::refresh);
+
+                        updates::refresh();
+                    }
                     _ => {}
                 }
 
