@@ -358,15 +358,18 @@ Programs that need a terminal are only offered when
 .B xdg-terminal-exec
 is installed.
 .SH UPDATES
-Every six hours the shell looks for a newer version. The settings, under General, say what happens then:
+Every six hours the shell looks for a newer release. The settings, under General, say what happens then:
 nothing, a notification, or the update itself. There the branch is chosen too. Without a choice it is the one the shell was built from.
 .PP
 What changed is looked up with
 .BR git (1)
 in
 .IR ~/.cache/amend4/source .
-GitHub builds every version for x86-64, and the shell downloads that.
-Where there is none, or it does not run here, the shell builds the source itself with
+The newest release of the branch counts, and in a branch without releases its last commit.
+The name of a release is its version in
+.BR base64 (1).
+GitHub builds every release for x86-64, and the shell downloads that.
+Where there is no build, or it does not run here, the shell builds the source itself with
 .BR cargo (1)
 at the lowest priority, which takes minutes and about a gigabyte. No other copy of the source is touched.
 A version that does not build or start is not installed. Where the program belongs to root, the password is asked for once it is built.

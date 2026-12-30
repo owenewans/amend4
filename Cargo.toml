@@ -8,6 +8,7 @@ description = "Material desktop shell for Wayland, built on Amane"
 
 [dependencies]
 aes = "0.9"
+base64 = "0.23"
 # with changes of our own, see vendor/amane/readme.md
 amane = { path = "vendor/amane" }
 cbc = { version = "0.2", features = ["alloc"] }

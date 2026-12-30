@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use amane::Service;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 
 use super::held::shared;
 use super::notify::Note;
@@ -25,7 +27,7 @@ const REST: Duration = Duration::from_secs(60);
 const FIRST: Duration = Duration::from_secs(120);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const SOON: Duration = Duration::from_secs(15 * 60);
-const FRESH: u64 = 60 * 60;
+const FRESH: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Step {
@@ -48,6 +50,8 @@ pub struct Updates {
     pub step: Step,
     pub branches: Vec<String>,
     tip: String,
+    release: String,
+    seen: Option<SystemTime>,
     news: Vec<String>,
     told: String,
     done: String,
@@ -81,13 +85,14 @@ struct Found {
     step: Step,
     branches: Vec<String>,
     tip: String,
+    release: String,
     news: Vec<String>,
 }
 
 static BUSY: Mutex<()> = Mutex::new(());
 
 pub fn version() -> String {
-    let number = env!("CARGO_PKG_VERSION");
+    let number = env!("AMEND4_VERSION");
 
     if COMMIT.is_empty() {
         return String::from(number);
@@ -199,14 +204,15 @@ fn by_itself(mode: UpdateMode) -> Duration {
     let known = Updates::read();
     let is_done = known.done == known.tip;
     let is_told = known.told == known.tip;
-    let tip = known.tip.clone();
+    let is_fresh = known.seen.and_then(|seen| seen.elapsed().ok()).is_some_and(|passed| passed < FRESH);
+    let (tip, release) = (known.tip.clone(), known.release.clone());
 
     drop(known);
 
     match step {
         Step::Newer(_) | Step::Switch if mode == UpdateMode::Install && !CHANGED => {
             if !is_done {
-                if !load(&place(), &tip) && is_fresh(&place(), &tip) {
+                if is_fresh && !release.is_empty() && !load(&place(), &tip, &release) {
                     set(step);
 
                     return SOON;
@@ -224,34 +230,29 @@ fn by_itself(mode: UpdateMode) -> Duration {
     EVERY
 }
 
-fn is_fresh(place: &Place, tip: &str) -> bool {
-    let made = git(place, &["log", "-1", "--format=%ct", tip]).ok().and_then(|time| time.parse().ok()).unwrap_or(0);
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |time| time.as_secs());
-
-    now.saturating_sub(made) < FRESH
-}
-
-fn starts(program: &Path, tip: &str, branch: &str) -> bool {
+fn starts(program: &Path, tip: &str) -> bool {
     let short = &tip[..tip.len().min(7)];
 
-    run(Command::new(program).arg("--version")).is_ok_and(|answer| answer.starts_with("amend4 ") && answer.ends_with(&format!("({branch} {short})")))
+    run(Command::new(program).arg("--version")).is_ok_and(|answer| answer.starts_with("amend4 ") && answer.ends_with(&format!(" {short})")))
 }
 
-fn load(place: &Place, tip: &str) -> bool {
-    let branch = branch();
-
-    if starts(&place.ready, tip, &branch) {
+fn load(place: &Place, tip: &str, release: &str) -> bool {
+    if starts(&place.ready, tip) {
         return true;
+    }
+
+    if release.is_empty() {
+        return false;
     }
 
     set(Step::Loading);
 
     let arch = std::env::consts::ARCH;
-    let address = format!("{}/releases/download/build-{}/amend4-{arch}-{tip}", place.repository, branch);
+    let address = format!("{}/releases/download/{}/amend4-{arch}", place.repository, web::encode(release));
 
     web::download(&address, &place.ready, web::LONG)
         && fs::set_permissions(&place.ready, fs::Permissions::from_mode(0o755)).is_ok()
-        && starts(&place.ready, tip, &branch)
+        && starts(&place.ready, tip)
 }
 
 fn tell() {
@@ -307,7 +308,12 @@ fn look() -> Step {
 
             let is_installed = !found.tip.is_empty() && updates.installed == found.tip;
 
+            if updates.tip != found.tip {
+                updates.seen = Some(SystemTime::now());
+            }
+
             updates.tip = found.tip;
+            updates.release = found.release;
 
             if is_installed { Step::Installed } else { found.step }
         }
@@ -318,16 +324,19 @@ fn look() -> Step {
 }
 
 fn make() {
-    let tip = Updates::read().tip.clone();
+    let updates = Updates::read();
+    let (tip, release) = (updates.tip.clone(), updates.release.clone());
+
+    drop(updates);
 
     let place = place();
 
-    let ready = if load(&place, &tip) {
+    let ready = if load(&place, &tip, &release) {
         Ok(())
     } else {
         set(Step::Building);
 
-        build(&place, &tip, &branch())
+        build(&place, &tip, &branch(), &release)
     };
 
     let step = match ready.and_then(|()| install(&place)) {
@@ -373,12 +382,20 @@ fn git(place: &Place, words: &[&str]) -> Result<String, String> {
         .env_remove("GIT_INDEX_FILE"))
 }
 
+fn number(release: &str) -> Option<[u32; 3]> {
+    let name = String::from_utf8(STANDARD.decode(release).ok()?).ok()?;
+
+    let parts: Vec<u32> = name.strip_prefix('v')?.split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+
+    parts.try_into().ok()
+}
+
 fn find(place: &Place, running: &Running, branch: &str) -> Result<Found, String> {
     fs::create_dir_all(&place.source).map_err(|error| error.to_string())?;
 
     git(place, &["init", "-q"])?;
     git(place, &["config", "remote.origin.url", &place.repository])?;
-    git(place, &["fetch", "-q", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"])?;
+    git(place, &["fetch", "-q", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"])?;
 
     let branches: Vec<String> = git(place, &["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin"])?
         .lines()
@@ -389,10 +406,20 @@ fn find(place: &Place, running: &Running, branch: &str) -> Result<Found, String>
     if !branches.iter().any(|known| known == branch) {
         let step = Step::Failed(format!("{} {branch}", t("There is no branch", "Нет ветки")));
 
-        return Ok(Found { step, branches, tip: String::new(), news: Vec::new() });
+        return Ok(Found { step, branches, tip: String::new(), release: String::new(), news: Vec::new() });
     }
 
-    let tip = git(place, &["rev-parse", "--verify", &format!("refs/remotes/origin/{branch}")])?;
+    let head = format!("refs/remotes/origin/{branch}");
+
+    let release = git(place, &["tag", "--merged", &head])?
+        .lines()
+        .filter_map(|name| Some((number(name)?, String::from(name))))
+        .max()
+        .map_or_else(String::new, |(_, name)| name);
+
+    let wanted = if release.is_empty() { head } else { format!("refs/tags/{release}^{{commit}}") };
+
+    let tip = git(place, &["rev-parse", "--verify", &wanted])?;
 
     let commit = running.commit;
 
@@ -416,14 +443,14 @@ fn find(place: &Place, running: &Running, branch: &str) -> Result<Found, String>
 
     let news = git(place, &["log", "-3", "--format=%s", &range])?.lines().map(String::from).collect();
 
-    Ok(Found { step, branches, tip, news })
+    Ok(Found { step, branches, tip, release, news })
 }
 
 fn built(place: &Place) -> PathBuf {
     place.source.join("target/release/amend4")
 }
 
-fn build(place: &Place, tip: &str, branch: &str) -> Result<(), String> {
+fn build(place: &Place, tip: &str, branch: &str, release: &str) -> Result<(), String> {
     git(place, &["checkout", "-q", "--force", "--detach", tip])?;
 
     let cargo = program("cargo")?;
@@ -434,6 +461,8 @@ fn build(place: &Place, tip: &str, branch: &str) -> Result<(), String> {
 
     let jobs = std::thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2));
 
+    let version = number(release).map_or_else(String::new, |[major, minor, patch]| format!("{major}.{minor}.{patch}"));
+
     run(Command::new("nice")
         .args(["-n", "19"])
         .arg(&cargo)
@@ -441,6 +470,7 @@ fn build(place: &Place, tip: &str, branch: &str) -> Result<(), String> {
         .current_dir(&place.source)
         .env("PATH", std::env::join_paths(folders).map_err(|error| error.to_string())?)
         .env("CARGO_TARGET_DIR", place.source.join("target"))
+        .env("AMEND4_VERSION", version)
         .env("AMEND4_BRANCH", branch))?;
 
     let answer = run(Command::new(built(place)).arg("--version"))?;
@@ -510,6 +540,17 @@ mod tests {
     }
 
     #[test]
+    fn a_release_is_named_by_its_version() {
+        assert_eq!(number("djAuMi4w"), Some([0, 2, 0]));
+        assert_eq!(number("djEuMTIuMw=="), Some([1, 12, 3]));
+        assert!(number("djAuMTAuMA==") > number("djAuOS4w"));
+
+        for name in ["v0.2.0", "build-tv.gif", "djAuMg==", "MC4yLjA=", ""] {
+            assert_eq!(number(name), None);
+        }
+    }
+
+    #[test]
     #[ignore = "needs git and cargo"]
     fn a_newer_version_is_found_built_and_put_in_place() {
         let root = std::env::temp_dir().join(format!("amend4-updates-{}", std::process::id()));
@@ -558,13 +599,24 @@ mod tests {
         assert_eq!(found.branches, ["broken", "main", "tv.gif"]);
         assert_eq!(found.news, ["amend4 other", "amend4 new"]);
 
-        build(&place, &found.tip, "tv.gif").unwrap();
+        assert_eq!(found.release, "");
+
+        at(&origin, &["tag", "djAuOS4w", &old]);
+        at(&origin, &["tag", "djAuMTAuMA==", &new]);
+        at(&origin, &["tag", "something", &other]);
+
+        let released = find(&place, &Running { commit: &old, branch: "tv.gif" }, "tv.gif").unwrap();
+
+        assert_eq!((released.step, released.tip, released.release.as_str()), (Step::Newer(1), new, "djAuMTAuMA=="));
+        assert_eq!(step(&other, "tv.gif", "tv.gif"), Step::Latest);
+
+        build(&place, &found.tip, "tv.gif", "").unwrap();
 
         assert_eq!(install(&place), Ok(Step::Installed));
         assert_eq!(run(&mut Command::new(&place.program)), Ok(String::from("amend4 other")));
         assert_eq!(fs::read_to_string(&place.previous).unwrap(), "before");
 
-        assert!(build(&place, &broken, "broken").is_err());
+        assert!(build(&place, &broken, "broken", "").is_err());
 
         fs::set_permissions(root.join("bin"), fs::Permissions::from_mode(0o555)).unwrap();
 

@@ -1,0 +1,72 @@
+name: release
+
+on:
+  push:
+    tags: ["dj*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PACKAGES: pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libpulse-dev
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $PACKAGES
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      DEFAULT: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: |
+          name=$(printf '%s' "$GITHUB_REF_NAME" | base64 -d)
+          printf '%s\n' "$name" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+'
+          branches=$(git for-each-ref --contains "$GITHUB_SHA" --format='%(refname:lstrip=3)' refs/remotes/origin | grep -vx HEAD)
+          branch=$(printf '%s\n' "$branches" | grep -vxF "$DEFAULT" | head -n 1 || true)
+          echo "AMEND4_VERSION=${name#v}" >> "$GITHUB_ENV"
+          echo "AMEND4_BRANCH=${branch:-$DEFAULT}" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $PACKAGES
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - run: test "$(./target/release/amend4 --version)" = "amend4 $AMEND4_VERSION ($AMEND4_BRANCH ${GITHUB_SHA::7})"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: amend4-x86_64
+          path: target/release/amend4
+          retention-days: 1
+
+  publish:
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEFAULT: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: amend4-x86_64
+          path: ready
+      - run: |
+          last=$(git describe --tags --abbrev=0 --match 'dj*' "$GITHUB_SHA^" 2> /dev/null || echo "origin/$DEFAULT")
+          git log --no-merges --format='- %s' "$last..$GITHUB_SHA" > notes.md
+          chmod 755 ready/amend4
+          mv ready/amend4 amend4-x86_64
+          sha256sum amend4-x86_64 > amend4-x86_64.sha256
+          kind=--prerelease
+          if git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT"; then kind=--latest; fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "$kind" amend4-x86_64 amend4-x86_64.sha256

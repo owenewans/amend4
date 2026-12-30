@@ -29,9 +29,10 @@ What the branch `tv.gif` adds to amend4
 
 - **Updates from any branch**<br>The branch is chosen in the settings, or `amend4 update` does it right away
 - **Updates by themselves**<br>Every six hours: nothing, a notification or the update, as you like
-- **Builds uploaded to GitHub**<br>Every push is built and put into the release of its branch
+- **Builds uploaded to GitHub**<br>Every release is built there, and an ordinary push starts nothing
+- **Releases in base64**<br>Version 0.2.0 is called `djAuMi4w`, and `tools/release.sh 0.2.0` publishes it
 - **Download instead of building**<br>The shell takes the ready program and builds only when there is none
-- **Tests on every push**<br>A build that fails them is not uploaded
+- **Tests before every release**<br>A build that fails them is not uploaded
 - **The version before is kept**<br>It lies in `~/.local/state/amend4/previous`
 - **Branch and commit in the version**<br>`amend4 --version` says what it was built from
 

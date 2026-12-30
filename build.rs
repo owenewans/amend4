@@ -36,10 +36,15 @@ fn tell_version() {
     let branch = std::env::var("AMEND4_BRANCH").ok().filter(|name| !name.is_empty());
     let branch = branch.unwrap_or_else(|| ask(&["branch", "--show-current"]));
 
+    let version = std::env::var("AMEND4_VERSION").ok().filter(|number| !number.is_empty());
+    let version = version.unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").expect("cargo says the version"));
+
+    println!("cargo::rustc-env=AMEND4_VERSION={version}");
     println!("cargo::rustc-env=AMEND4_COMMIT={commit}");
     println!("cargo::rustc-env=AMEND4_BRANCH={branch}");
     println!("cargo::rustc-env=AMEND4_CHANGED={changed}");
     println!("cargo::rerun-if-env-changed=AMEND4_BRANCH");
+    println!("cargo::rerun-if-env-changed=AMEND4_VERSION");
 
     let own = ["src", "assets", "plugins", "vendor", "Cargo.toml", "Cargo.lock"].map(|name| Path::new(&folder).join(name));
 
