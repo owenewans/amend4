@@ -88,9 +88,9 @@ pub fn tile(c: &Scheme, path: &Path, size: f32, corner: f32, front: f32) -> Rect
     let (plate, ink) = accent(c, front);
 
     let (plate, look) = if ON.load(Ordering::Relaxed) {
-        (plate, Look::Tile(Some(tone(ink))))
+        (plate, Look::Tile(tone(ink)))
     } else {
-        (mix(c.surface_container_highest, c.secondary_container, front), Look::Tile(None))
+        (mix(c.surface_container_highest, c.secondary_container, front), Look::Own(luminance(c.surface_container) < 0.5))
     };
 
     match fitted(path, look) {

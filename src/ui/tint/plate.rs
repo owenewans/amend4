@@ -380,6 +380,17 @@ impl Plate {
     fn color(&self, place: (f32, f32)) -> [f32; 3] {
         toned(&self.tones, self.outline.along(self.outline.inside(place))).map(|value| value.clamp(0.0, 1.0))
     }
+
+    /// Whether nobody would see it on the dark ground of a dock, or on the light one.
+    pub fn is_lost(&self, dark: bool) -> bool {
+        let ((x, y), (wide, high)) = (self.outline.middle, self.outline.reach);
+
+        let places = [(0.0, 0.0), (-0.7, 0.0), (0.7, 0.0), (0.0, -0.7), (0.0, 0.7)];
+
+        places.into_iter().map(|(across, down)| self.color((x + wide * across, y + high * down))).all(|color| {
+            chroma(color) < 0.08 && if dark { brightness(color) < 0.18 } else { brightness(color) > 0.9 }
+        })
+    }
 }
 
 /// How a colour may change over a plate: not at all, across, down, in two ways between those, and from
@@ -533,6 +544,24 @@ mod tests {
 
             assert!((right - left - 0.6 * 48.0).abs() < 3.0 && (bottom - top - 0.8 * 48.0).abs() < 3.0);
         }
+    }
+
+    #[test]
+    fn a_plate_like_the_ground_is_lost_on_it() {
+        let on = |color: [f32; 3]| {
+            let icon = drawn(|x, y| match x.hypot(y) {
+                far if far < 0.4 => Some([0.9, 0.5, 0.1]),
+                far if far < 0.9 => Some(color),
+                _ => None,
+            });
+
+            let plate = plate(&icon);
+
+            [true, false].map(|dark| plate.is_lost(dark))
+        };
+
+        assert_eq!([on([0.12; 3]), on([1.0; 3])], [[true, false], [false, true]]);
+        assert_eq!([on([0.5; 3]), on([0.05, 0.1, 0.3])], [[false; 2]; 2]);
     }
 
     #[test]

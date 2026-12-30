@@ -22,8 +22,10 @@ pub type Tone = [u8; 3];
 pub enum Look {
     /// All of it between two colours, the first where it is dark.
     Tones(Tone, Tone),
-    /// On a tile, in its own colours or in a single one.
-    Tile(Option<Tone>),
+    /// On a tile, in its own colours. The ground around the tile is dark, or light.
+    Own(bool),
+    /// On a tile, in a single colour.
+    Tile(Tone),
     /// Without what it stands on, for a place that is a plate already. In this colour when it has none
     /// of its own, or always.
     Sign(Tone, bool),
@@ -86,7 +88,14 @@ pub fn draw(icon: &Icon, look: Look) -> Option<(tiny_skia::Pixmap, bool)> {
 
             Some((paint(whole)?, false))
         }
-        Look::Tile(None) => match icon.kind() {
+        Look::Own(dark) => match icon.kind() {
+            Kind::Plated(plate) if plate.is_lost(dark) => {
+                let drawing = icon.lifted(&plate);
+
+                let place = Place::of(&drawing, PART)?;
+
+                Some((paint(|x, y| drawing.at(place.spot(x, y)))?, false))
+            }
             Kind::Plated(plate) => Some((paint(|x, y| icon.squared(&plate, x, y))?, true)),
             Kind::Square(outline) => Some((paint(|x, y| icon.spread(&outline, x, y))?, true)),
             Kind::Free => {
@@ -95,7 +104,7 @@ pub fn draw(icon: &Icon, look: Look) -> Option<(tiny_skia::Pixmap, bool)> {
                 Some((paint(|x, y| icon.at(place.spot(x, y)))?, false))
             }
         },
-        Look::Tile(Some(ink)) => match icon.kind() {
+        Look::Tile(ink) => match icon.kind() {
             Kind::Plated(plate) => {
                 let place = Place::of(&icon.lifted(&plate), INKED)?;
 
@@ -335,7 +344,7 @@ mod tests {
 
     #[test]
     fn a_drawing_leaves_room_on_its_tile() {
-        let (made, full) = draw(&plain(&[(0.0, 0.0), (0.5, 1.0), (0.0, 0.0)]), Look::Tile(None)).unwrap();
+        let (made, full) = draw(&plain(&[(0.0, 0.0), (0.5, 1.0), (0.0, 0.0)]), Look::Own(true)).unwrap();
 
         assert!(!full);
         assert_eq!((at(&made, 8).alpha(), at(&made, 64).alpha()), (0, 255));
