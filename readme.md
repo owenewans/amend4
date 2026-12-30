@@ -1,6 +1,6 @@
 <p><a href="done.md"><picture>
   <source media="(max-width: 600px)" srcset="docs/images/todo-narrow.svg">
-  <img src="docs/images/todo.svg" alt="To do: Everything here in main. Done: Root password asked by the shell, Passwords from KeePassXC, Flat app icons, Default apps in the settings, Updates from any branch, Builds uploaded to GitHub and 21 more" width="100%">
+  <img src="docs/images/todo.svg" alt="To do: Everything here in main. Done: Root password asked by the shell, Passwords from KeePassXC, Flat app icons, Default apps in the settings, Updates from any branch, Builds uploaded to GitHub and 25 more" width="100%">
 </picture></a></p>
 
 <p align="center">
