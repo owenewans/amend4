@@ -306,7 +306,7 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
         .space(Zone::Ignore)
         .namespace("amend4-popups")
         .input_region(areas)
-        .child(grip::ground(Rectangle::new().width(window).height(tall), let_go).child(Stack::new(cards)))
+        .child(grip::ground("toasts ground", Rectangle::new().width(window).height(tall), let_go).child(Stack::new(cards)))
 }
 
 fn popup_name(id: u32) -> String {

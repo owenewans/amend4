@@ -488,13 +488,15 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let window = if dock.hide { window.space(Zone::Ignore) } else { window.space(Zone::Reserve).reserve(tall + margin()) };
 
-    let field = grip::ground(Rectangle::new().width(window_width).height(window_height), released);
+    let ground = format!("dock ground {output}");
+
+    let field = grip::ground(&ground, Rectangle::new().width(window_width).height(window_height), released);
 
     // the ground hears when the pointer comes and goes as well, and a dock that hides has to know
     let layers = Stack::new(layers).width(window_width).height(window_height);
 
     window.child(field.on_hover(move |inside| {
-        grip::crossed(inside, released);
+        grip::crossed(&ground, inside, released);
 
         if Near::read().0 != inside {
             Near::write().0 = inside;

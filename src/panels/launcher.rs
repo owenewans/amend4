@@ -72,6 +72,9 @@ pub struct Launcher {
     /// The first entry in view.
     top: usize,
     launches: HashMap<String, u32>,
+    /// The entries as they were when one of them was chosen. A program that is started moves up
+    /// among the others, which must not be seen while the launcher goes.
+    kept: Option<Vec<Entry>>,
 }
 
 shared!(Launcher);
@@ -85,6 +88,7 @@ impl Service for Launcher {
             selected: 0,
             top: 0,
             launches: serde_json::from_str(&launches).unwrap_or_default(),
+            kept: None,
         }
     }
 
@@ -460,6 +464,11 @@ fn everything(query: &str, plugged: Vec<Entry>) -> Vec<Entry> {
 }
 
 fn activate(entry: &Entry) {
+    let query = Launcher::read().query.clone();
+    let kept = entries(&query);
+
+    Launcher::write().kept = Some(kept);
+
     Panels::close();
 
     if matches!(entry.act, Act::Launch(_) | Act::Open(_) | Act::Run(_)) {
@@ -611,7 +620,7 @@ pub fn view(c: &Scheme, most: f32) -> Rectangle {
     let launcher = Launcher::read();
 
     let query = launcher.query.as_str();
-    let entries = entries(query);
+    let entries = launcher.kept.clone().unwrap_or_else(|| entries(query));
 
     let icons_only = is_row(query);
     let room = room(query);
@@ -905,6 +914,7 @@ fn search_for(query: String) {
     launcher.query = query;
     launcher.selected = 0;
     launcher.top = 0;
+    launcher.kept = None;
 }
 
 const PICTURE: f32 = 28.0;

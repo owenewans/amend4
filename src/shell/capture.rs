@@ -21,7 +21,7 @@ use crate::services::window_name;
 use crate::theme::{Scheme, Theme, alpha};
 use crate::ui::grip::{self, Release};
 use crate::ui::motion::{self, QUICK, STEADY, glide, glide_from, spring};
-use crate::ui::{self, BODY, Items, SMALL, at, icon, icons, joined, lit, squeezed, strong, tap, width_of};
+use crate::ui::{self, BODY, Items, SMALL, at, icon, icons, joined, lit, strong, tap, width_of};
 
 const NEW: &str = "cut new";
 const MOVE: &str = "cut move";
@@ -45,6 +45,9 @@ thread_local! {
 
     /// The shade of each monitor.
     static COVERS: RefCell<HashMap<String, Cover>> = RefCell::default();
+
+    /// Whether the pointer is on the toolbar, or on the colours above it.
+    static ON_TOOLS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Milliseconds for the circle to close.
@@ -111,6 +114,7 @@ struct Cover {
     /// The picture it lies on, which is another one every time.
     still: PathBuf,
     shade: Shade,
+    since: Instant,
     /// When it was drawn, which is nothing before the first time.
     drawn: Option<Instant>,
 }
@@ -124,15 +128,19 @@ impl Cover {
         Self {
             still: still.path.clone(),
             shade: Shade { iris, offered: Hole::none(), chosen: Hole::none() },
+            since: Instant::now(),
             drawn: None,
         }
     }
 }
 
 /// Has the shade close in on the pointer wherever that goes, and leave free what is offered and what is chosen.
-fn cover(output: &str, still: &Still, offered: Option<Area>, chosen: Option<Area>) -> Shade {
+fn cover(output: &str, still: &Still, pointer: Option<Point>, offered: Option<Area>, chosen: Option<Area>) -> Shade {
     /// How far the circle has closed when the window under the pointer begins to light up.
     const LIGHTS: f32 = 0.6;
+
+    /// How long it stays open for the compositor to tell where the pointer is. A touch screen has none.
+    const WAITS: Duration = Duration::from_millis(200);
 
     COVERS.with_borrow_mut(|covers| {
         if covers.get(output).is_none_or(|cover| cover.still != still.path) {
@@ -141,19 +149,23 @@ fn cover(output: &str, still: &Still, offered: Option<Area>, chosen: Option<Area
             covers.insert(String::from(output), Cover::new(still));
         }
 
-        let Cover { shade, drawn, .. } = covers.get_mut(output).expect("it was just put there");
+        let Cover { shade, since, drawn, .. } = covers.get_mut(output).expect("it was just put there");
 
-        let to = grip::pointer();
+        if drawn.is_none() && pointer.is_none() && since.elapsed() < WAITS {
+            amane::request_frame();
+
+            return *shade;
+        }
 
         let closed = if let Some(before) = drawn {
-            if let Some(to) = to {
+            if let Some(to) = pointer {
                 shade.iris.chase(to, before.elapsed());
             }
 
             glide_from(format!("cut cover {output} iris"), 0.0, 1.0, CLOSES)
         } else {
             // the first frame takes long, with a picture as large as the screen to hand over
-            shade.iris.middle = to.unwrap_or(shade.iris.middle);
+            shade.iris.middle = pointer.unwrap_or(shade.iris.middle);
 
             amane::request_frame();
 
@@ -241,16 +253,20 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .keyboard(if chosen_here || capture.output.is_empty() { Keyboard::Exclusive } else { Keyboard::None })
         .on_key(key);
 
-    // nothing may change on the screen before the picture of it is there to cover it
     let (width, height) = still.size;
 
-    if grip::pointer().is_some() {
+    let ground = format!("cut ground {}", monitor.name);
+
+    let pointer = grip::pointer(&ground);
+
+    if pointer.is_some() {
         FOUND.store(true, Ordering::Relaxed);
     }
 
+    // nothing may change on the screen before the picture of it is there to cover it
     if !Image::loaded(&still.path) {
         // but the pointer is told of already, for the shade to know where to go
-        return window.child(grip::ground(Rectangle::new().width(width).height(height), |_| {}));
+        return window.child(grip::ground(&ground, Rectangle::new().width(width).height(height), |_| {}));
     }
 
     let c = Theme::colors();
@@ -267,14 +283,12 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     if capture.shot == Shot::Color {
         layers.push(Box::new(picture));
 
-        if let Some(point) = grip::pointer() {
+        if let Some(point) = pointer {
             layers.push(Box::new(loupe(&c, still, point).opacity(coming())));
         }
 
-        let ground = Rectangle::new().width(width).height(height);
-
         return window.child(
-            grip::ground(ground, move |release| {
+            grip::ground(&ground, Rectangle::new().width(width).height(height), move |release| {
                 let (Release::Click { at, .. } | Release::Drop { at, .. }) = release;
 
                 let button = if let Release::Click { button, .. } = release { button } else { Button::Left };
@@ -299,12 +313,15 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     layers.push(Box::new(grip::piece(picture, if drawing { DRAW } else { NEW })));
 
-    let area = if chosen_here { current(capture.area, still) } else { fresh(still) };
+    let area = if chosen_here { current(capture.area, still) } else { pointer.and_then(|_| fresh(still)) };
     let held = grip::held().map(|(id, ..)| id);
+
+    // the buttons take the whole screen, so on them it points at nothing below
+    let aim = pointer.filter(|_| !ON_TOOLS.get());
 
     // the window that a click would take
     let offered = if area.is_none() && held.is_none() && !drawing && !matches!(capture.shot, Shot::Edit) {
-        grip::pointer().and_then(|point| still.window_at(point.x, point.y))
+        aim.and_then(|point| still.window_at(point.x, point.y))
     } else {
         None
     };
@@ -332,7 +349,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         }
     };
 
-    let shade = cover(&monitor.name, still, shown, area);
+    let shade = cover(&monitor.name, still, pointer, shown, area);
 
     layers.push(Box::new(shaded(shade, still.size)));
 
@@ -358,7 +375,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
             layers.push(Box::new(named(&c, place).opacity(light)));
         }
-        (None, None) if !drawing => cross(&mut layers, &c, still),
+        (None, None) if !drawing => {
+            if let Some(point) = aim {
+                cross(&mut layers, &c, still, point);
+            }
+        }
         _ => {}
     }
 
@@ -368,14 +389,14 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     // one bar is enough once it is clear which monitor this is about
     if chosen_here || capture.area.is_none() {
-        toolbar(&mut tools, &c, &capture, still, held.is_some(), come);
+        toolbar(&mut tools, &c, &capture, still, pointer, held.is_some(), come);
     }
 
     let layers = children![Stack::new(layers).width(width).height(height), Stack::new(tools).width(width).height(height)];
 
-    let ground = Rectangle::new().width(width).height(height);
+    let field = Rectangle::new().width(width).height(height);
 
-    window.child(grip::ground(ground, move |release| let_go(&output, release)).child(Stack::new(layers)))
+    window.child(grip::ground(&ground, field, move |release| let_go(&output, release)).child(Stack::new(layers)))
 }
 
 /// The area while it is being pulled up, moved or resized.
@@ -387,12 +408,9 @@ fn current(area: Option<Area>, still: &Still) -> Option<Area> {
     changed(area, &id, from, to, still)
 }
 
-/// The same on a monitor that has nothing chosen yet.
+/// The same on a monitor that has nothing chosen yet, while the pointer is there.
 fn fresh(still: &Still) -> Option<Area> {
     let (id, from, to) = grip::held()?;
-
-    // another monitor hears about the pointer too, but it is not on this one
-    grip::pointer()?;
 
     if id == NEW { changed(None, &id, from, to, still) } else { None }
 }
@@ -750,11 +768,7 @@ fn named(c: &Scheme, place: &crate::services::places::Place) -> Rectangle {
 }
 
 /// Lines through the pointer, to line the first corner up with something.
-fn cross(layers: &mut Items, c: &Scheme, still: &Still) {
-    let Some(point) = grip::pointer() else {
-        return;
-    };
-
+fn cross(layers: &mut Items, c: &Scheme, still: &Still, point: Point) {
     let (width, height) = still.size;
     let color = alpha(bright(c).0, 0.5);
 
@@ -821,13 +835,16 @@ fn marked(mark: &Mark, still: &Still) -> Box<dyn Widget> {
 
 const BAR: f32 = 64.0;
 
+/// Between the buttons and the edge, the same on every side.
+const AROUND: f32 = (BAR - CELL) / 2.0;
+
 /// The height of the row of colours.
 const PALETTE: f32 = 48.0;
 
 const CELL: f32 = 48.0;
 
-/// The floating toolbar, with closing apart from it as Material wants it.
-fn toolbar(layers: &mut Items, c: &Scheme, capture: &Capture, still: &Still, busy: bool, come: f32) {
+/// The floating toolbar.
+fn toolbar(layers: &mut Items, c: &Scheme, capture: &Capture, still: &Still, pointer: Option<Point>, busy: bool, come: f32) {
     let tools = [
         (Tool::Pen, icons::DRAW, t("Pen", "Карандаш")),
         (Tool::Arrow, icons::ARROW_OUTWARD, t("Arrow", "Стрелка")),
@@ -837,27 +854,24 @@ fn toolbar(layers: &mut Items, c: &Scheme, capture: &Capture, still: &Still, bus
     ];
 
     let mut row: Items = Vec::new();
-    let mut width = 16.0;
+    let mut width = AROUND * 2.0;
 
     let mut group = |cells: Vec<Rectangle>| {
         if !row.is_empty() {
-            row.push(Box::new(ui::space(12.0, 1.0)));
+            row.push(Box::new(ui::space(ui::APART, 1.0)));
 
-            width += 12.0;
+            width += ui::APART;
         }
 
-        width += cells.iter().map(|cell| width_of(cell)).sum::<f32>() + 2.0 * (cells.len() - 1) as f32;
+        width += cells.iter().map(|cell| width_of(cell)).sum::<f32>() + ui::ROW_GAP * (cells.len() - 1) as f32;
 
         let count = cells.len();
 
         let cells = cells.into_iter().enumerate().map(|(index, cell)| {
-            // rounded by the caller when it is on its own
-            let cell = if count == 1 { cell } else { joined(cell, (index == 0, index + 1 == count), CELL / 2.0, 8.0) };
-
-            Box::new(cell) as Box<dyn Widget>
+            Box::new(joined(cell, (index == 0, index + 1 == count), CELL / 2.0, ui::INNER)) as Box<dyn Widget>
         });
 
-        row.push(Box::new(Row::new(cells.collect()).gap(2.0)));
+        row.push(Box::new(Row::new(cells.collect()).gap(ui::ROW_GAP)));
     };
 
     // only one name is up at a time
@@ -912,6 +926,8 @@ fn toolbar(layers: &mut Items, c: &Scheme, capture: &Capture, still: &Still, bus
 
     let save = cell("save", icons::SAVE, t("Save", "Сохранить"), false, Box::new(|| finish(Act::Save)));
 
+    let close = cell("close", icons::CLOSE, t("Close", "Закрыть"), false, Box::new(Capture::cancel));
+
     let (fill, ink_color) = (c.primary, c.on_primary);
 
     let words = strong(t("Copy", "Копировать"), BODY, ink_color);
@@ -926,16 +942,14 @@ fn toolbar(layers: &mut Items, c: &Scheme, capture: &Capture, still: &Still, bus
     let copy = tap(copy, "cut copy", || finish(Act::Copy));
 
     group(draw);
-
     group(read);
     group(vec![save, copy]);
+    group(vec![close]);
 
     // out of the way while something is being pulled
     let away = glide("cut away", if busy { 1.0 } else { 0.0 }, STEADY);
-    let width = glide("cut width", width, STEADY);
 
-    let whole = width + 8.0 + BAR;
-    let left = (still.size.0 - whole) / 2.0;
+    let left = (still.size.0 - width) / 2.0;
     let top = still.size.1 - BAR - 28.0 + (BAR + 60.0) * (1.0 - come).max(away);
 
     let shadow = || Shadow::drop(Color::BLACK).opacity(0.4).blur(20.0).offset(0.0, 4.0);
@@ -946,22 +960,14 @@ fn toolbar(layers: &mut Items, c: &Scheme, capture: &Capture, still: &Still, bus
         .radius(Full)
         .fill(c.surface_container)
         .shadow(shadow())
-        .padding(Padding { top: 0.0, right: 8.0, bottom: 0.0, left: 8.0 })
+        .padding(Padding { left: AROUND, right: AROUND, ..Default::default() })
         .align_child(amane::Start, Center)
+        .name("cut bar")
         .on_click(|_| {})
         .on_drag(|_| {})
-        .on_hover(|_| motion::set_hovered("", true))
+        .on_hover(on_tools)
         .cursor(amane::Default)
         .child(Row::new(row).align(Center));
-
-    let close = Rectangle::new()
-        .width(BAR)
-        .height(BAR)
-        .radius(squeezed("cut close", 20.0, 32.0))
-        .fill(lit("cut close", c.tertiary_container, c.on_tertiary_container))
-        .shadow(shadow())
-        .align_child(Center, Center)
-        .child(icon(icons::CLOSE, 26.0, c.on_tertiary_container));
 
     // the colours only matter while something is drawn with them
     let colored = glide("cut inks", if capture.tool.is_some_and(|tool| tool != Tool::Blur) { 1.0 } else { 0.0 }, STEADY);
@@ -978,9 +984,10 @@ fn toolbar(layers: &mut Items, c: &Scheme, capture: &Capture, still: &Still, bus
             .shadow(shadow())
             .align_child(Center, Center)
             .opacity(colored)
+            .name("cut palette")
             .on_click(|_| {})
             .on_drag(|_| {})
-            .on_hover(|_| motion::set_hovered("", true))
+            .on_hover(on_tools)
             .cursor(amane::Default)
             .child(inks);
 
@@ -990,18 +997,23 @@ fn toolbar(layers: &mut Items, c: &Scheme, capture: &Capture, still: &Still, bus
     }
 
     layers.push(Box::new(at(left, top, bar)));
-    layers.push(Box::new(at(left + width + 8.0, top, tap(close, "cut close", Capture::cancel))));
 
     if let Some((name, shown)) = label {
         let label = ui::label(c, name);
 
         // in the middle above the pointer, which is on the button it names
-        if let Some(point) = grip::pointer() {
+        if let Some(point) = pointer {
             let x = (point.x - width_of(&label) / 2.0).clamp(8.0, still.size.0 - width_of(&label) - 8.0);
 
             layers.push(Box::new(at(x, top - 40.0 - (PALETTE + 8.0) * colored, label.opacity(shown))));
         }
     }
+}
+
+fn on_tools(inside: bool) {
+    ON_TOOLS.set(inside);
+
+    motion::set_hovered("", true);
 }
 
 fn inks(c: &Scheme, chosen: usize) -> Rectangle {

@@ -195,7 +195,7 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
 
     let list = Rectangle::new().width(Parent).height(Parent).child(Column::new(vec![list]).width(Parent).height(Parent));
 
-    grip::ground(ui::sheet(c, INSIDE + super::inset() * 2.0, height, super::inset()), let_go)
+    grip::ground("notifications ground", ui::sheet(c, INSIDE + super::inset() * 2.0, height, super::inset()), let_go)
         .clip()
         .child(Column::new(vec![Box::new(list), Box::new(footer(c, quiet, empty))]).gap(APART).width(Parent).height(Parent))
 }

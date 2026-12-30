@@ -515,7 +515,6 @@ enum Family {
     Capture,
     Tray,
     System,
-    Plugin(&'static str),
 }
 
 fn family(item: BarItem) -> Family {
@@ -526,7 +525,7 @@ fn family(item: BarItem) -> Family {
         BarItem::Media | BarItem::Visualizer => Family::Player,
         BarItem::Screenshot | BarItem::Record | BarItem::Picker | BarItem::Wallpapers => Family::Capture,
         BarItem::Tray => Family::Tray,
-        BarItem::Plugin(name) => Family::Plugin(name.split('/').next().unwrap_or(name)),
+        // what plugins put there are small tools and signs as well
         _ => Family::System,
     }
 }
@@ -757,8 +756,8 @@ fn plugin(c: &Scheme, output: &str, name: &'static str) -> Option<Segment> {
         segment = segment.opens(c, output, Panel::Plugin(name));
     }
 
-    if item.active && !segment.round {
-        segment.round = true;
+    // this can be for hours, like a tunnel that is up, so it stays a part of what is around it
+    if item.active {
         segment.fill = c.secondary_container;
     }
 

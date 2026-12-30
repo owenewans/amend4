@@ -513,7 +513,10 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
                 set(false);
             }
         })
-        .child(grip::ground(Rectangle::new().width(Parent).height(Parent), let_go).child(Stack::new(layers).width(Parent).height(Parent)))
+        .child(
+            grip::ground(&format!("arrange ground {}", monitor.name), Rectangle::new().width(Parent).height(Parent), let_go)
+                .child(Stack::new(layers).width(Parent).height(Parent)),
+        )
 }
 
 /// An item lying on the bar. The cover keeps its buttons from doing what they usually do.
