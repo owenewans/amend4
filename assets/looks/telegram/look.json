@@ -2,8 +2,8 @@
   "name": "Telegram",
   "icon": "org.telegram.desktop",
   "about": {
-    "en": "Once: Chat settings, Choose from file, amend4 in the Documents",
-    "ru": "Один раз: Настройки чатов, Выбрать файл, amend4 в «Документах»"
+    "en": "Colors and a plain background of the chats",
+    "ru": "Цвета и ровный фон чатов"
   },
   "programs": [
     "Telegram",
@@ -19,5 +19,9 @@
       "colors.tdesktop-theme": "telegram.tdesktop-theme",
       "tiled.png": "@surface_container_low|surface_container@"
     }
-  }
+  },
+  "busy": [
+    "Telegram",
+    "telegram-deskto"
+  ]
 }

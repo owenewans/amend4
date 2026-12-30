@@ -13,9 +13,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::held::shared;
-use super::{find, greet, ini, qt, zip};
+use super::{find, greet, ini, qt, telegram, zip};
 use crate::config::{Mode, Settings, write_as, write_atomically};
-use crate::i18n;
+use crate::i18n::{self, t};
 use crate::paths;
 use crate::theme::{Scheme, mix, parse_hex, terminal_colors};
 
@@ -233,7 +233,7 @@ impl Look {
             let paint = Paint { home: &home, ..*paint };
 
             for (to, from) in &self.files {
-                changed |= save(&home.join(to), &paint.fill(&self.templates[from]))?;
+                changed |= save(&home.join(to), paint.fill(&self.templates[from]))?;
             }
 
             for (to, inside) in &self.packs {
@@ -244,7 +244,7 @@ impl Look {
                 let file = choice(&home, to);
 
                 if !file.exists() || kept.contains_key(&key(&file, "", "")) {
-                    changed |= save(&file, &paint.fill(&self.templates[from]))?;
+                    changed |= save(&file, paint.fill(&self.templates[from]))?;
 
                     kept.insert(key(&file, "", ""), None);
                 }
@@ -253,13 +253,13 @@ impl Look {
             for line in &self.lines {
                 let file = choice(&home, &line.file);
 
-                changed |= save(&file, &with_line(&load(&file)?, &paint.fill(&line.line), line.first))?;
+                changed |= save(&file, with_line(&load(&file)?, &paint.fill(&line.line), line.first))?;
             }
 
             for block in &self.blocks {
                 let file = choice(&home, &block.file);
 
-                changed |= save(&file, &with_block(&load(&file)?, &block.sign, Some(&paint.fill(&self.templates[&block.from])), block.first))?;
+                changed |= save(&file, with_block(&load(&file)?, &block.sign, Some(&paint.fill(&self.templates[&block.from])), block.first))?;
             }
 
             let changes = self.values.iter().map(|entry| (entry, false)).chain(self.json.iter().map(|entry| (entry, true)));
@@ -297,7 +297,54 @@ impl Look {
             }
         }
 
+        if self.id == telegram::LOOK {
+            waits |= self.choose_in_telegram(paint.mode == Mode::Dark, kept)?;
+        }
+
         Ok(Done { waits, changed })
+    }
+
+    fn choose_in_telegram(&self, dark: bool, kept: &mut Kept) -> io::Result<bool> {
+        let (folder, theme, copies) = telegram_places();
+
+        if !folder.is_dir() && paths::home().join(".var/app/org.telegram.desktop").is_dir() {
+            return Err(io::Error::other(telegram::by_hand()));
+        }
+
+        let mut before = kept.get(telegram::LOOK).cloned().flatten().and_then(|value| serde_json::from_value(value).ok());
+
+        let standing = telegram::choose(&folder, &theme, dark, &copies, &mut before, &|| self.is_busy())?;
+
+        if standing == telegram::Standing::Left && before.is_some() {
+            return Err(io::Error::other(t("Another theme was chosen in Telegram, turn this off and on to take ours", "В Telegram выбрана другая тема, выключите и включите этот пункт, чтобы вернуть нашу")));
+        }
+
+        if let Some(before) = before {
+            kept.insert(String::from(telegram::LOOK), serde_json::to_value(before).ok());
+        }
+
+        Ok(standing == telegram::Standing::Waits)
+    }
+
+    fn put_telegram_back(&self, kept: &mut Kept) -> io::Result<bool> {
+        let (folder, theme, copies) = telegram_places();
+
+        let mut before = kept.get(telegram::LOOK).cloned().flatten().and_then(|value| serde_json::from_value(value).ok());
+
+        let is_ours = before.is_some();
+
+        let waits = match telegram::put_back(&folder, &theme, &copies, &mut before, &|| self.is_busy()) {
+            Err(_) if !is_ours => false,
+            standing => standing? == telegram::Standing::Waits,
+        };
+
+        if !waits {
+            kept.remove(telegram::LOOK);
+
+            let _ = fs::remove_dir_all(copies);
+        }
+
+        Ok(waits)
     }
 
     fn pack(&self, inside: &BTreeMap<String, String>, paint: &Paint) -> io::Result<Vec<u8>> {
@@ -387,7 +434,9 @@ impl Look {
             }
         }
 
-        Ok(Done { waits: false, changed })
+        let waits = self.id == telegram::LOOK && self.put_telegram_back(kept)?;
+
+        Ok(Done { waits, changed })
     }
 }
 
@@ -694,6 +743,10 @@ fn load(file: &Path) -> io::Result<String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         other => other,
     }
+}
+
+fn telegram_places() -> (PathBuf, PathBuf, PathBuf) {
+    (paths::data("TelegramDesktop/tdata"), documents().join("amend4.tdesktop-theme"), paths::state("theme").join(telegram::LOOK))
 }
 
 fn is_picture(name: &str) -> bool {
