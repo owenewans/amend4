@@ -1,0 +1,13 @@
+{
+  "name": "Blender",
+  "icon": "blender",
+  "programs": [
+    "blender"
+  ],
+  "homes": [
+    "$CONFIG/blender/*"
+  ],
+  "files": {
+    "scripts/startup/amend4.py": "amend4.py"
+  }
+}

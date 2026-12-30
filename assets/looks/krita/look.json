@@ -1,0 +1,24 @@
+{
+  "name": "Krita",
+  "icon": "org.kde.krita",
+  "programs": [
+    "krita"
+  ],
+  "homes": [
+    "~"
+  ],
+  "files": {
+    ".local/share/krita/color-schemes/amend4.colors": "krita.colors"
+  },
+  "values": [
+    {
+      "file": ".config/kritarc",
+      "section": "theme",
+      "key": "Theme",
+      "value": "amend4"
+    }
+  ],
+  "busy": [
+    "krita"
+  ]
+}

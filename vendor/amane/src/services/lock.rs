@@ -206,6 +206,26 @@ impl Lock {
         result
     }
 
+    pub fn accept(since: Instant) -> bool {
+        let attempt = {
+            let mut lock = Self::write();
+            if !Self::active() || lock.since != Some(since) || lock.accepted.is_some() || lock.unlocked {
+                lock.quiet();
+                return false;
+            }
+            let attempt = lock.attempt.take();
+            if let Some(attempt) = &attempt {
+                attempt.abort();
+            }
+            lock.let_out();
+            attempt
+        };
+        if let Some(attempt) = attempt {
+            pam::abort_session(&attempt);
+        }
+        true
+    }
+
     fn finished(attempt: &Arc<Session>, result: &PamResult) {
         let mut lock = Self::write();
         if !attempt.is_current(&lock.attempt) {
@@ -220,7 +240,13 @@ impl Lock {
             return;
         }
 
-        lock.accepted = Some(Instant::now());
+        lock.let_out();
+    }
+
+    fn let_out(&mut self) {
+        self.checking = false;
+        self.failed = false;
+        self.accepted = Some(Instant::now());
 
         let most = Duration::from_millis(LINGER.load(Ordering::Relaxed));
 
@@ -234,6 +260,6 @@ impl Lock {
                 })
                 .is_ok();
 
-        lock.unlocked = !waits;
+        self.unlocked = !waits;
     }
 }

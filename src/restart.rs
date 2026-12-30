@@ -65,6 +65,7 @@ fn replace(broke: &[u64]) -> std::io::Error {
 pub fn again() {
     std::thread::spawn(|| {
         Settings::save();
+        crate::services::usage::save();
 
         std::thread::sleep(Duration::from_millis(150));
 

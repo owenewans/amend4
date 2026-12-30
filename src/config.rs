@@ -528,6 +528,7 @@ pub struct LockScreen {
     pub power: bool,
     /// Minutes without any input until it locks by itself, 0 for never.
     pub after: u32,
+    pub finger: bool,
 }
 
 /// How the level of the volume and the brightness shows up.
@@ -765,6 +766,8 @@ pub struct ThemeConfig {
     pub dolphin: bool,
     pub prism: bool,
     pub thunderbird: bool,
+    pub programs: bool,
+    pub without: Vec<String>,
     /// Runs after the palette files are written.
     pub hook: String,
 }
@@ -908,6 +911,7 @@ pub struct Config {
     pub polkit: Polkit,
     pub updates: UpdateSettings,
     pub memory: MemorySettings,
+    pub count_usage: bool,
     pub corners: Corners,
     pub dock: Dock,
     pub plugins: PluginSettings,
@@ -1038,6 +1042,7 @@ impl Default for LockScreen {
             notifications: true,
             power: true,
             after: 0,
+            finger: true,
         }
     }
 }
@@ -1113,6 +1118,8 @@ impl Default for ThemeConfig {
             dolphin: true,
             prism: true,
             thunderbird: true,
+            programs: false,
+            without: Vec::new(),
             hook: String::new(),
         }
     }
@@ -1169,6 +1176,7 @@ impl Default for Config {
             polkit: Polkit::default(),
             updates: UpdateSettings::default(),
             memory: MemorySettings::default(),
+            count_usage: true,
             corners: Corners::default(),
             dock: Dock::default(),
             plugins: PluginSettings::default(),

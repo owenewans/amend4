@@ -1,0 +1,20 @@
+{
+  "name": "Telegram",
+  "icon": "org.telegram.desktop",
+  "about": {
+    "en": "Send amend4.tdesktop-theme from the Documents to yourself and press it once, later the colors change on their own",
+    "ru": "Отправьте себе amend4.tdesktop-theme из «Документов» и нажмите на него один раз, дальше цвета меняются сами"
+  },
+  "programs": [
+    "Telegram",
+    "telegram-desktop",
+    "freshgram",
+    "org.telegram.desktop"
+  ],
+  "homes": [
+    "$DOCUMENTS"
+  ],
+  "files": {
+    "amend4.tdesktop-theme": "telegram.tdesktop-theme"
+  }
+}

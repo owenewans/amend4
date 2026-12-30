@@ -209,7 +209,7 @@ impl Sample {
             memory,
             swap,
             disk: with_slow.then(disk).flatten(),
-            traffic: parse_traffic(&fs::read_to_string("/proc/net/dev").unwrap_or_default()),
+            traffic: traffic(),
             peripherals: with_slow.then(peripherals),
         }
     }
@@ -250,6 +250,10 @@ fn parse_memory(text: &str) -> ((u64, u64), (u64, u64)) {
 }
 
 // bridges and tunnels repeat traffic a real interface already counted
+pub(super) fn traffic() -> (u64, u64) {
+    parse_traffic(&fs::read_to_string("/proc/net/dev").unwrap_or_default())
+}
+
 fn parse_traffic(text: &str) -> (u64, u64) {
     let mut sum = (0, 0);
 

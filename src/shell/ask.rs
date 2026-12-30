@@ -115,7 +115,11 @@ fn content(c: &Scheme, ask: &Ask) -> Column {
 
     let (message_tall, what_tall) = (message.height_in(INSIDE), what.height_in(INSIDE));
 
-    let mut items = head(c, icons::LOCK, t("Password needed", "Нужен пароль"));
+    let mut items = if ask.finger {
+        head(c, icons::FINGERPRINT, t("Finger or password", "Палец или пароль"))
+    } else {
+        head(c, icons::LOCK, t("Password needed", "Нужен пароль"))
+    };
 
     items.extend([
         Box::new(Rectangle::new().width(INSIDE).height(message_tall).child(message)),

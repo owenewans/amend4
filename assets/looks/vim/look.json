@@ -1,0 +1,14 @@
+{
+  "name": "Vim",
+  "icon": "vim",
+  "programs": [
+    "vim"
+  ],
+  "homes": [
+    "~/.vim"
+  ],
+  "files": {
+    "colors/amend4.vim": "colors.vim",
+    "plugin/amend4.vim": "plugin.vim"
+  }
+}

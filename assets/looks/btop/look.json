@@ -1,0 +1,21 @@
+{
+  "name": "btop",
+  "icon": "btop",
+  "programs": [
+    "btop"
+  ],
+  "homes": [
+    "$CONFIG/btop"
+  ],
+  "files": {
+    "themes/amend4.theme": "btop.theme"
+  },
+  "values": [
+    {
+      "file": "btop.conf",
+      "key": "color_theme",
+      "value": "\"amend4\""
+    }
+  ],
+  "after": "pkill -USR2 -x btop"
+}

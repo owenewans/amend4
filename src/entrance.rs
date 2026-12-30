@@ -7,7 +7,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use crate::services::account;
 use crate::services::greet::{DONE, FOLDER, LINK, PROGRAMS, SHOWN, UNIT};
-use crate::services::{find, updates};
+use crate::services::{find, finger, updates};
 
 const UNITS: &str = "/etc/systemd/system";
 const BEFORE: &str = "before";
@@ -102,12 +102,35 @@ Alias=display-manager.service
 ";
 
 pub fn run(words: &[String]) -> ExitCode {
-    let done = match words.first().map(String::as_str) {
+    told(match words.first().map(String::as_str) {
         Some("on") => on(&words[1..]),
         Some("off") => off(),
         _ => Err(String::from("usage: amend4 entrance on|off, as root")),
-    };
+    })
+}
 
+pub fn finger(words: &[String]) -> ExitCode {
+    told(match words {
+        [word] if word == "on" || word == "off" => confirm(word == "on"),
+        _ => Err(String::from("usage: amend4 finger on|off, as root")),
+    })
+}
+
+fn confirm(on: bool) -> Result<(), String> {
+    const RULES: &str = "/etc/pam.d/polkit-1";
+
+    if !is_root() {
+        return Err(String::from("only root can change who may confirm"));
+    }
+
+    match finger::let_confirm(Path::new("/"), on)? {
+        Some(rules) => write(Path::new(RULES), &rules, 0o644),
+        None if Path::new(RULES).exists() => fs::remove_file(RULES).map_err(says(RULES)),
+        None => Ok(()),
+    }
+}
+
+fn told(done: Result<(), String>) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

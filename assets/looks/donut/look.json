@@ -1,0 +1,53 @@
+{
+  "name": "Donut Browser",
+  "icon": "donutbrowser",
+  "programs": [
+    "donutbrowser"
+  ],
+  "homes": [
+    "$DATA/DonutBrowser/settings"
+  ],
+  "has": "app_settings.json",
+  "json": [
+    {
+      "file": "app_settings.json",
+      "key": "custom_theme",
+      "value": {
+        "--background": "@surface@",
+        "--foreground": "@on_surface@",
+        "--card": "@surface_container@",
+        "--card-foreground": "@on_surface@",
+        "--popover": "@surface_container_high@",
+        "--popover-foreground": "@on_surface@",
+        "--primary": "@primary@",
+        "--primary-foreground": "@on_primary@",
+        "--secondary": "@surface_container_high@",
+        "--secondary-foreground": "@on_surface@",
+        "--muted": "@surface_container_high@",
+        "--muted-foreground": "@on_surface_variant@",
+        "--accent": "@secondary_container@",
+        "--accent-foreground": "@on_secondary_container@",
+        "--destructive": "@error@",
+        "--destructive-foreground": "@on_error@",
+        "--success": "@term2@",
+        "--success-foreground": "@surface@",
+        "--warning": "@term3@",
+        "--warning-foreground": "@surface@",
+        "--border": "@outline_variant@",
+        "--chart-1": "@primary@",
+        "--chart-2": "@tertiary@",
+        "--chart-3": "@secondary@",
+        "--chart-4": "@term2@",
+        "--chart-5": "@term3@"
+      }
+    },
+    {
+      "file": "app_settings.json",
+      "key": "theme",
+      "value": "custom"
+    }
+  ],
+  "busy": [
+    "donutbrowser"
+  ]
+}

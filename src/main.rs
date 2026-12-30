@@ -79,6 +79,7 @@ fn main() -> ExitCode {
         "share" => share(),
         "greet" => greet(),
         "entrance" => entrance::run(&words.collect::<Vec<_>>()),
+        "finger" => entrance::finger(&words.collect::<Vec<_>>()),
         _ => call(&command, &words.collect::<Vec<_>>()),
     }
 }
@@ -178,6 +179,9 @@ fn start() {
     services::counting::serve();
     services::memory::serve();
     services::greet::serve();
+    services::finger::serve();
+    services::looks::serve();
+    services::usage::serve();
 
     services::locking::prepare();
     services::locking::watch();

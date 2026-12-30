@@ -25,6 +25,8 @@ use crate::ui::scroll;
 use crate::ui::shapes::{Form, graph};
 use crate::ui::{self, BODY, Ends, Items, Look, ROW_GAP, SMALL, icon, icons, lit, meter, segmented, strong, surface, text, width_of};
 
+mod usage;
+
 const NAME: &str = "tasks";
 
 const LIST: &str = "processes";
@@ -55,12 +57,23 @@ const PARTS: usize = 12;
 enum Order {
     Processor,
     Memory,
+    Time,
+    Traffic,
+    Energy,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Show {
+    Apps,
+    All,
+    Usage,
 }
 
 pub struct Tasks {
-    /// Everything that runs, not only what has an icon.
-    all: bool,
+    show: Show,
     order: Order,
+    period: u64,
+    measure: Order,
     query: String,
     opened: String,
     /// A program that was asked to close, and when, so it can be ended for good if it does not.
@@ -71,7 +84,7 @@ shared!(Tasks);
 
 impl Service for Tasks {
     fn new() -> Self {
-        Self { all: false, order: Order::Processor, query: String::new(), opened: String::new(), asked: None }
+        Self { show: Show::Apps, order: Order::Processor, period: 1, measure: Order::Time, query: String::new(), opened: String::new(), asked: None }
     }
 
     fn listen() {}
@@ -136,10 +149,20 @@ pub fn view() -> Window {
     let which = segmented(
         &c,
         "tasks which",
-        &[(false, String::from(t("Apps", "Программы"))), (true, String::from(t("Everything", "Всё")))],
-        tasks.all,
-        |all| Tasks::write().all = all,
+        &[
+            (Show::Apps, String::from(t("Apps", "Программы"))),
+            (Show::All, String::from(t("Everything", "Всё"))),
+            (Show::Usage, String::from(t("Usage", "Использование"))),
+        ],
+        tasks.show,
+        |show| Tasks::write().show = show,
     );
+
+    let counts = tasks.show == Show::Usage;
+
+    let is_narrow = counts && width_of(&which) + 12.0 + width_of(&usage::periods(&c, tasks.period)) + 136.0 > inside;
+
+    let which = if counts && !is_narrow { usage::beside(which, usage::periods(&c, tasks.period)) } else { which };
 
     let search = ui::field(
         &c,
@@ -149,11 +172,23 @@ pub fn view() -> Window {
         TextInput::new("tasks search").placeholder(t("Search", "Поиск")).on_change(|query| Tasks::write().query = query.to_lowercase()),
     );
 
-    let (cards, cards_height) = cards(&c, inside, tasks.order);
+    let (cards, cards_height) = if counts { usage::cards(&c, inside, &tasks) } else { cards(&c, inside, tasks.order) };
 
-    let room = height - EDGE - cards_height - 40.0 - GAP * 2.0;
+    let bar_height = if is_narrow { 80.0 + GAP } else { 40.0 };
 
-    let body = Column::new(children![cards, ui::space(1.0, GAP), ui::spread(which, search), ui::space(1.0, GAP), programs(&c, inside, room)])
+    let bar = Rectangle::new().width(inside).height(bar_height);
+
+    let bar = if is_narrow {
+        bar.child(Column::new(children![which, usage::periods(&c, tasks.period)]).gap(GAP))
+    } else {
+        bar.child(ui::spread(which, search))
+    };
+
+    let room = height - EDGE - cards_height - bar_height - GAP * 2.0;
+
+    let list = if counts { usage::programs(&c, &tasks, inside, room) } else { programs(&c, inside, room) };
+
+    let body = Column::new(children![cards, ui::space(1.0, GAP), bar, ui::space(1.0, GAP), list])
         .width(Parent);
 
     Window::new()
@@ -263,6 +298,10 @@ fn cards(c: &Scheme, width: f32, order: Order) -> (Column, f32) {
         cores: &[],
     });
 
+    lay(c, width, cards, order)
+}
+
+fn lay(c: &Scheme, width: f32, cards: Vec<Card>, order: Order) -> (Column, f32) {
     // on a narrow window they stand in two rows
     let across = if width >= cards.len() as f32 * 190.0 { cards.len() } else { 2 };
 
@@ -364,7 +403,14 @@ fn card(c: &Scheme, card: Card, width: f32, ends: Ends, chosen: bool) -> Rectang
         .child(Stack::new(layers));
 
     match card.order {
-        Some(order) => ui::tap(body, &id, move || Tasks::write().order = order),
+        Some(order) => ui::tap(body, &id, move || {
+            let mut tasks = Tasks::write();
+
+            match order {
+                Order::Processor | Order::Memory => tasks.order = order,
+                Order::Time | Order::Traffic | Order::Energy => tasks.measure = order,
+            }
+        }),
         None => body,
     }
 }
@@ -416,7 +462,7 @@ fn listed(tasks: &Tasks, processes: &Processes) -> Rc<Vec<Program>> {
     let asked = Asked {
         round: processes.round,
         apps: (apps.list().as_ptr() as usize, apps.list().len()),
-        all: tasks.all,
+        all: tasks.show == Show::All,
         order: tasks.order,
         query: tasks.query.clone(),
         steady: motion::hovered().starts_with("process "),
@@ -469,7 +515,7 @@ fn sorted(tasks: &Tasks, processes: &Processes, apps: &Apps) -> Vec<Program> {
     if tasks.query.is_empty() {
         let some = groups.iter().any(|group| group.icon.is_some());
 
-        groups.retain(|group| tasks.all || !some || group.icon.is_some());
+        groups.retain(|group| tasks.show == Show::All || !some || group.icon.is_some());
     } else {
         groups.retain(|group| {
             let fits = |text: &str| text.to_lowercase().contains(&tasks.query);
@@ -550,7 +596,7 @@ fn programs(c: &Scheme, width: f32, height: f32) -> Rectangle {
     // another list starts at its top
     let mut turn = DefaultHasher::new();
 
-    (tasks.all, &tasks.query).hash(&mut turn);
+    (tasks.show == Show::All, &tasks.query).hash(&mut turn);
 
     let offset = scroll::sight(LIST, turn.finish(), height, whole).offset;
 

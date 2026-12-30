@@ -16,6 +16,7 @@ use zbus::zvariant::{OwnedValue, Value};
 use zbus::{MatchRule, Message};
 
 use super::account;
+use super::finger;
 use super::held::shared;
 use super::keepass::{self, Trouble};
 use crate::config::Settings;
@@ -42,6 +43,7 @@ pub struct Ask {
     pub filling: bool,
     pub aside: bool,
     pub note: Option<(String, bool)>,
+    pub finger: bool,
 }
 
 pub struct Asking {
@@ -451,6 +453,8 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
             Event::Said(_, Said::Asks { text, plain }) => {
                 waits = true;
 
+                change(|ask| ask.finger = false);
+
                 let password = is_password(&text);
 
                 if !password {
@@ -464,6 +468,17 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
                 });
             }
             Event::Said(_, Said::Tells { text, wrong }) => {
+                let finger = finger::understood(&text);
+                let text = finger.map_or(text, String::from);
+
+                if finger.is_some() {
+                    change(|ask| ask.finger = true);
+                }
+
+                if finger.is_some() && !wrong && complaint.is_some() {
+                    continue;
+                }
+
                 if wrong {
                     complaint = Some(text.clone());
                 }
@@ -503,7 +518,12 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
 
                 change(|ask| {
                     ask.checking = begun;
-                    ask.note = if begun { None } else { gone() };
+
+                    ask.note = match () {
+                        () if !begun => gone(),
+                        () if ask.finger => Some((String::from(t("The password is next, the reader still waits", "Пароль проверю следом, считыватель ещё ждёт палец")), false)),
+                        () => None,
+                    };
                 });
             }
             Event::NextUser => {

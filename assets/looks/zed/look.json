@@ -1,0 +1,22 @@
+{
+  "name": "Zed",
+  "icon": "dev.zed.Zed",
+  "programs": [
+    "zeditor",
+    "zed",
+    "dev.zed.Zed"
+  ],
+  "homes": [
+    "$CONFIG/zed"
+  ],
+  "files": {
+    "themes/amend4.json": "zed.json"
+  },
+  "json": [
+    {
+      "file": "settings.json",
+      "key": "theme",
+      "value": "amend4"
+    }
+  ]
+}

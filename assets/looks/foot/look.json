@@ -1,0 +1,17 @@
+{
+  "name": "foot",
+  "icon": "foot",
+  "programs": [
+    "foot"
+  ],
+  "homes": [
+    "$CONFIG/foot"
+  ],
+  "lines": [
+    {
+      "file": "foot.ini",
+      "line": "include=@state@/foot.ini",
+      "first": true
+    }
+  ]
+}

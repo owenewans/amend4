@@ -1,0 +1,121 @@
+@-moz-document regexp("chrome://.*"), regexp("about:(?!blank|srcdoc|reader).*") {
+  :root,
+  :host {
+    color-scheme: @mode@ !important;
+
+    --background-color-canvas: @surface@ !important;
+    --background-color-box: @surface_container@ !important;
+    --background-color-box-info: @surface_container_high@ !important;
+    --background-color-list-item-hover: @surface_container_highest@ !important;
+    --text-color: @on_surface@ !important;
+    --text-color-deemphasized: @on_surface_variant@ !important;
+    --text-color-error: @error@ !important;
+    --border-color: @outline_variant@ !important;
+    --border-color-deemphasized: @outline_variant@ !important;
+    --border-color-interactive: @outline@ !important;
+    --focus-outline-color: @primary@ !important;
+    --link-color: @primary@ !important;
+    --link-color-hover: @primary+on_surface*20@ !important;
+    --link-color-active: @primary+on_surface*35@ !important;
+    --link-color-visited: @tertiary@ !important;
+
+    --color-accent-primary: @primary@ !important;
+    --color-accent-primary-hover: @primary+on_primary*12@ !important;
+    --color-accent-primary-active: @primary+on_primary*22@ !important;
+    --color-accent-primary-selected: @primary@ !important;
+    --button-background-color: @surface_container_high@ !important;
+    --button-background-color-hover: @surface_container_highest@ !important;
+    --button-background-color-active: @surface_container_highest+on_surface*10@ !important;
+    --button-background-color-primary: @primary@ !important;
+    --button-background-color-primary-hover: @primary+on_primary*12@ !important;
+    --button-background-color-primary-active: @primary+on_primary*22@ !important;
+    --button-text-color: @on_surface@ !important;
+    --button-text-color-hover: @on_surface@ !important;
+    --button-text-color-active: @on_surface@ !important;
+    --button-text-color-primary: @on_primary@ !important;
+    --button-text-color-primary-hover: @on_primary@ !important;
+    --button-text-color-primary-active: @on_primary@ !important;
+    --input-background-color: @surface_container_high@ !important;
+    --input-text-color: @on_surface@ !important;
+    --input-border-color: @outline_variant@ !important;
+    --icon-color: @on_surface_variant@ !important;
+    --card-background-color: @surface_container@ !important;
+    --card-border-color: @outline_variant@ !important;
+
+    --toolbox-background-color: @surface_container_low@ !important;
+    --toolbox-background-color-inactive: @surface_container_low@ !important;
+    --toolbox-background-image: none !important;
+    --toolbox-text-color: @on_surface_variant@ !important;
+    --toolbox-text-color-inactive: @on_surface_variant@ !important;
+    --toolbox-text-color-current: @on_surface_variant@ !important;
+    --toolbar-background-color: @surface_container_high@ !important;
+    --toolbar-text-color: @on_surface@ !important;
+    --toolbar-color-scheme: @mode@ !important;
+    --toolbar-field-background-color: @surface_container_low@ !important;
+    --toolbar-field-background-color-focus: @surface_container_highest@ !important;
+    --toolbar-field-text-color: @on_surface@ !important;
+    --toolbar-field-text-color-focus: @on_surface@ !important;
+    --toolbar-field-border-color: transparent !important;
+    --toolbar-field-border-color-focus: @primary@ !important;
+    --toolbarbutton-background-color-hover: @surface_container_highest@ !important;
+    --toolbarbutton-background-color-active: @surface_container_highest+on_surface*10@ !important;
+    --toolbarbutton-icon-fill: @on_surface_variant@ !important;
+    --toolbarbutton-icon-fill-attention: @primary@ !important;
+    --toolbarseparator-color: @outline_variant@ !important;
+    --chrome-content-separator-color: transparent !important;
+
+    --tab-background-color-selected: @surface_container_highest@ !important;
+    --tab-background-color-hover: @surface_container_high@ !important;
+    --tab-text-color: @on_surface_variant@ !important;
+    --tab-text-color-hover: @on_surface@ !important;
+    --tab-text-color-selected: @on_surface@ !important;
+    --tab-selected-color-scheme: @mode@ !important;
+    --tabpanel-background-color: @surface@ !important;
+
+    --panel-background-color: @surface_container_high@ !important;
+    --panel-text-color: @on_surface@ !important;
+    --panel-border-color: @outline_variant@ !important;
+    --panel-separator-color: @outline_variant@ !important;
+
+    --sidebar-background-color: @surface_container_low@ !important;
+    --sidebar-text-color: @on_surface@ !important;
+    --sidebar-border-color: @outline_variant@ !important;
+
+    --urlbar-box-background-color: @surface_container_high@ !important;
+    --urlbar-box-background-color-hover: @surface_container_highest@ !important;
+    --urlbar-box-background-color-active: @surface_container_highest@ !important;
+    --urlbarview-background-color-hover: @surface_container_highest+on_surface*6@ !important;
+    --urlbarview-background-color-selected: @secondary_container@ !important;
+    --urlbarview-text-color-selected: @on_secondary_container@ !important;
+    --urlbarview-text-color-action: @primary@ !important;
+    --urlbarview-separator-color: @outline_variant@ !important;
+
+    --newtab-background-color: @surface@ !important;
+    --newtab-background-color-secondary: @surface_container@ !important;
+    --newtab-background-card: @surface_container@ !important;
+    --newtab-text-primary-color: @on_surface@ !important;
+    --newtab-text-secondary-color: @on_surface_variant@ !important;
+    --newtab-primary-action-background: @primary@ !important;
+    --newtab-primary-element-text-color: @on_primary@ !important;
+    --newtab-wordmark-color: @on_surface@ !important;
+    --newtab-border-color: @outline_variant@ !important;
+  }
+
+  ::selection {
+    background-color: @primary@ !important;
+    color: @on_primary@ !important;
+  }
+}
+
+@-moz-document url("chrome://browser/content/browser.xhtml") {
+  #navigator-toolbox {
+    border-bottom: none !important;
+  }
+
+  menupopup,
+  panel {
+    --panel-background-color: @surface_container_high@ !important;
+    --panel-text-color: @on_surface@ !important;
+    --panel-border-color: @outline_variant@ !important;
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "nano",
+  "icon": "nano",
+  "programs": [
+    "nano"
+  ],
+  "homes": [
+    "~"
+  ],
+  "blocks": [
+    {
+      "file": ".nanorc|.config/nano/nanorc",
+      "sign": "#",
+      "from": "nanorc"
+    }
+  ]
+}

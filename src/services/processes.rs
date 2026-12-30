@@ -151,7 +151,7 @@ fn read_all(before: &HashMap<u32, u64>, seconds: f32) -> (Vec<Process>, HashMap<
 }
 
 /// The name and the processor ticks. The name can hold spaces and brackets.
-fn parse_stat(stat: &str) -> Option<(String, u64)> {
+pub(super) fn parse_stat(stat: &str) -> Option<(String, u64)> {
     let (start, end) = (stat.find('(')?, stat.rfind(')')?);
 
     let rest: Vec<&str> = stat[end + 1..].split_whitespace().collect();

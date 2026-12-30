@@ -1,0 +1,79 @@
+@OBSThemeMeta {
+    name: 'Amend4';
+    id: 'com.obsproject.Yami.Amend4';
+    extends: 'com.obsproject.Yami';
+    author: 'amend4';
+    dark: '@is_dark@';
+}
+
+@OBSThemeVars {
+    --grey1: @outline@;
+    --grey2: @surface_container_highest+on_surface*14@;
+    --grey3: @surface_container_highest+on_surface*6@;
+    --grey4: @surface_container_highest@;
+    --grey5: @surface_container_high@;
+    --grey6: @surface_container@;
+    --grey7: @surface@;
+    --grey8: @surface_container_lowest@;
+    --primary: @secondary_container@;
+    --primary_light: @secondary_container+primary*20@;
+    --primary_lighter: @primary@;
+    --primary_dark: @secondary_container+surface*20@;
+    --primary_darker: @secondary_container+surface*40@;
+    --text: @on_surface@;
+    --text_light: @on_surface@;
+    --text_muted: @on_surface_variant@;
+    --text_disabled: @outline@;
+    --text_inactive: @on_surface_variant@;
+    --border_color: @surface_container_highest@;
+    --input_bg: @surface_container_highest@;
+    --input_bg_hover: @surface_container_highest+on_surface*6@;
+    --input_bg_focus: @surface_container_highest@;
+    --input_border: @surface_container_highest@;
+    --input_border_hover: @outline@;
+    --input_border_focus: @primary@;
+    --list_item_bg_selected: @secondary_container@;
+    --list_item_bg_hover: @surface_container_highest@;
+    --button_bg: @surface_container_highest@;
+    --button_bg_hover: @surface_container_highest+on_surface*8@;
+    --button_bg_down: @secondary_container@;
+    --button_bg_disabled: @surface_container_high@;
+    --button_border: @surface_container_highest@;
+    --button_border_hover: @outline@;
+    --button_border_focus: @primary@;
+    --tab_bg: @surface_container_high@;
+    --tab_bg_hover: @surface_container_highest@;
+    --tab_bg_down: @secondary_container@;
+    --separator_hover: @primary@;
+    --scrollbar_handle: @outline_variant@;
+    --scrollbar_hover: @outline@;
+    --scrollbar_down: @primary@;
+    --scrollbar_bg: @surface_container@;
+    --red1: @error@;
+    --red2: @error@;
+    --blue2: @primary@;
+    --white1: @on_surface@;
+    --border_radius: 10px;
+    --border_radius_small: 8px;
+    --border_radius_large: 14px;
+}
+
+.button-primary {
+    background-color: @primary@;
+    color: @on_primary@;
+}
+
+QMenu::item:selected,
+QMenuBar::item:selected {
+    background-color: @secondary_container@;
+    color: @on_secondary_container@;
+}
+
+VolumeMeter {
+    qproperty-backgroundNominalColor: @term2+surface*65@;
+    qproperty-backgroundWarningColor: @term3+surface*65@;
+    qproperty-backgroundErrorColor: @term1+surface*65@;
+    qproperty-foregroundNominalColor: @term2@;
+    qproperty-foregroundWarningColor: @term3@;
+    qproperty-foregroundErrorColor: @term1@;
+}

@@ -13,6 +13,7 @@ use crate::config::{ClockLook, LayoutSign, LockPlace, LockScreen, LockSigns, Set
 use crate::i18n::t;
 use crate::services::account::Account;
 use crate::services::clock::Clock;
+use crate::services::finger::Finger;
 use crate::services::greet::Greeting;
 use crate::services::held::held;
 use crate::services::layout::{self, Layout};
@@ -535,6 +536,24 @@ impl Front<'_> {
 
         if caps > 0.0 {
             row.push((30.0 * caps, around((13.0, FIELD / 2.0), (26.0, FIELD), icon(icons::KEYBOARD_CAPSLOCK, 24.0, c.tertiary)).opacity(caps)));
+        }
+
+        let finger = Finger::read();
+
+        let reads = if self.live { motion::present("lock finger", finger.waits || finger.note.is_some()) } else { 0.0 };
+
+        if reads > 0.0 {
+            let refused = glide("lock finger refused", if finger.note.is_some() { 1.0 } else { 0.0 }, QUICK);
+            let ink = mix(c.primary, c.error, refused);
+
+            row.push((32.0 * reads, around((14.0, FIELD / 2.0), (28.0, FIELD), icon(icons::FINGERPRINT, 26.0, ink)).opacity(reads)));
+
+            if let Some((note, _)) = finger.note {
+                let words = strong(note, 16.0, c.error);
+                let wide = width_of(&words);
+
+                row.push(((wide + 8.0) * refused, around((wide / 2.0 + 2.0, FIELD / 2.0), (wide, FIELD), words).opacity(refused)));
+            }
         }
 
         if let Some(sign) = self.layout() {

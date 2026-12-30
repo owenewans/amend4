@@ -1,0 +1,18 @@
+{
+  "name": "qv4l2",
+  "icon": "qv4l2",
+  "about": {
+    "en": "And qvidcap, when amend4 starts them",
+    "ru": "И qvidcap, если их запускает amend4"
+  },
+  "programs": [
+    "qv4l2",
+    "qvidcap"
+  ],
+  "homes": [
+    "$THEME/qt"
+  ],
+  "files": {
+    "qt.qss": "qt.qss"
+  }
+}

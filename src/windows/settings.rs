@@ -25,13 +25,17 @@ use crate::plugins::{self, ChoiceKind, Plugins, State as Running};
 use crate::services::account::{self, About, Account};
 use crate::services::clipboard::Clips;
 use crate::services::counting::{self, Counting};
+use crate::services::finger::{self, Adding, Finger};
 use crate::services::held::shared;
+use crate::services::keyring::{self, Keyring, State};
+use crate::services::looks::{self, Looks};
 use crate::services::memory::{self, Memory};
 use crate::services::notify::Note;
 use crate::services::openers::{self, Opener, Openers};
 use crate::services::polkit::Asking;
 use crate::services::sharing::{self, Sharing, Standing};
 use crate::services::updates::{self, Step, Updates};
+use crate::services::usage;
 use crate::services::wallpapers::random;
 use crate::services::windows::{self, Compositor, compositor};
 use crate::services::{emoji, niri, quote, scenery, sound, start, thunderbird};
@@ -144,6 +148,9 @@ pub fn open() {
     if windows::raise(NAME, "amend4-settings") {
         return;
     }
+
+    keyring::refresh();
+    finger::refresh();
 
     let settings = Settings::read();
     let config = &settings.config;
@@ -486,9 +493,13 @@ impl Pen<'_> {
 
     /// The symbol and the name of a setting, with something small under it when there is any.
     fn words(self, symbol: &str, name: &str, detail: &str, width: f32) -> Rectangle {
+        self.beside_sign(line_icon(symbol, 24.0, self.c.on_surface_variant), name, detail, width)
+    }
+
+    fn beside_sign(self, sign: impl Widget + 'static, name: &str, detail: &str, width: f32) -> Rectangle {
         Rectangle::new().width(width).height(44.0).align_child(Start, Center).child(
             Row::new(children![
-                Rectangle::new().width(24.0).height(24.0).align_child(Center, Center).child(line_icon(symbol, 24.0, self.c.on_surface_variant)),
+                Rectangle::new().width(24.0).height(24.0).align_child(Center, Center).child(sign),
                 Rectangle::new()
                     .width((width - TEXT).max(0.0))
                     .height(44.0)
@@ -549,6 +560,20 @@ impl Pen<'_> {
         let body = body.fill(lit(&row, surface::inner(self.c.surface_container), self.c.on_surface));
 
         Part { words, body: tap(body, &row, move || toggle(!on)) }
+    }
+
+    fn program(self, id: &str, app: &str, name: &str, detail: &str, on: bool, change: impl Fn(bool) + Clone + 'static) -> Part {
+        let row = format!("row {id}");
+        let inside = self.width - PAD * 2.0;
+
+        let toggle = change.clone();
+        let control = switch(self.c, id, on, change);
+
+        let words = self.beside_sign(ui::app(self.c, app, 28.0), name, detail, inside - width_of(&control));
+
+        let body = self.cell(ROW).child(Row::new(children![words, control]).align(Center)).fill(lit(&row, surface::inner(self.c.surface_container), self.c.on_surface));
+
+        Part { words: format!("{name} {detail}"), body: tap(body, &row, move || toggle(!on)) }
     }
 
     /// A few choices beside a name.
@@ -1000,6 +1025,34 @@ fn colors(pen: Pen) -> Vec<Section> {
     ]
 }
 
+fn programs(pen: Pen, on: bool, without: &[String]) -> Vec<Part> {
+    let looks = Looks::read();
+
+    let count = format!("{} {}", t("Programs found:", "Найдено программ:"), looks.list.len());
+
+    let mut parts = vec![pen.switched("programs", icons::STYLE, t("Color other programs too", "Красить и другие программы"), &count, on, looks::switch_all)];
+
+    for look in looks.list.iter().filter(|_| on) {
+        let trouble = looks.broken.iter().find(|(id, _)| *id == look.id).map(|(_, trouble)| trouble.as_str());
+
+        let detail = match trouble {
+            Some(trouble) => trouble,
+            None if looks.waiting.contains(&look.id) => t("Changes when this program is closed", "Поменяется, когда программа закроется"),
+            None => look.about.text(),
+        };
+
+        let id = look.id.clone();
+
+        parts.push(pen.program(&format!("look {id}"), &look.icon, &look.name, detail, !without.contains(&id), move |on| looks::switch(&id, on)));
+    }
+
+    for (id, trouble) in looks.broken.iter().filter(|(id, _)| on && !looks.list.iter().any(|look| look.id == *id)) {
+        parts.push(pen.detailed(icons::ERROR, id, trouble, Rectangle::new().width(1.0).height(1.0)));
+    }
+
+    parts
+}
+
 fn apps(pen: Pen) -> Vec<Section> {
     let settings = Settings::read();
     let config = &settings.config;
@@ -1031,6 +1084,7 @@ fn apps(pen: Pen) -> Vec<Section> {
                 });
             }),
         ]),
+        section(t("More programs", "Другие программы"), programs(pen, theme.programs, &theme.without)),
         section(t("Your own", "Своё"), vec![pen.line(
             icons::TERMINAL,
             t("Theme hook", "Команда при смене"),
@@ -3026,7 +3080,72 @@ fn user(pen: Pen) -> Vec<Section> {
         pen.detailed(symbol, t("Change the password", "Сменить пароль"), &told(&account, About::Password, usual), change),
     ];
 
-    vec![section("", about), section(t("Password", "Пароль"), password)]
+    vec![section("", about), section(t("Password", "Пароль"), password), section(t("Fingerprint", "Отпечаток пальца"), fingers(pen))]
+}
+
+fn fingers(pen: Pen) -> Vec<Part> {
+    let finger = Finger::read();
+    let c = pen.c;
+
+    if finger.state != finger::State::Ready {
+        let detail = match finger.state {
+            _ if !finger.told.is_empty() => finger.told.as_str(),
+            finger::State::Missing => t("It takes a reader and the package fprintd", "Нужны считыватель и пакет fprintd"),
+            _ => t("Plug one in, laptops often have it built in", "Подключите его, в ноутбуках он часто встроен"),
+        };
+
+        let look = ui::button(c, "finger look", None, t("Look again", "Искать снова"), Look::Tonal, finger::refresh);
+
+        return vec![pen.detailed(icons::FINGERPRINT, t("No reader was found", "Считыватель не найден"), detail, look)];
+    }
+
+    let count = finger.fingers.len();
+
+    let detail = match finger.adding {
+        Some(Adding { done, of }) => {
+            let ask = if finger.swipe { t("Swipe the finger", "Проведите пальцем") } else { t("Touch the reader", "Приложите палец") };
+            let steps = if of > 0 { format!("{ask}, {} {} {of}", (done + 1).min(of), t("of", "из")) } else { String::from(ask) };
+
+            if finger.told.is_empty() { steps } else { format!("{steps}. {}", finger.told) }
+        }
+        None if !finger.told.is_empty() => finger.told.clone(),
+        None if count == 0 => String::from(t("No finger was added yet", "Пальцев пока нет")),
+        None => format!("{}: {count}", t("Fingers", "Пальцев")),
+    };
+
+    let action = match finger.adding {
+        Some(_) => ui::button(c, "finger stop", None, t("Cancel", "Отмена"), Look::Tonal, finger::stop),
+        None if finger.busy => ui::boxed(40.0, 40.0, Rectangle::new().width(24.0).height(24.0).child(ui::loader(24.0, c.primary))),
+        None => ui::button(c, "finger add", None, t("Add a finger", "Добавить палец"), Look::Filled, finger::add),
+    };
+
+    let name = if finger.reader.is_empty() { t("Reader", "Считыватель") } else { &finger.reader };
+    let symbol = if finger.wrong { icons::ERROR } else { icons::FINGERPRINT };
+
+    let mut parts = vec![pen.detailed(symbol, name, &detail, action)];
+
+    if count > 0 {
+        parts.push(pen.toggle("finger lock", icons::LOCK, t("Opens the lock screen", "Открывает экран блокировки"), Settings::read().config.lock.finger, |config, on| {
+            config.lock.finger = on;
+        }));
+    }
+
+    if finger.confirms || (count > 0 && finger::can_confirm()) {
+        parts.push(pen.switched(
+            "finger confirm",
+            icons::KEY,
+            t("Confirms instead of the root password", "Подтверждает вместо пароля администратора"),
+            t("The password is asked after 10 seconds or three tries", "Пароль спросят через 10 секунд или после трёх попыток"),
+            finger.confirms,
+            finger::confirm,
+        ));
+    }
+
+    if count > 0 && !finger.busy {
+        parts.push(pen.button("finger forget", icons::DELETE, t("Remove all fingers", "Удалить все отпечатки"), t("Remove", "Удалить"), Look::Tonal, finger::forget));
+    }
+
+    parts
 }
 
 fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
@@ -3054,6 +3173,30 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
                 }
             }),
         ));
+    }
+
+    let keyring = Keyring::read();
+
+    if keyring.state != State::Other || keyring.on {
+        parts.push(pen.switched(
+            "keyring",
+            icons::VPN_KEY,
+            t("KeePassXC keeps the passwords of programs", "KeePassXC хранит пароли программ"),
+            keyring.about(),
+            keyring.on,
+            keyring::set,
+        ));
+    } else {
+        parts.push(pen.fact(icons::VPN_KEY, t("Keyring", "Хранилище паролей"), t("Not KeePassXC", "Не KeePassXC")));
+    }
+
+    if keyring.state == State::Hidden {
+        let steps = t(
+            "Database, Database settings, Secret Service Integration, choose a group there",
+            "База данных, Параметры базы данных, Интеграция Secret Service, там выбрать группу",
+        );
+
+        parts.push(pen.detailed(icons::KEY, t("One step is left", "Остался один шаг"), steps, ui::button(pen.c, "keyring show", None, t("Open", "Открыть"), Look::Tonal, keyring::show)));
     }
 
     parts
@@ -3109,6 +3252,17 @@ fn general(pen: Pen) -> Vec<Section> {
     vec![
         section(t("Updates", "Обновления"), updating(pen, &config.updates)),
         section(t("Statistics", "Статистика"), counted(pen)),
+        section(t("Usage", "Использование"), vec![
+            pen.switched(
+                "count usage",
+                icons::SCHEDULE,
+                t("Count time, internet and battery of programs", "Считать время, интернет и батарею программ"),
+                t("Stays on this computer, seen in the task manager", "Остаётся на этом компьютере, видно в диспетчере задач"),
+                config.count_usage,
+                |on| Settings::change(|config| config.count_usage = on),
+            ),
+            pen.button("forget usage", icons::DELETE_SWEEP, t("What was counted", "Что насчитано"), t("Clear", "Очистить"), Look::Tonal, usage::forget),
+        ]),
         section(t("Memory", "Память"), filling(pen, &config.memory)),
         section(t("Region", "Регион"), vec![
             pen.pick(

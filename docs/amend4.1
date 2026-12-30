@@ -383,6 +383,22 @@ lists all entries of that group and types the chosen one into the window that wa
 Enter is never pressed. Entries whose title or site is in the title of the window come first, which says nothing about whether the site is genuine.
 When another window has come to the front in the meantime, nothing is typed.
 The compositor has to support the virtual keyboard protocol, as Hyprland, niri and Sway do.
+.PP
+Programs that keep passwords in the keyring of the system need something that holds it.
+The settings, under General, let KeePassXC do that: the shell turns on its Secret Service, and the bus starts it when a password is asked for.
+Which group programs may see is chosen once in KeePassXC, in the settings of the database.
+KeePassXC asks before it gives an entry to a program for the first time.
+.SH FINGERPRINT
+With the package fprintd and a reader it knows, fingers are added in the settings, on the page of the user.
+A finger then opens the lock screen, and the password works at any time. After five wrong fingers only the password does.
+.PP
+A finger can also confirm instead of the root password.
+That is a switch of its own, as it adds a line with
+.B pam_fprintd
+to
+.IR /etc/pam.d/polkit\-1 ,
+which takes the root password once. The password is asked after ten seconds or three wrong fingers.
+Turning it off takes the line out again. The login after the start stays with the password.
 .SH USER
 The settings change the name, the picture and the password of the user, and the lock screen shows the first two. The login stays as it is.
 The name and the picture are kept by
@@ -396,6 +412,21 @@ which decides whether a new one is good enough. An entry in KeePassXC is not cha
 switches the whole shell. Every widget on the desktop can be light or dark on its own.
 The choice is in the settings, under Desktop, for each widget and for all of them at once. Without one they follow the system.
 While the widgets are being arranged, a button on each of them switches it too.
+.SH APP THEMES
+The settings, under App themes, bring the colors of the shell into other programs.
+It is off at first, because it changes their settings: a file of the shell is added, and a line or a key points to it.
+Turning it off, for all or for one of them, takes that out and puts the old values back.
+A program that saves its settings when it ends is changed once it is closed.
+.PP
+A theme of your own is a folder in
+.I ~/.config/amend4/looks
+with a
+.I look.json
+and templates that name colors, like
+.BR @surface@ .
+How to write one is described in
+.I .agents/skills/amend4\-theme/SKILL.md
+of the source, for people and for assistants.
 .SH DEFAULT APPS
 The settings choose which program opens links, mail, folders, pictures, video, music, text, PDF, archives and torrents.
 A program gets every type of that sort it says it can open, and types it does not know stay with the one that had them.
@@ -407,6 +438,14 @@ file managers and browsers look for it, so it holds without the shell too.
 Programs that need a terminal are only offered when
 .B xdg-terminal-exec
 is installed.
+.SH USAGE
+The task manager shows under Usage how long every program was in front, what it has sent and received, and on a laptop how much of the battery it took, for today, 7 or 30 days.
+Time stops while the screen is locked or nothing was touched for three minutes.
+The traffic of a program is that of its TCP connections. The rest, like QUIC, goes to the program that is alone in using it, or else to Everything else.
+The battery is shared out by the time on the processor, so it is an estimate.
+The numbers stay in
+.IR ~/.local/state/amend4/usage.json .
+The settings, under General, turn the counting off or clear it.
 .SH MEMORY
 A computer without free memory stands still. Before that happens, when hardly any memory and swap are left, the shell closes all programs and starts again.
 They are asked to end first and are killed after three seconds, so what was not saved is lost.

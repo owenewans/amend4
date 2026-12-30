@@ -15,6 +15,7 @@ What amend4 changed
 - all windows share one painter, with its shaders, letters and pictures, and a frame that looks like the last one is not drawn at all
 - a shader can take away what is under it in the same rectangle instead of drawing over it, with `shader_erases`
 - the lock screen can stay for a moment after the right password to show how it opens, with `linger` and `leave`, and tells since when it is there
+- something else than a password can end the lock it was asked about, with `accept`
 - the windows of the lock are made as soon as it is asked for, so niri does not wait a second for them
 - vello only works out the part of a window that its shapes cover, and the result is kept for as long as the shapes stay the same
 - pictures are read on a few threads, go to the graphics card from there, and are not kept in memory twice

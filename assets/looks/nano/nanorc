@@ -1,0 +1,11 @@
+set titlecolor bold,@on_secondary_container:short@,@secondary_container:short@
+set promptcolor @on_surface:short@,@surface_container_highest:short@
+set statuscolor bold,@on_primary:short@,@primary:short@
+set errorcolor bold,@on_error:short@,@error:short@
+set spotlightcolor @on_primary:short@,@primary:short@
+set selectedcolor @on_primary_container:short@,@primary_container:short@
+set stripecolor ,@surface_container_high:short@
+set scrollercolor @primary:short@,@surface_container:short@
+set numbercolor @outline:short@
+set keycolor bold,@primary:short@
+set functioncolor @on_surface_variant:short@

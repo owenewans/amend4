@@ -1,6 +1,7 @@
 //! Knowing when nobody has used the mouse or the keyboard for a while. The compositor counts that, and
 //! leaves out the time in which a video keeps the screen on.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -76,6 +77,30 @@ impl Link {
         std::thread::spawn(move || while events.blocking_dispatch(&mut State).is_ok() {});
 
         Some(Self { connection, queue, notifier, seat, waiting: None })
+    }
+}
+
+pub fn follow(time: Duration, away: &'static AtomicBool) {
+    let Some(link) = Link::new() else {
+        return;
+    };
+
+    let milliseconds = u32::try_from(time.as_millis()).unwrap_or(u32::MAX);
+
+    let notification = link.notifier.get_idle_notification(milliseconds, &link.seat, &link.queue, away);
+
+    let _ = link.connection.flush();
+
+    std::mem::forget((link, notification));
+}
+
+impl Dispatch<Notification, &'static AtomicBool> for State {
+    fn event(_: &mut Self, _: &Notification, event: Event, away: &&'static AtomicBool, _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            Event::Idled => away.store(true, Ordering::Relaxed),
+            Event::Resumed => away.store(false, Ordering::Relaxed),
+            _ => {}
+        }
     }
 }
 

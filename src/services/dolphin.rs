@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use amane::Color;
 
-use super::quote;
+use super::{looks, quote};
 use crate::config::{Settings, write_atomically};
 use crate::paths;
 use crate::theme::{Scheme, luminance, mix};
@@ -36,7 +36,13 @@ pub fn export(scheme: &Scheme) {
 pub fn dressed(command: &str) -> Cow<'_, str> {
     let (program, rest) = command.trim_start().split_once(' ').unwrap_or((command.trim(), ""));
 
-    let is_ours = matches!(program.strip_prefix("/usr/bin/").unwrap_or(program), "dolphin" | "gwenview" | "haruna");
+    let name = program.strip_prefix("/usr/bin/").unwrap_or(program);
+
+    if let Some(command) = looks::dressed(name, program, rest) {
+        return Cow::Owned(command);
+    }
+
+    let is_ours = matches!(name, "dolphin" | "gwenview" | "haruna");
 
     if !is_ours || !Settings::read().config.theme.dolphin || !folder().join("style.qss").is_file() {
         return Cow::Borrowed(command);

@@ -1,0 +1,35 @@
+{
+  "name": "Firefox",
+  "icon": "firefox",
+  "about": {
+    "en": "Seen after Firefox is started again",
+    "ru": "Видно после перезапуска Firefox"
+  },
+  "programs": [
+    "firefox"
+  ],
+  "homes": [
+    "$CONFIG/mozilla/firefox/*",
+    "~/.mozilla/firefox/*"
+  ],
+  "has": "prefs.js",
+  "files": {
+    "chrome/amend4.css": "firefox.css"
+  },
+  "lines": [
+    {
+      "file": "chrome/userChrome.css",
+      "line": "@import \"amend4.css\";",
+      "first": true
+    },
+    {
+      "file": "chrome/userContent.css",
+      "line": "@import \"amend4.css\";",
+      "first": true
+    },
+    {
+      "file": "user.js",
+      "line": "user_pref(\"toolkit.legacyUserProfileCustomizations.stylesheets\", true);"
+    }
+  ]
+}

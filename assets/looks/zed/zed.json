@@ -1,0 +1,432 @@
+{
+  "$schema": "https://zed.dev/schema/themes/v0.2.0.json",
+  "name": "amend4",
+  "author": "amend4",
+  "themes": [
+    {
+      "name": "amend4",
+      "appearance": "@mode@",
+      "style": {
+        "border": "@outline_variant@",
+        "border.variant": "@outline_variant+surface*50@",
+        "border.focused": "@primary@",
+        "border.selected": "@primary@",
+        "border.disabled": "@outline_variant+surface*60@",
+        "elevated_surface.background": "@surface_container_high@",
+        "surface.background": "@surface_container@",
+        "background": "@surface_container_low@",
+        "element.background": "@surface_container_high@",
+        "element.hover": "@surface_container_highest@",
+        "element.active": "@secondary_container@",
+        "element.selected": "@secondary_container@",
+        "element.disabled": "@surface_container@",
+        "ghost_element.hover": "@surface_container_high@",
+        "ghost_element.active": "@secondary_container@",
+        "ghost_element.selected": "@secondary_container@",
+        "ghost_element.disabled": "@surface_container@",
+        "text": "@on_surface@",
+        "text.muted": "@on_surface_variant@",
+        "text.placeholder": "@outline@",
+        "text.disabled": "@outline@",
+        "text.accent": "@primary@",
+        "icon": "@on_surface@",
+        "icon.muted": "@on_surface_variant@",
+        "icon.disabled": "@outline@",
+        "icon.placeholder": "@outline@",
+        "icon.accent": "@primary@",
+        "debugger.accent": "@error@",
+        "status_bar.background": "@surface_container_low@",
+        "title_bar.background": "@surface_container_low@",
+        "title_bar.inactive_background": "@surface_container_low@",
+        "toolbar.background": "@surface@",
+        "tab_bar.background": "@surface_container_low@",
+        "tab.inactive_background": "@surface_container_low@",
+        "tab.active_background": "@surface@",
+        "panel.background": "@surface_container_low@",
+        "panel.focused_border": "@primary@",
+        "panel.indent_guide": "@outline_variant@",
+        "panel.indent_guide_hover": "@outline@",
+        "panel.indent_guide_active": "@primary@",
+        "panel.overlay_background": "@surface_container_high@",
+        "panel.overlay_hover": "@surface_container_highest@",
+        "pane.focused_border": "@primary@",
+        "pane_group.border": "@outline_variant@",
+        "scrollbar.thumb.background": "@outline_variant@",
+        "scrollbar.thumb.hover_background": "@outline@",
+        "scrollbar.thumb.active_background": "@primary@",
+        "scrollbar.track.background": "@surface@",
+        "editor.foreground": "@on_surface@",
+        "editor.background": "@surface@",
+        "editor.gutter.background": "@surface@",
+        "editor.subheader.background": "@surface_container@",
+        "editor.active_line.background": "@surface_container_low@",
+        "editor.highlighted_line.background": "@surface_container@",
+        "editor.debugger_active_line.background": "@error_container@",
+        "editor.line_number": "@outline@",
+        "editor.active_line_number": "@primary@",
+        "editor.hover_line_number": "@on_surface_variant@",
+        "editor.invisible": "@outline_variant@",
+        "editor.wrap_guide": "@outline_variant@",
+        "editor.active_wrap_guide": "@outline@",
+        "editor.indent_guide": "@outline_variant@",
+        "editor.indent_guide_active": "@outline@",
+        "terminal.background": "@surface@",
+        "terminal.foreground": "@on_surface@",
+        "terminal.bright_foreground": "@on_surface@",
+        "terminal.dim_foreground": "@on_surface_variant@",
+        "terminal.ansi.background": "@surface@",
+        "link_text.hover": "@primary@",
+        "version_control.added": "@term2@",
+        "version_control.deleted": "@term1@",
+        "version_control.modified": "@term3@",
+        "version_control.renamed": "@term4@",
+        "version_control.conflict": "@tertiary@",
+        "version_control.ignored": "@outline@",
+        "border.transparent": "#00000000",
+        "element.selection_background": "@primary@40",
+        "ghost_element.background": "#00000000",
+        "drop_target.background": "@primary@30",
+        "search.match_background": "@tertiary@50",
+        "search.active_match_background": "@primary@70",
+        "scrollbar.thumb.border": "#00000000",
+        "scrollbar.track.border": "#00000000",
+        "editor.document_highlight.read_background": "@primary@25",
+        "editor.document_highlight.write_background": "@primary@35",
+        "editor.document_highlight.bracket_background": "@primary@35",
+        "terminal.ansi.black": "@term0@",
+        "terminal.ansi.bright_black": "@term8@",
+        "terminal.ansi.dim_black": "@term0+surface*35@",
+        "terminal.ansi.red": "@term1@",
+        "terminal.ansi.bright_red": "@term9@",
+        "terminal.ansi.dim_red": "@term1+surface*35@",
+        "terminal.ansi.green": "@term2@",
+        "terminal.ansi.bright_green": "@term10@",
+        "terminal.ansi.dim_green": "@term2+surface*35@",
+        "terminal.ansi.yellow": "@term3@",
+        "terminal.ansi.bright_yellow": "@term11@",
+        "terminal.ansi.dim_yellow": "@term3+surface*35@",
+        "terminal.ansi.blue": "@term4@",
+        "terminal.ansi.bright_blue": "@term12@",
+        "terminal.ansi.dim_blue": "@term4+surface*35@",
+        "terminal.ansi.magenta": "@term5@",
+        "terminal.ansi.bright_magenta": "@term13@",
+        "terminal.ansi.dim_magenta": "@term5+surface*35@",
+        "terminal.ansi.cyan": "@term6@",
+        "terminal.ansi.bright_cyan": "@term14@",
+        "terminal.ansi.dim_cyan": "@term6+surface*35@",
+        "terminal.ansi.white": "@term7@",
+        "terminal.ansi.bright_white": "@term15@",
+        "terminal.ansi.dim_white": "@term7+surface*35@",
+        "conflict": "@tertiary@",
+        "conflict.background": "@tertiary+surface_container*80@",
+        "conflict.border": "@tertiary+surface*60@",
+        "created": "@term2@",
+        "created.background": "@term2+surface_container*80@",
+        "created.border": "@term2+surface*60@",
+        "deleted": "@term1@",
+        "deleted.background": "@term1+surface_container*80@",
+        "deleted.border": "@term1+surface*60@",
+        "error": "@error@",
+        "error.background": "@error+surface_container*80@",
+        "error.border": "@error+surface*60@",
+        "hidden": "@outline@",
+        "hidden.background": "@outline+surface_container*80@",
+        "hidden.border": "@outline+surface*60@",
+        "hint": "@primary@",
+        "hint.background": "@primary+surface_container*80@",
+        "hint.border": "@primary+surface*60@",
+        "ignored": "@outline@",
+        "ignored.background": "@outline+surface_container*80@",
+        "ignored.border": "@outline+surface*60@",
+        "info": "@primary@",
+        "info.background": "@primary+surface_container*80@",
+        "info.border": "@primary+surface*60@",
+        "modified": "@term3@",
+        "modified.background": "@term3+surface_container*80@",
+        "modified.border": "@term3+surface*60@",
+        "predictive": "@outline@",
+        "predictive.background": "@outline+surface_container*80@",
+        "predictive.border": "@outline+surface*60@",
+        "renamed": "@term4@",
+        "renamed.background": "@term4+surface_container*80@",
+        "renamed.border": "@term4+surface*60@",
+        "success": "@term2@",
+        "success.background": "@term2+surface_container*80@",
+        "success.border": "@term2+surface*60@",
+        "unreachable": "@outline@",
+        "unreachable.background": "@outline+surface_container*80@",
+        "unreachable.border": "@outline+surface*60@",
+        "warning": "@term3@",
+        "warning.background": "@term3+surface_container*80@",
+        "warning.border": "@term3+surface*60@",
+        "syntax": {
+          "attribute": {
+            "color": "@term4@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "boolean": {
+            "color": "@term3@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "comment": {
+            "color": "@outline@",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "comment.doc": {
+            "color": "@on_surface_variant@",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "constant": {
+            "color": "@term3@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "constant.builtin": {
+            "color": "@term3@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "constructor": {
+            "color": "@term4@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "embedded": {
+            "color": "@on_surface@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "emphasis": {
+            "color": "@primary@",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "emphasis.strong": {
+            "color": "@primary@",
+            "font_style": null,
+            "font_weight": 700
+          },
+          "enum": {
+            "color": "@term6@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function": {
+            "color": "@primary@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.builtin": {
+            "color": "@primary@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "hint": {
+            "color": "@secondary@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "keyword": {
+            "color": "@term5@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "label": {
+            "color": "@primary@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "link_text": {
+            "color": "@primary@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "link_uri": {
+            "color": "@term6@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "namespace": {
+            "color": "@on_surface@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "number": {
+            "color": "@term3@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "operator": {
+            "color": "@on_surface_variant@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "predictive": {
+            "color": "@outline@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "preproc": {
+            "color": "@term5@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "primary": {
+            "color": "@on_surface@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "property": {
+            "color": "@term4@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "punctuation": {
+            "color": "@on_surface_variant@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "punctuation.bracket": {
+            "color": "@on_surface_variant@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "punctuation.delimiter": {
+            "color": "@on_surface_variant@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "punctuation.list_marker": {
+            "color": "@primary@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "punctuation.special": {
+            "color": "@tertiary@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "selector": {
+            "color": "@term5@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "string": {
+            "color": "@term2@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "string.escape": {
+            "color": "@term6@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "string.regex": {
+            "color": "@term6@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "string.special": {
+            "color": "@term6@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "string.special.symbol": {
+            "color": "@term6@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "tag": {
+            "color": "@term1@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "text.literal": {
+            "color": "@term2@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "title": {
+            "color": "@primary@",
+            "font_style": null,
+            "font_weight": 700
+          },
+          "type": {
+            "color": "@term6@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "variable": {
+            "color": "@on_surface@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "variable.special": {
+            "color": "@term1@",
+            "font_style": null,
+            "font_weight": null
+          },
+          "variant": {
+            "color": "@term4@",
+            "font_style": null,
+            "font_weight": null
+          }
+        },
+        "players": [
+          {
+            "cursor": "@primary@",
+            "background": "@primary@",
+            "selection": "@primary@40"
+          },
+          {
+            "cursor": "@tertiary@",
+            "background": "@tertiary@",
+            "selection": "@tertiary@40"
+          },
+          {
+            "cursor": "@term2@",
+            "background": "@term2@",
+            "selection": "@term2@40"
+          },
+          {
+            "cursor": "@term3@",
+            "background": "@term3@",
+            "selection": "@term3@40"
+          },
+          {
+            "cursor": "@term4@",
+            "background": "@term4@",
+            "selection": "@term4@40"
+          },
+          {
+            "cursor": "@term5@",
+            "background": "@term5@",
+            "selection": "@term5@40"
+          },
+          {
+            "cursor": "@term6@",
+            "background": "@term6@",
+            "selection": "@term6@40"
+          },
+          {
+            "cursor": "@error@",
+            "background": "@error@",
+            "selection": "@error@40"
+          }
+        ],
+        "accents": [
+          "@primary@",
+          "@tertiary@",
+          "@term2@",
+          "@term3@",
+          "@term5@",
+          "@term6@"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "Wofi",
+  "icon": "wofi",
+  "programs": [
+    "wofi"
+  ],
+  "homes": [
+    "$CONFIG/wofi"
+  ],
+  "files": {
+    "amend4.css": "wofi.css"
+  },
+  "lines": [
+    {
+      "file": "style.css",
+      "line": "@import url(\"file://@home@/amend4.css\");",
+      "first": true
+    }
+  ]
+}

@@ -25,6 +25,7 @@ const SERVICE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const ITEM: &str = "org.freedesktop.Secret.Item";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
+const WINDOW: &str = "org.keepassxc.KeePassXC.MainWindow";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Trouble {
@@ -38,7 +39,7 @@ pub enum Trouble {
 impl Trouble {
     pub fn text(self) -> &'static str {
         match self {
-            Self::Off => t("Turn on Secret Service in KeePassXC", "Включите Secret Service в KeePassXC"),
+            Self::Off => t("Turn on KeePassXC in the settings, under General", "Включите KeePassXC в настройках, в «Общие»"),
             Self::Locked => t("The KeePassXC database is locked", "База KeePassXC заблокирована"),
             Self::Missing => t("No such entry in KeePassXC", "Такой записи в KeePassXC нет"),
             Self::Refused => t("KeePassXC did not allow it", "KeePassXC не дал доступ"),
@@ -55,7 +56,67 @@ impl From<zbus::Error> for Trouble {
 
 static BUS: LazyLock<Option<Connection>> = LazyLock::new(|| Connection::session().ok());
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Standing {
+    Nobody,
+    Other,
+    Empty,
+    Locked,
+    Open,
+}
+
+pub fn standing() -> Standing {
+    let Some(bus) = BUS.as_ref() else {
+        return Standing::Nobody;
+    };
+
+    if owner(bus, NAME).is_none() {
+        return Standing::Nobody;
+    }
+
+    let Ok(keepass) = Keepass::find() else {
+        return Standing::Other;
+    };
+
+    match keepass.collections() {
+        Ok(collections) if collections.is_empty() => Standing::Empty,
+        _ if keepass.any_open() == Ok(true) => Standing::Open,
+        _ => Standing::Locked,
+    }
+}
+
+pub fn is_running() -> bool {
+    BUS.as_ref().is_some_and(|bus| owner(bus, WINDOW).is_some())
+}
+
+pub fn wake() {
+    const TRIES: u32 = 40;
+    const STEP: Duration = Duration::from_millis(100);
+
+    let Some(bus) = BUS.as_ref() else {
+        return;
+    };
+
+    if owner(bus, NAME).is_some() {
+        return;
+    }
+
+    let started = bus.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "StartServiceByName", &(NAME, 0u32));
+
+    for _ in 0..if started.is_ok() { TRIES } else { 0 } {
+        if is_running() {
+            break;
+        }
+
+        std::thread::sleep(STEP);
+    }
+}
+
 pub fn password(title: &str, user: &str, wanted: bool, aside: &dyn Fn()) -> Result<String, Trouble> {
+    if wanted {
+        wake();
+    }
+
     let keepass = Keepass::find()?;
 
     keepass.open(wanted, aside)?;
@@ -74,6 +135,8 @@ pub struct Entry {
 }
 
 pub fn entries(aside: &dyn Fn()) -> Result<Vec<Entry>, Trouble> {
+    wake();
+
     let keepass = Keepass::find()?;
 
     keepass.open(true, aside)?;
@@ -114,8 +177,6 @@ struct Keepass {
 
 impl Keepass {
     fn find() -> Result<Self, Trouble> {
-        const WINDOW: &str = "org.keepassxc.KeePassXC.MainWindow";
-
         let bus = BUS.as_ref().ok_or(Trouble::Failed)?;
 
         let owner = owner(bus, NAME).ok_or(Trouble::Off)?;

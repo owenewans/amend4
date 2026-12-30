@@ -573,7 +573,7 @@ fn export(scheme: &Scheme, mode: Mode) {
     let bare = |color: Color| String::from(color.hex().trim_start_matches('#'));
 
     let foot = format!(
-        "[colors]\nforeground={}\nbackground={}\n{}",
+        "[colors-dark]\nforeground={}\nbackground={}\n{}",
         bare(scheme.on_surface),
         bare(scheme.surface),
         terminal
@@ -614,6 +614,8 @@ fn export(scheme: &Scheme, mode: Mode) {
     if theme.thunderbird {
         crate::services::thunderbird::export(scheme, mode);
     }
+
+    crate::services::looks::export(scheme, mode);
 
     if theme.sync_apps {
         let preference = if mode == Mode::Dark { "prefer-dark" } else { "prefer-light" };
@@ -688,7 +690,7 @@ fn starship(scheme: &Scheme) -> String {
 }
 
 // the usual sixteen, pulled a little towards the primary so they belong with it
-fn terminal_colors(scheme: &Scheme, mode: Mode) -> [Color; 16] {
+pub fn terminal_colors(scheme: &Scheme, mode: Mode) -> [Color; 16] {
     let hues = match mode {
         Mode::Dark => ["#e5796d", "#9cc28a", "#e0bf7a", "#86aede", "#c79bd6", "#7fc4bd"],
         Mode::Light => ["#a8362b", "#3f7032", "#7a5a0c", "#2f5f9e", "#7d4490", "#1e6f69"],

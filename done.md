@@ -15,6 +15,8 @@ What the branch `tv.gif` adds to amend4
 - **Password picker**<br>`amend4 passwords` types any entry into the window in front: the name, the password or both
 - **Guard against the wrong window**<br>Nothing is typed when another window has come to the front
 - **Your user in the settings**<br>Name, picture and password are changed there, and the lock screen shows the name and the picture
+- **KeePassXC as the keyring**<br>One switch in the settings, and programs keep their passwords there. It starts by itself when one is needed
+- **A finger instead of the password**<br>It opens the lock screen and, if you like, confirms instead of the root password. Fingers are added in the settings, the reader works through fprintd
 - **The same screen when the computer starts**<br>It is turned on in the settings of the lock screen, and if it does not start, an ordinary text login takes its place
 
 <h3><a name="programs"></a><img src="docs/images/done-programs.svg" alt="Programs in your colors" width="100%"></h3>
@@ -23,6 +25,9 @@ What the branch `tv.gif` adds to amend4
 - **Gwenview and Haruna in theme colors**<br>Pictures and video look the same as the files
 - **Theme for Prism Launcher**<br>It is in the settings of Prism under the name Amend4
 - **Theme for Thunderbird**<br>Mail, letters, the calendar and its settings, new colors show after a restart of Thunderbird
+- **Themes for 18 more programs**<br>Firefox, Telegram, OBS, Krita, Blender, Zed, qBittorrent, KeePassXC, LibreOffice, the terminals and others. Off until you turn it on, and everything is put back when you turn it off
+- **Themes of your own**<br>A folder in `~/.config/amend4/looks` with a template, and the shell fills in the colors
+- **Rules for other AIs**<br>[One file](.agents/skills/amend4-theme/SKILL.md) that explains to any assistant how to make a theme for a program
 - **A page for app themes**<br>All of these switches are in one place in the settings
 - **Light or dark widgets**<br>Each widget on the desktop can be light or dark on its own, whatever the system is
 - **Flat app icons**<br>Without gradients, like on Android
@@ -36,6 +41,12 @@ What the branch `tv.gif` adds to amend4
 - **A report on the memory**<br>What filled it, what grew and started before that, and the system log of that time
 - **A report after a freeze**<br>If the computer froze all the same, the report shows after the next start
 - **`amend4 memory`**<br>Opens the last report, and `amend4 memory text` prints it
+
+<h3><a name="usage"></a><img src="docs/images/done-usage.svg" alt="What programs take" width="100%"></h3>
+
+- **Time, internet and battery of every program**<br>In the task manager under Usage, the battery on laptops
+- **Today, 7 days or 30**<br>With a graph by hours or by days, sorted by a press on a card
+- **Only on this computer**<br>The numbers are sent nowhere, and the settings turn the counting off or clear it
 
 <h3><a name="updates"></a><img src="docs/images/done-updates.svg" alt="Updates that come ready" width="100%"></h3>
 

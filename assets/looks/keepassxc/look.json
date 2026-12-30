@@ -1,0 +1,25 @@
+{
+  "name": "KeePassXC",
+  "icon": "org.keepassxc.KeePassXC",
+  "about": {
+    "en": "Colors of GTK, when amend4 starts it",
+    "ru": "Цвета GTK, если его запускает amend4"
+  },
+  "programs": [
+    "keepassxc"
+  ],
+  "homes": [
+    "$CONFIG/keepassxc"
+  ],
+  "values": [
+    {
+      "file": "keepassxc.ini",
+      "section": "GUI",
+      "key": "ApplicationTheme",
+      "value": "classic"
+    }
+  ],
+  "busy": [
+    "keepassxc"
+  ]
+}

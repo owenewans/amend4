@@ -1,0 +1,27 @@
+{
+  "name": "OBS Studio",
+  "icon": "com.obsproject.Studio",
+  "programs": [
+    "obs",
+    "com.obsproject.Studio"
+  ],
+  "homes": [
+    "$CONFIG/obs-studio",
+    "~/.var/app/com.obsproject.Studio/config/obs-studio"
+  ],
+  "has": "user.ini",
+  "files": {
+    "themes/Amend4.ovt": "obs.ovt"
+  },
+  "values": [
+    {
+      "file": "user.ini",
+      "section": "Appearance",
+      "key": "Theme",
+      "value": "com.obsproject.Yami.Amend4"
+    }
+  ],
+  "busy": [
+    "obs"
+  ]
+}

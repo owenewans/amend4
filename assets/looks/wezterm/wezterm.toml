@@ -1,0 +1,40 @@
+[colors]
+foreground = "@on_surface@"
+background = "@surface@"
+cursor_bg = "@primary@"
+cursor_fg = "@on_primary@"
+cursor_border = "@primary@"
+selection_bg = "@primary_container@"
+selection_fg = "@on_primary_container@"
+scrollbar_thumb = "@outline_variant@"
+split = "@outline_variant@"
+compose_cursor = "@tertiary@"
+ansi = ["@term0@", "@term1@", "@term2@", "@term3@", "@term4@", "@term5@", "@term6@", "@term7@"]
+brights = ["@term8@", "@term9@", "@term10@", "@term11@", "@term12@", "@term13@", "@term14@", "@term15@"]
+
+[colors.tab_bar]
+background = "@surface_container_low@"
+inactive_tab_edge = "@surface_container_low@"
+
+[colors.tab_bar.active_tab]
+bg_color = "@secondary_container@"
+fg_color = "@on_secondary_container@"
+
+[colors.tab_bar.inactive_tab]
+bg_color = "@surface_container_low@"
+fg_color = "@on_surface_variant@"
+
+[colors.tab_bar.inactive_tab_hover]
+bg_color = "@surface_container_high@"
+fg_color = "@on_surface@"
+
+[colors.tab_bar.new_tab]
+bg_color = "@surface_container_low@"
+fg_color = "@on_surface_variant@"
+
+[colors.tab_bar.new_tab_hover]
+bg_color = "@surface_container_high@"
+fg_color = "@on_surface@"
+
+[metadata]
+name = "amend4"

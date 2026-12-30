@@ -1,0 +1,20 @@
+{
+  "name": "WezTerm",
+  "icon": "org.wezfurlong.wezterm",
+  "about": {
+    "en": "With a wezterm.lua of your own, add config.color_scheme = \"amend4\" to it",
+    "ru": "Если wezterm.lua уже есть, добавьте в него config.color_scheme = \"amend4\""
+  },
+  "programs": [
+    "wezterm"
+  ],
+  "homes": [
+    "~"
+  ],
+  "files": {
+    ".config/wezterm/colors/amend4.toml": "wezterm.toml"
+  },
+  "new": {
+    ".wezterm.lua|.config/wezterm/wezterm.lua": "wezterm.lua"
+  }
+}

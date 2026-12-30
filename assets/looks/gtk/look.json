@@ -1,0 +1,28 @@
+{
+  "name": "GTK",
+  "icon": "org.gtk.Demo4",
+  "about": {
+    "en": "LibreOffice, network connections, Throne and others",
+    "ru": "LibreOffice, сетевые подключения, Throne и другие"
+  },
+  "programs": [],
+  "homes": [
+    "$CONFIG"
+  ],
+  "files": {
+    "gtk-3.0/amend4.css": "gtk3.css",
+    "gtk-4.0/amend4.css": "gtk4.css"
+  },
+  "lines": [
+    {
+      "file": "gtk-3.0/gtk.css",
+      "line": "@import \"amend4.css\";",
+      "first": true
+    },
+    {
+      "file": "gtk-4.0/gtk.css",
+      "line": "@import \"amend4.css\";",
+      "first": true
+    }
+  ]
+}

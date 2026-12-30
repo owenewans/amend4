@@ -1,0 +1,248 @@
+@define-color theme_bg_color @surface@;
+@define-color theme_fg_color @on_surface@;
+@define-color theme_base_color @surface_container_low@;
+@define-color theme_text_color @on_surface@;
+@define-color theme_selected_bg_color @primary@;
+@define-color theme_selected_fg_color @on_primary@;
+@define-color insensitive_bg_color @surface@;
+@define-color insensitive_fg_color @outline@;
+@define-color insensitive_base_color @surface@;
+@define-color theme_unfocused_bg_color @surface@;
+@define-color theme_unfocused_fg_color @on_surface@;
+@define-color theme_unfocused_base_color @surface_container_low@;
+@define-color theme_unfocused_text_color @on_surface@;
+@define-color theme_unfocused_selected_bg_color @primary@;
+@define-color theme_unfocused_selected_fg_color @on_primary@;
+@define-color unfocused_insensitive_color @outline@;
+@define-color borders @outline_variant@;
+@define-color unfocused_borders @outline_variant@;
+@define-color link_color @primary@;
+@define-color content_view_bg @surface_container_low@;
+@define-color text_view_bg @surface_container_low@;
+@define-color accent_color @primary@;
+@define-color accent_bg_color @primary@;
+@define-color accent_fg_color @on_primary@;
+@define-color destructive_color @error@;
+@define-color destructive_bg_color @error@;
+@define-color destructive_fg_color @on_error@;
+@define-color success_color @term2@;
+@define-color success_bg_color @term2@;
+@define-color success_fg_color @surface@;
+@define-color warning_color @term3@;
+@define-color warning_bg_color @term3@;
+@define-color warning_fg_color @surface@;
+@define-color error_color @error@;
+@define-color error_bg_color @error@;
+@define-color error_fg_color @on_error@;
+@define-color window_bg_color @surface@;
+@define-color window_fg_color @on_surface@;
+@define-color view_bg_color @surface_container_low@;
+@define-color view_fg_color @on_surface@;
+@define-color headerbar_bg_color @surface_container@;
+@define-color headerbar_fg_color @on_surface@;
+@define-color headerbar_backdrop_color @surface@;
+@define-color headerbar_border_color @outline_variant@;
+@define-color sidebar_bg_color @surface_container@;
+@define-color sidebar_fg_color @on_surface@;
+@define-color sidebar_backdrop_color @surface_container_low@;
+@define-color secondary_sidebar_bg_color @surface_container_low@;
+@define-color secondary_sidebar_fg_color @on_surface@;
+@define-color secondary_sidebar_backdrop_color @surface@;
+@define-color card_bg_color @surface_container@;
+@define-color card_fg_color @on_surface@;
+@define-color dialog_bg_color @surface_container_high@;
+@define-color dialog_fg_color @on_surface@;
+@define-color popover_bg_color @surface_container_high@;
+@define-color popover_fg_color @on_surface@;
+@define-color thumbnail_bg_color @surface_container_high@;
+@define-color thumbnail_fg_color @on_surface@;
+
+window,
+.background {
+  background-color: @surface@;
+  color: @on_surface@;
+}
+
+headerbar,
+.titlebar,
+menubar,
+toolbar,
+.toolbar,
+.primary-toolbar,
+actionbar > revealer > box,
+statusbar {
+  background-image: none;
+  background-color: @surface_container@;
+  color: @on_surface@;
+  border-color: @surface_container@;
+  box-shadow: none;
+}
+
+.view,
+iconview,
+textview text,
+treeview.view {
+  background-color: @surface_container_low@;
+  color: @on_surface@;
+}
+
+treeview.view header button {
+  background-image: none;
+  background-color: @surface_container@;
+  color: @on_surface_variant@;
+  border-color: @outline_variant@;
+}
+
+row:selected,
+.view:selected,
+treeview.view:selected,
+iconview:selected,
+menuitem:hover,
+menu menuitem:hover,
+modelbutton.flat:hover {
+  background-image: none;
+  background-color: @secondary_container@;
+  color: @on_secondary_container@;
+}
+
+selection,
+textview text selection,
+entry selection {
+  background-color: @primary@;
+  color: @on_primary@;
+}
+
+button {
+  background-image: none;
+  background-color: @surface_container_high@;
+  color: @on_surface@;
+  border-color: @surface_container_high@;
+  border-radius: 12px;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+button:hover {
+  background-image: none;
+  background-color: @surface_container_highest@;
+}
+
+button:checked,
+button:active {
+  background-image: none;
+  background-color: @secondary_container@;
+  color: @on_secondary_container@;
+}
+
+button:disabled {
+  background-image: none;
+  background-color: @surface_container@;
+  color: @outline@;
+}
+
+button.suggested-action {
+  background-color: @primary@;
+  color: @on_primary@;
+}
+
+button.destructive-action {
+  background-color: @error@;
+  color: @on_error@;
+}
+
+headerbar button,
+toolbar button,
+button.flat {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+headerbar button:hover,
+toolbar button:hover,
+button.flat:hover {
+  background-color: @surface_container_highest@;
+}
+
+toolbar button:checked,
+button.flat:checked {
+  background-color: @secondary_container@;
+}
+
+entry,
+spinbutton,
+spinbutton entry {
+  background-image: none;
+  background-color: @surface_container_highest@;
+  color: @on_surface@;
+  border-color: @surface_container_highest@;
+  box-shadow: none;
+}
+
+entry:focus,
+spinbutton:focus {
+  border-color: @primary@;
+}
+
+menu,
+.menu,
+.context-menu,
+popover,
+popover.background {
+  background-color: @surface_container_high@;
+  color: @on_surface@;
+  border-color: @outline_variant@;
+}
+
+tooltip,
+tooltip.background {
+  background-color: @surface_container_highest@;
+  color: @on_surface@;
+}
+
+notebook > header,
+notebook > header > tabs > tab {
+  background-image: none;
+  background-color: @surface_container@;
+  color: @on_surface_variant@;
+  border-color: @outline_variant@;
+}
+
+notebook > header > tabs > tab:checked {
+  background-color: @surface_container_high@;
+  color: @primary@;
+  box-shadow: inset 0 -3px @primary@;
+}
+
+notebook > stack:not(:only-child) {
+  background-color: @surface@;
+}
+
+check:checked,
+radio:checked,
+switch:checked {
+  background-image: none;
+  background-color: @primary@;
+  border-color: @primary@;
+  color: @on_primary@;
+}
+
+progressbar progress,
+scale highlight,
+levelbar block.filled {
+  background-image: none;
+  background-color: @primary@;
+  border-color: @primary@;
+}
+
+scrollbar {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+scrollbar slider {
+  background-color: @outline@;
+}
+
+scrollbar slider:hover {
+  background-color: @primary@;
+}

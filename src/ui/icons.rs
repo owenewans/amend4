@@ -66,6 +66,7 @@ pub const EXPAND_MORE: &str = "\u{e5cf}";
 pub const EXTENSION: &str = "\u{e87b}";
 pub const FAVORITE: &str = "\u{e87e}";
 pub const FILTER_NONE: &str = "\u{e3e0}";
+pub const FINGERPRINT: &str = "\u{e90d}";
 pub const FLAG: &str = "\u{f0c6}";
 pub const FOLDER: &str = "\u{e2c7}";
 pub const FOLDER_OPEN: &str = "\u{e2c8}";
