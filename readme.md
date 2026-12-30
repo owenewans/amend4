@@ -1,3 +1,8 @@
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/todo-narrow.svg">
+  <img src="docs/images/todo.svg" alt="To do: Updates without compiling, A default terminal, Terminal editors for text files, Clearer signs for complex icons, Own symbols for mail and archives, Everything here in main. Done: Root password asked by the shell, Passwords from KeePassXC, Dolphin and Prism in theme colors, Flat app icons, Default apps in the settings, Updates from any branch" width="100%">
+</picture>
+
 <p><img src="docs/images/banner.svg" alt="amend4" width="100%"></p>
 
 <p align="center">A Material 3 Expressive desktop shell for Wayland, drawn on the GPU from one Rust binary</p>
