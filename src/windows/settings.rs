@@ -8,17 +8,19 @@ use amane::{
     Center, Color, Column, End, Full, Gradient, Image, Key, Padding, Parent, Rectangle, Row, Service, Stack, Start, TextInput,
     Widget, Window, children, close_window, open_window, window_size,
 };
+use chrono::{Datelike, NaiveDate};
 use serde_json::json;
 
 use crate::config::{
     BarStyle, Behind, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, LauncherLook, LayoutSign, LevelLook, LoadStyle, Mode,
-    Numerals, Pace, Polkit, SCALES, Scene, Settings, Side, Sound, Transition, UpdateMode, UpdateSettings, Wall, Wallpaper, Way, keep, scale, set_scale,
+    Numerals, Pace, Polkit, SCALES, Scene, Settings, Side, Sound, Transition, UpdateMode, UpdateSettings, Wall, Wallpaper, Way, WidgetKind, keep, scale, set_scale,
 };
 use crate::fonts::EmojiFont;
-use crate::i18n::{plural, t};
+use crate::i18n::{day_month, plural, t};
 use crate::panels::launcher;
 use crate::panels::wallpapers::{seeds, swatches, variant_name};
 use crate::plugins::{self, ChoiceKind, Plugins, State as Running};
+use crate::services::account::{self, About, Account};
 use crate::services::clipboard::Clips;
 use crate::services::held::shared;
 use crate::services::notify::Note;
@@ -40,6 +42,7 @@ use crate::ui::{
 };
 
 const NAME: &str = "settings";
+const NEWS: &str = "settings news";
 
 /// The list of pages, and what is left of it in a narrow window.
 const SIDEBAR: f32 = 264.0;
@@ -59,6 +62,7 @@ const TEXT: f32 = 24.0 + 16.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
+    User,
     Style,
     Surfaces,
     Bar,
@@ -71,7 +75,8 @@ pub enum Page {
     General,
 }
 
-const PAGES: [(Page, &str, &str, &str); 10] = [
+const PAGES: [(Page, &str, &str, &str); 11] = [
+    (Page::User, icons::PERSON, "User", "Пользователь"),
     (Page::Style, icons::PALETTE, "Wallpaper and colors", "Обои и цвета"),
     (Page::Surfaces, icons::ANIMATION, "Surfaces and motion", "Поверхности и движение"),
     (Page::Bar, icons::TOOLBAR, "Bar and border", "Панель и обводка"),
@@ -85,7 +90,7 @@ const PAGES: [(Page, &str, &str, &str); 10] = [
 ];
 
 /// Pages that are about the same thing stand together in the list.
-const GROUPS: [usize; 4] = [2, 3, 2, 3];
+const GROUPS: [usize; 5] = [1, 2, 3, 2, 3];
 
 pub struct Shown {
     page: Page,
@@ -136,6 +141,7 @@ pub fn open() {
         ("settings videos", config.capture.videos.clone()),
         ("settings gradient", Some(&config.clock.gradient).filter(|colors| colors.contains('#')).cloned().unwrap_or_default()),
         ("settings find", String::new()),
+        ("settings name", Account::read().name.clone()),
     ];
 
     drop(settings);
@@ -145,6 +151,9 @@ pub fn open() {
     }
 
     FILLED.with_borrow_mut(HashSet::clear);
+
+    Account::forget();
+    forget_passwords();
 
     let mut shown = Shown::write();
 
@@ -276,18 +285,25 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
 
             let part = glide(format!("{id} chosen"), if chosen { 1.0 } else { 0.0 }, QUICK);
 
-            let badge = Rectangle::new()
-                .width(BADGE)
-                .height(BADGE)
-                .radius(Full)
-                .fill(mix(c.primary_container, c.primary, part))
-                .align_child(Center, Center)
-                .child(icon(symbol, 20.0, mix(c.on_primary_container, c.on_primary, part)));
+            let badge = if known == Page::User {
+                ui::avatar(c, BADGE)
+            } else {
+                Rectangle::new()
+                    .width(BADGE)
+                    .height(BADGE)
+                    .radius(Full)
+                    .fill(mix(c.primary_container, c.primary, part))
+                    .align_child(Center, Center)
+                    .child(icon(symbol, 20.0, mix(c.on_primary_container, c.on_primary, part)))
+            };
 
             let mut row: Items = vec![Box::new(badge)];
 
             if !narrow {
-                row.push(Box::new(strong(t(english, russian), BODY, mix(c.on_surface, c.on_secondary_container, part)).elide()));
+                let account = Account::read();
+                let name = if known == Page::User { account.shown() } else { t(english, russian) };
+
+                row.push(Box::new(strong(name, BODY, mix(c.on_surface, c.on_secondary_container, part)).elide()));
             }
 
             let base = mix(surface::inner(c.surface_container), c.secondary_container, part);
@@ -306,6 +322,9 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
                     Page::Openers => drop(std::thread::spawn(openers::refresh)),
                     _ => {}
                 }
+
+                Account::forget();
+                forget_passwords();
 
                 let mut shown = Shown::write();
 
@@ -349,6 +368,7 @@ fn section(name: &'static str, rows: Vec<Part>) -> Section {
 
 fn page(pen: Pen, page: Page) -> Vec<Section> {
     match page {
+        Page::User => user(pen),
         Page::Style => style(pen),
         Page::Surfaces => surfaces(pen),
         Page::Bar => bar(pen),
@@ -1726,9 +1746,56 @@ fn corners(pen: Pen, chosen: usize) -> Part {
     }
 }
 
-fn desk(pen: Pen) -> Vec<Section> {
-    use crate::config::WidgetKind;
+fn sign_of(kind: WidgetKind) -> &'static str {
+    match kind {
+        WidgetKind::Clock => icons::SCHEDULE,
+        WidgetKind::Media => icons::MUSIC_NOTE,
+        WidgetKind::Weather => icons::PARTLY_CLOUDY_DAY,
+        WidgetKind::Calendar => icons::CALENDAR_TODAY,
+        WidgetKind::Resources => icons::MEMORY,
+        WidgetKind::Todo => icons::CHECKLIST,
+        WidgetKind::Plugin(name) => keep(&plugins::item_symbol(name)),
+    }
+}
 
+fn widget_modes(pen: Pen, config: &Config) -> Vec<Part> {
+    let system = config.theme.mode;
+
+    let shown: Vec<_> = config.widgets.iter().filter(|placement| placement.shown && desktop::exists(placement.kind)).collect();
+
+    let mode_of = |mode: Option<Mode>| mode.unwrap_or(system);
+
+    let same = shown.first().map(|first| mode_of(first.mode)).filter(|mode| shown.iter().all(|placement| mode_of(placement.mode) == *mode));
+
+    let row = |kind: Option<WidgetKind>, symbol: &str, name: &str, chosen: Option<Mode>| {
+        let options = [(Some(Mode::Light), String::from(t("Light", "Светлый"))), (Some(Mode::Dark), String::from(t("Dark", "Тёмный")))];
+
+        let id = kind.map_or_else(|| String::from("mode of all"), |kind| format!("mode of {kind:?}"));
+
+        pen.line(symbol, name, segmented(pen.c, &id, &options, chosen, move |mode| desktop::set_mode(kind, mode)))
+    };
+
+    let mut parts = vec![row(None, icons::WIDGETS, t("All widgets", "Все виджеты"), same)];
+
+    for placement in &shown {
+        parts.push(row(Some(placement.kind), sign_of(placement.kind), desktop::name_of(placement.kind), Some(mode_of(placement.mode))));
+    }
+
+    if config.widgets.iter().any(|placement| placement.mode.is_some()) {
+        parts.push(pen.button(
+            "settings widgets follow",
+            icons::CONTRAST,
+            t("Follow the system again", "Снова как в системе"),
+            t("Reset", "Сбросить"),
+            Look::Tonal,
+            || desktop::set_mode(None, None),
+        ));
+    }
+
+    parts
+}
+
+fn desk(pen: Pen) -> Vec<Section> {
     let settings = Settings::read();
     let config = &settings.config;
 
@@ -1762,17 +1829,7 @@ fn desk(pen: Pen) -> Vec<Section> {
     for placement in config.widgets.iter().filter(|placement| desktop::exists(placement.kind)) {
         let kind = placement.kind;
 
-        let symbol = match kind {
-            WidgetKind::Clock => icons::SCHEDULE,
-            WidgetKind::Media => icons::MUSIC_NOTE,
-            WidgetKind::Weather => icons::PARTLY_CLOUDY_DAY,
-            WidgetKind::Calendar => icons::CALENDAR_TODAY,
-            WidgetKind::Resources => icons::MEMORY,
-            WidgetKind::Todo => icons::CHECKLIST,
-            WidgetKind::Plugin(name) => keep(&plugins::item_symbol(name)),
-        };
-
-        widgets.push(pen.switched(&format!("shown {kind:?}"), symbol, desktop::name_of(kind), "", placement.shown, move |_| {
+        widgets.push(pen.switched(&format!("shown {kind:?}"), sign_of(kind), desktop::name_of(kind), "", placement.shown, move |_| {
             desktop::toggle_widget(kind);
         }));
     }
@@ -1781,7 +1838,7 @@ fn desk(pen: Pen) -> Vec<Section> {
         "load style",
         icons::DATA_USAGE,
         t("System style", "Вид системы"),
-        &[(LoadStyle::Rings, t("Rings", "Кольца")), (LoadStyle::Liquid, t("Liquid", "Жидкость"))],
+        &[(LoadStyle::Card, t("Card", "Карточка")), (LoadStyle::Rings, t("Rings", "Кольца")), (LoadStyle::Liquid, t("Liquid", "Жидкость"))],
         config.load_style,
         |config, style| config.load_style = style,
     ));
@@ -1846,6 +1903,7 @@ fn desk(pen: Pen) -> Vec<Section> {
 
     vec![
         section(t("Widgets", "Виджеты"), widgets),
+        section(t("Light and dark widgets", "Светлые и тёмные виджеты"), widget_modes(pen, config)),
         section(t("Clock", "Часы"), clock),
         section(t("Player", "Плеер"), music),
         section(t("Hot corners", "Активные углы"), vec![corners(pen, Shown::read().corner)]),
@@ -2348,6 +2406,68 @@ fn plugin_option(pen: Pen, plugin: &str, option: &plugins::Choice) -> Vec<Part> 
     }]
 }
 
+fn releases(pen: Pen, updates: &Updates) -> Part {
+    const TALL: f32 = 300.0;
+
+    let c = pen.c;
+
+    let inside = pen.width - PAD * 2.0;
+
+    let mut rows: Items = Vec::new();
+
+    for (index, release) in updates.releases.iter().enumerate() {
+        if index > 0 {
+            rows.push(Box::new(ui::space(1.0, 12.0)));
+        }
+
+        let day = NaiveDate::parse_from_str(&release.day, "%Y-%m-%d")
+            .map_or_else(|_| release.day.clone(), |day| format!("{} {}", day_month(day.day(), day.month()), day.year()));
+
+        rows.push(Box::new(
+            Row::new(children![strong(release.version.as_str(), BODY, c.primary), text(day, SMALL, c.on_surface_variant)]).gap(10.0).align(Center),
+        ));
+
+        for change in &release.changes {
+            let mut letters = change.chars();
+
+            let change: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+
+            let line = text(change, BODY, c.on_surface).wrap();
+
+            let wide = inside - 18.0;
+            let tall = line.height_in(wide).ceil();
+
+            let dot = Rectangle::new().width(6.0).height(6.0).radius(Full).fill(c.primary);
+
+            rows.push(Box::new(
+                Row::new(children![
+                    Rectangle::new().width(18.0).height(tall.min(22.0)).align_child(Start, Center).child(dot),
+                    Rectangle::new().width(wide).height(tall).child(line),
+                ])
+                .align(Start),
+            ));
+        }
+    }
+
+    if rows.is_empty() {
+        let says = match &updates.step {
+            Step::Unknown | Step::Checking => t("Looking for releases", "Ищу релизы"),
+            Step::Failed(error) => error.as_str(),
+            _ => t("This branch has no releases yet", "В этой ветке ещё нет релизов"),
+        };
+
+        rows.push(Box::new(text(says, BODY, c.on_surface_variant).elide()));
+    }
+
+    let rows = Column::new(rows).gap(4.0).width(inside);
+
+    let tall = ui::height_of(&rows).min(TALL);
+
+    let body = pen.cell(tall + 24.0).child(ui::scroll(c, "settings releases list", (inside + PAD, tall), PAD, rows));
+
+    Part { words: String::from(t("What's new", "Что нового")), body }
+}
+
 fn updating(pen: Pen, chosen: &UpdateSettings) -> Vec<Part> {
     if updates::packaged() {
         return vec![pen.fact(icons::UPDATE, t("Updates", "Обновления"), t("By the package manager", "Через менеджер пакетов"))];
@@ -2381,8 +2501,30 @@ fn updating(pen: Pen, chosen: &UpdateSettings) -> Vec<Part> {
         None => ui::boxed(40.0, 40.0, icon(icons::HOURGLASS_EMPTY, 24.0, pen.c.on_surface_variant)),
     };
 
-    let mut parts = vec![
-        pen.detailed(icons::UPDATE, t("Version", "Версия"), &state, control),
+    let open = Shown::read().fonts == NEWS;
+
+    let asks = updates.releases.is_empty() && matches!(updates.step, Step::Unknown | Step::Failed(_));
+
+    let news = ui::button(pen.c, NEWS, None, t("What's new", "Что нового"), if open { Look::Filled } else { Look::Tonal }, move || {
+        Shown::write().fonts = if open { "" } else { NEWS };
+
+        if asks && !open {
+            updates::check();
+        }
+    });
+
+    let control = Rectangle::new()
+        .width(width_of(&news) + 8.0 + width_of(&control))
+        .height(ui::height_of(&news).max(ui::height_of(&control)))
+        .child(Row::new(children![news, control]).gap(8.0).align(Center));
+
+    let mut parts = vec![pen.detailed(icons::UPDATE, t("Version", "Версия"), &state, control)];
+
+    if open {
+        parts.push(releases(pen, &updates));
+    }
+
+    parts.push(
         pen.pick(
             "update mode",
             icons::NOTIFICATIONS,
@@ -2395,7 +2537,7 @@ fn updating(pen: Pen, chosen: &UpdateSettings) -> Vec<Part> {
             chosen.mode,
             |config, mode| config.updates.mode = mode,
         ),
-    ];
+    );
 
     let current = updates::branch();
 
@@ -2477,6 +2619,129 @@ fn opening(pen: Pen) -> Vec<Section> {
     }
 
     vec![section("", rows)]
+}
+
+const PASSWORDS: [&str; 3] = ["settings old password", "settings new password", "settings same password"];
+
+thread_local! {
+    static TYPED: RefCell<[String; 3]> = RefCell::default();
+}
+
+fn forget_passwords() {
+    TYPED.take();
+
+    for field in PASSWORDS {
+        TextInput::set_text(field, "");
+    }
+}
+
+fn send_passwords() {
+    let [old, new, again] = TYPED.take();
+
+    forget_passwords();
+
+    account::change_password(old, new, &again);
+}
+
+fn password_field(pen: Pen, index: usize, symbol: &str, name: &str) -> Part {
+    let input = TextInput::new(PASSWORDS[index])
+        .password()
+        .on_change(move |text| TYPED.with_borrow_mut(|typed| typed[index] = text))
+        .on_submit(|_| send_passwords());
+
+    pen.line(symbol, name, ui::field(pen.c, None, pen.beside(), 40.0, input))
+}
+
+fn told(account: &Account, about: About, usual: &str) -> String {
+    account.told(about).map_or_else(|| String::from(usual), |told| told.text.clone())
+}
+
+fn person(pen: Pen, account: &Account) -> Part {
+    const FACE: f32 = 96.0;
+    const GAP: f32 = 20.0;
+
+    let c = pen.c;
+
+    let mut buttons: Items = Vec::new();
+
+    if account.able && account.picture.is_some() {
+        buttons.push(Box::new(ui::button(c, "account remove", None, t("Remove", "Убрать"), Look::Plain, account::remove_picture)));
+    }
+
+    if account.able {
+        let label = t("Change picture", "Сменить аватарку");
+
+        buttons.push(Box::new(ui::button(c, "account picture", Some(icons::IMAGE), label, Look::Tonal, account::choose_picture)));
+    }
+
+    let buttons = Row::new(buttons).gap(8.0);
+
+    let missing = t("The package accountsservice is needed for changes", "Для изменений нужен пакет accountsservice");
+    let detail = told(account, About::Picture, if account.able { &account.login } else { missing });
+
+    let ink = if account.told(About::Picture).is_some_and(|told| told.wrong) { c.error } else { c.on_surface_variant };
+
+    let inside = pen.width - PAD * 2.0;
+    let room = inside - FACE - GAP;
+    let wide = width_of(&buttons);
+    let beside = room - wide > 180.0;
+
+    let words = |width: f32| {
+        Rectangle::new().width(width).height(56.0).align_child(Start, Center).child(
+            Column::new(children![strong(account.shown(), 22.0, c.on_surface).elide(), text(detail.as_str(), BODY, ink).elide()]).gap(2.0).width(Parent),
+        )
+    };
+
+    let row = if beside {
+        Row::new(children![ui::avatar(c, FACE), ui::space(GAP, 1.0), words(room - wide), buttons])
+    } else {
+        Row::new(children![ui::avatar(c, FACE), ui::space(GAP, 1.0), Column::new(children![words(room), buttons]).gap(4.0)])
+    };
+
+    Part {
+        words: format!("{} {} {}", t("Picture avatar", "Аватарка фото"), account.shown(), account.login),
+        body: pen.cell(FACE + PAD * 2.0).child(row.align(Center)),
+    }
+}
+
+fn user(pen: Pen) -> Vec<Section> {
+    let account = Account::read();
+
+    let mut about = vec![person(pen, &account)];
+
+    if account.able {
+        about.push(pen.detailed(
+            icons::LABEL,
+            t("Name", "Имя"),
+            &told(&account, About::Name, t("Enter saves it", "Enter, чтобы сохранить")),
+            pen.input("settings name", &account.login, pen.beside(), |name| account::rename(&name)),
+        ));
+    }
+
+    about.push(pen.fact(icons::TERMINAL, t("Login", "Логин"), &account.login));
+
+    let usual = if Settings::read().config.polkit.fill {
+        t("The entry in KeePassXC stays as it is", "Запись в KeePassXC сама не изменится")
+    } else {
+        ""
+    };
+
+    let change: Rectangle = if account.changing {
+        ui::boxed(40.0, 40.0, Rectangle::new().width(24.0).height(24.0).child(ui::loader(24.0, pen.c.primary)))
+    } else {
+        ui::button(pen.c, "account password", None, t("Change", "Сменить"), Look::Filled, send_passwords)
+    };
+
+    let symbol = if account.told(About::Password).is_some_and(|told| told.wrong) { icons::ERROR } else { icons::LOCK };
+
+    let password = vec![
+        password_field(pen, 0, icons::LOCK, t("Current password", "Текущий пароль")),
+        password_field(pen, 1, icons::KEY, t("New password", "Новый пароль")),
+        password_field(pen, 2, icons::KEY, t("New password again", "Новый пароль ещё раз")),
+        pen.detailed(symbol, t("Change the password", "Сменить пароль"), &told(&account, About::Password, usual), change),
+    ];
+
+    vec![section("", about), section(t("Password", "Пароль"), password)]
 }
 
 fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {

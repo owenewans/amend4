@@ -13,6 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{io, ptr};
 
@@ -61,12 +62,16 @@ fn name() -> String {
 /// The `su` of the system: one that belongs to root and runs as root. What `PATH` says does not
 /// count, as anybody could have put something there.
 fn find() -> Option<PathBuf> {
-    const PLACES: [&str; 4] = ["/usr/bin/su", "/bin/su", "/usr/sbin/su", "/run/wrappers/bin/su"];
+    find_named("su")
+}
+
+fn find_named(name: &str) -> Option<PathBuf> {
+    const PLACES: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/run/wrappers/bin"];
     const RUNS_AS_OWNER: u32 = 0o4000;
 
     PLACES
         .into_iter()
-        .map(PathBuf::from)
+        .map(|place| Path::new(place).join(name))
         .find(|path| path.metadata().is_ok_and(|data| data.is_file() && data.uid() == 0 && data.mode() & RUNS_AS_OWNER != 0))
 }
 
@@ -105,7 +110,7 @@ enum Answer {
 
 /// Runs a program that asks for a password on a terminal, and types it there.
 fn ask(command: &mut Command, password: Option<&str>) -> Answer {
-    let Ok((terminal, mut child)) = on_terminal(command) else {
+    let Ok((terminal, mut child, _)) = on_terminal(command) else {
         return Answer::Wrong;
     };
 
@@ -187,7 +192,7 @@ fn shows(terminal: &OwnedFd) -> bool {
 }
 
 /// Starts a program with a new terminal all to itself, and gives the end somebody would sit at.
-fn on_terminal(command: &mut Command) -> io::Result<(OwnedFd, Child)> {
+fn on_terminal(command: &mut Command) -> io::Result<(OwnedFd, Child, Words)> {
     let (mut near, mut far) = (-1, -1);
 
     // SAFETY: both numbers live as long as the call, and nothing else is wanted from it
@@ -227,16 +232,176 @@ fn on_terminal(command: &mut Command) -> io::Result<(OwnedFd, Child)> {
     // ours have to go, or the terminal stays open after the program is gone
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
 
-    let mut words = File::from(near.try_clone()?);
+    let words = Words::default();
+    let heard = words.clone();
 
-    // nobody reads what it says, but it must not wait for that
+    let mut from = File::from(near.try_clone()?);
+
     std::thread::spawn(move || {
-        let mut words_read = [0; 256];
+        let mut part = [0; 256];
 
-        while matches!(words.read(&mut words_read), Ok(count) if count > 0) {}
+        while let Ok(count @ 1..) = from.read(&mut part) {
+            heard.add(&part[..count]);
+        }
+
+        heard.end();
     });
 
-    Ok((near, child))
+    Ok((near, child, words))
+}
+
+#[derive(Clone, Default)]
+struct Words(Arc<Mutex<(Vec<u8>, bool)>>);
+
+impl Words {
+    fn open(&self) -> MutexGuard<'_, (Vec<u8>, bool)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, part: &[u8]) {
+        const MOST: usize = 64 * 1024;
+
+        let mut words = self.open();
+
+        if words.0.len() < MOST {
+            words.0.extend_from_slice(part);
+        }
+    }
+
+    fn end(&self) {
+        self.open().1 = true;
+    }
+
+    fn after(&self, from: usize) -> (String, usize) {
+        let words = self.open();
+
+        (String::from_utf8_lossy(&words.0[from..]).into_owned(), words.0.len())
+    }
+
+    fn all(&self) -> String {
+        for _ in 0..40 {
+            if self.open().1 {
+                break;
+            }
+
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        self.after(0).0
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Changed {
+    Yes,
+    WrongOld,
+    Refused(String),
+}
+
+pub fn change(old: &str, new: &str) -> Changed {
+    let Some(passwd) = find_named("passwd") else {
+        return Changed::Refused(String::from(t("passwd is not installed", "Не установлен passwd")));
+    };
+
+    let mut command = Command::new(passwd);
+
+    command.env_clear().env("PATH", "/usr/bin:/bin").env("LC_ALL", "C");
+
+    change_with(&mut command, old, new)
+}
+
+fn change_with(command: &mut Command, old: &str, new: &str) -> Changed {
+    const PATIENCE: Duration = Duration::from_secs(60);
+    const REST: Duration = Duration::from_millis(5);
+
+    let failed = || Changed::Refused(String::from(t("The password could not be changed", "Не удалось сменить пароль")));
+
+    let Ok((terminal, mut child, words)) = on_terminal(command) else {
+        return failed();
+    };
+
+    let since = Instant::now();
+
+    let mut heard = 0;
+    let (mut olds, mut news) = (0, 0);
+
+    let answer = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return match () {
+                () if status.success() => Changed::Yes,
+                () if news == 0 && olds > 0 && !words.all().contains("wait longer") => Changed::WrongOld,
+                () => why(&words.all()).map_or_else(failed, Changed::Refused),
+            };
+        }
+
+        if since.elapsed() > PATIENCE {
+            break failed();
+        }
+
+        let (fresh, now) = words.after(heard);
+
+        if fresh.trim_end().ends_with(':') && !shows(&terminal) {
+            let question = fresh.trim_end().lines().last().unwrap_or("").to_lowercase();
+
+            let again = question.contains("retype") || question.contains("again");
+
+            let typed = if again || question.contains("new") {
+                if again != (news == 1) {
+                    break why(&words.all()).map_or_else(failed, Changed::Refused);
+                }
+
+                news += 1;
+
+                new
+            } else {
+                if olds > 0 {
+                    break Changed::WrongOld;
+                }
+
+                olds += 1;
+
+                old
+            };
+
+            heard = now;
+
+            if type_in(&terminal, typed).is_err() {
+                break failed();
+            }
+        }
+
+        std::thread::sleep(REST);
+    };
+
+    let _ = child.kill();
+
+    drop(terminal);
+
+    let _ = child.wait();
+
+    answer
+}
+
+fn why(words: &str) -> Option<String> {
+    let line = words
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty() && !line.ends_with(':') && !line.starts_with("passwd:") && !line.starts_with("Changing password"))?;
+
+    let line = line.trim_start_matches("BAD PASSWORD:").trim();
+    let small = line.to_lowercase();
+
+    let has = |parts: &[&str]| parts.iter().any(|part| small.contains(part));
+
+    Some(String::from(match () {
+        () if has(&["wait longer"]) => t("The password was changed too recently", "Пароль меняли совсем недавно"),
+        () if has(&["longer", "too short", "shorter"]) => t("The new password is too short", "Новый пароль слишком короткий"),
+        () if has(&["already used", "already been used"]) => t("This password was used before", "Этот пароль уже был"),
+        () if has(&["unchanged", "same as"]) => t("It is the same password", "Это тот же самый пароль"),
+        () if has(&["too similar", "case changes"]) => t("The new password is too much like the old one", "Новый пароль слишком похож на старый"),
+        () if has(&["dictionary", "simple", "simplistic", "palindrome"]) => t("The new password is too simple", "Новый пароль слишком простой"),
+        () => line,
+    }))
 }
 
 /// Whether this is the password of the user.
@@ -470,5 +635,41 @@ mod tests {
         assert_eq!(ask(&mut shell("exit 0"), None), Answer::Right);
         assert_eq!(ask(&mut shell("exit 1"), None), Answer::Wrong);
         assert_eq!(ask(&mut Command::new("/does/not/exist"), None), Answer::Wrong);
+    }
+
+    fn changing(strict: bool) -> Command {
+        let mut command = Command::new("bash");
+
+        let ask = r#"ask() { stty -echo; printf '%s' "$1" > /dev/tty; read -r word < /dev/tty; stty echo; echo; }"#;
+        let new = r#"ask 'New password: '; first=$word; [ ${#first} -lt 6 ] && { echo 'You must choose a longer password.'; ask 'New password: '; exit 1; }"#;
+        let old = r#"echo 'Changing password for me.'; ask 'Current password: '; [ "$word" = 'open sesame' ] || { echo 'passwd: Authentication token manipulation error'; exit 10; }"#;
+        let last = r#"ask 'Retype new password: '; [ "$word" = "$first" ] || exit 1; echo 'passwd: password updated successfully'"#;
+
+        command.args(["-c", &if strict { [ask, old, new, last].join("\n") } else { [ask, new, last].join("\n") }]);
+
+        command
+    }
+
+    #[test]
+    fn a_password_is_changed_like_on_a_terminal() {
+        assert_eq!(change_with(&mut changing(true), "open sesame", "something new"), Changed::Yes);
+        assert_eq!(change_with(&mut changing(false), "", "something new"), Changed::Yes);
+        assert_eq!(change_with(&mut changing(true), "open", "something new"), Changed::WrongOld);
+        assert_eq!(change_with(&mut changing(true), "open sesame", "new"), Changed::Refused(why("You must choose a longer password.").unwrap()));
+        assert!(matches!(change_with(&mut Command::new("/does/not/exist"), "a", "b"), Changed::Refused(_)));
+    }
+
+    #[test]
+    #[ignore = "changes the password of whoever runs it, for a system made for that"]
+    fn the_system_changes_a_password() {
+        let word = |name: &str| std::env::var(name).unwrap();
+
+        println!("CHANGED {:?}", change(&word("OLD"), &word("NEW")));
+    }
+
+    #[test]
+    fn it_is_said_why_a_password_was_refused() {
+        assert_eq!(why("New password:\r\nBAD PASSWORD: something else\r\nNew password:").as_deref(), Some("something else"));
+        assert_eq!(why("Changing password for me.\nCurrent password:\npasswd: Authentication token manipulation error"), None);
     }
 }

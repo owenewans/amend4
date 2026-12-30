@@ -7,9 +7,15 @@ use std::time::{Duration, Instant};
 
 use amane::{Bluetooth, Service};
 
+use crate::config::write_atomically;
+use crate::paths;
 use crate::services::held::{held, shared};
 
-pub const HISTORY: usize = 60;
+pub(super) const HISTORY: usize = 60;
+
+const KEPT: &str = "load.json";
+
+const FRESH: Duration = Duration::from_secs(30);
 
 #[derive(Default, Clone, PartialEq)]
 pub struct Peripheral {
@@ -52,6 +58,8 @@ impl Service for Stats {
 
         stats.apply(&Sample::take(true));
 
+        stats.set_histories(recalled(&paths::runtime(KEPT)).unwrap_or_default());
+
         stats
     }
 
@@ -62,12 +70,28 @@ impl Service for Stats {
 
             let sample = Sample::take(round % 15 == 0);
 
-            Self::write().apply(&sample);
+            let histories = {
+                let mut stats = Self::write();
+
+                stats.apply(&sample);
+
+                stats.histories()
+            };
+
+            let _ = write_atomically(&paths::runtime(KEPT), &serde_json::to_string(&histories).unwrap_or_default());
         }
     }
 }
 
 impl Stats {
+    fn histories(&self) -> [VecDeque<f32>; 4] {
+        [&self.cpu_history, &self.memory_history, &self.received_history, &self.sent_history].map(Clone::clone)
+    }
+
+    fn set_histories(&mut self, histories: [VecDeque<f32>; 4]) {
+        [self.cpu_history, self.memory_history, self.received_history, self.sent_history] = histories;
+    }
+
     pub fn memory(&self) -> f32 {
         share(self.memory_used, self.memory_total)
     }
@@ -129,6 +153,22 @@ impl Stats {
         remember(&mut self.received_history, self.received);
         remember(&mut self.sent_history, self.sent);
     }
+}
+
+fn recalled(file: &Path) -> Option<[VecDeque<f32>; 4]> {
+    let age = fs::metadata(file).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+
+    if age > FRESH {
+        return None;
+    }
+
+    let mut histories: [VecDeque<f32>; 4] = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
+
+    for history in &mut histories {
+        history.drain(..history.len().saturating_sub(HISTORY));
+    }
+
+    Some(histories)
 }
 
 fn remember(history: &mut VecDeque<f32>, value: f32) {
@@ -337,6 +377,33 @@ mod tests {
     #[test]
     fn idle_and_waiting_are_not_load() {
         assert_eq!(parse_ticks("cpu  10 0 10 70 10 0 0 0 0 0\ncpu0 1 0 1 8 0 0 0 0\nintr 5"), [(20, 100), (2, 10)]);
+    }
+
+    #[test]
+    fn the_history_survives_a_quick_restart_only() {
+        let file = std::env::temp_dir().join(format!("amend4-load-{}.json", std::process::id()));
+
+        assert!(recalled(&file).is_none());
+
+        let long: VecDeque<f32> = (0..HISTORY + 5).map(|value| value as f32).collect();
+
+        fs::write(&file, serde_json::to_string(&[long, VecDeque::from([0.5]), VecDeque::new(), VecDeque::new()]).unwrap()).unwrap();
+
+        let back = recalled(&file).unwrap();
+
+        assert_eq!((back[0].len(), back[0][0], back[1][0]), (HISTORY, 5.0, 0.5));
+
+        let old = std::time::SystemTime::now() - FRESH * 2;
+
+        fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+
+        assert!(recalled(&file).is_none());
+
+        fs::write(&file, "nonsense").unwrap();
+
+        assert!(recalled(&file).is_none());
+
+        fs::remove_file(&file).unwrap();
     }
 
     #[test]

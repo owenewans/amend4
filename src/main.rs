@@ -22,13 +22,15 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
-use amane::{App, IpcCall, Lock, ipc_socket};
+use amane::{App, IpcCall, ipc_socket};
 
 use config::Settings;
 use plugins::scene;
+use services::account::Account;
 use services::clipboard::Clips;
 use services::snapshots::Snapshots;
 use services::sound::Bell;
+use services::stats::Stats;
 use services::todo::Todo;
 use services::windows::Windows;
 use shell::{arrange, ask, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, pick, toasts, typing};
@@ -134,6 +136,8 @@ fn start() {
     // both have work to do with every window closed
     drop(Clips::read());
     drop(Todo::read());
+    drop(Stats::read());
+    drop(Account::read());
 
     // before the first notification comes in
     drop(Bell::read());
@@ -142,9 +146,7 @@ fn start() {
     services::portal::serve();
     services::updates::serve();
 
-    if restart::was_locked() {
-        Lock::start();
-    }
+    restart::lock_again();
 
     let app = App::new().font("Amend4 Sans").scale_factor(config::scale()).lock(lock::view);
 

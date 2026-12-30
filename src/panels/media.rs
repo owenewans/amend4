@@ -2,13 +2,14 @@
 //! and the buttons. The desktop widget and the panel are the same card.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use amane::{
     Center, Color, Column, End, Full, Image, Pointer, Rectangle, Row, Stack, Start, Weight, Widget, children,
 };
 
-use crate::config::{Mode, Settings};
+use crate::config::{Mode, Settings, WidgetKind};
 use crate::i18n::t;
 use crate::services::player::{Media, Repeat};
 use crate::services::track::{Line, Playhead, Track, time_text};
@@ -94,33 +95,36 @@ pub fn view(c: &Scheme) -> Rectangle {
 
 thread_local! {
     /// The colours the player had with the cover before this one, and the ones it has now.
-    static COLORS: RefCell<Option<(String, Scheme, Scheme)>> = const { RefCell::new(None) };
+    static COLORS: RefCell<HashMap<&'static str, (String, Scheme, Scheme)>> = RefCell::default();
 }
 
 /// The colours of the cover, or the ones of the shell when they are not wanted.
-fn colors(c: &Scheme, track: &Track) -> Scheme {
+fn colors(c: &Scheme, track: &Track, place: &'static str) -> Scheme {
     let config = &Settings::read().config;
+
+    let own = config.widgets.iter().find(|placement| place == "desk" && placement.kind == WidgetKind::Media).and_then(|placement| placement.mode);
+    let mode = own.unwrap_or(config.theme.mode);
 
     let of_cover = track.colors.filter(|_| config.cover_colors && config.theme.scheme.is_empty());
 
-    let target = match (of_cover, config.theme.mode) {
+    let target = match (of_cover, mode) {
         (Some((dark, _)), Mode::Dark) => dark,
         (Some((_, light)), Mode::Light) => light,
         (None, _) => *c,
     };
 
-    let key = format!("{:?} {:?} {}", config.theme.mode, track.cover, of_cover.is_some());
+    let key = format!("{:?} {:?} {}", mode, track.cover, of_cover.is_some());
 
-    let part = motion::fresh("cover colors", &key);
+    let part = motion::fresh(&format!("cover colors {place}"), &key);
 
     COLORS.with_borrow_mut(|known| {
-        let (from, now) = match known.take() {
+        let (from, now) = match known.remove(place) {
             Some((last, from, _)) if last == key => (from, target),
             Some((_, _, before)) => (before, target),
             None => (target, target),
         };
 
-        *known = Some((key, from, now));
+        known.insert(place, (key, from, now));
 
         blend(from, now, part)
     })
@@ -139,7 +143,7 @@ pub fn card(
     let track = Track::read();
     let playhead = Playhead::read();
 
-    let c = &colors(c, &track);
+    let c = &colors(c, &track, place);
 
     let playing = media.playing();
     let inside = width - padding * 2.0;

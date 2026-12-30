@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use amane::{Center, Color, Column, Parent, Rectangle, Row, children};
 
 use crate::i18n::t;
-use crate::services::stats::{HISTORY, Stats, size_text};
+use crate::services::stats::{Stats, size_text};
 use crate::theme::{Scheme, alpha};
 use crate::ui::shapes::{Form, graph};
 use crate::ui::{self, Look, icons, load_ring};
@@ -48,7 +48,7 @@ fn chart(c: &Scheme, chart: Chart, width: f32) -> Rectangle {
 
     let mark: Rectangle = match chart.level {
         Some(level) => {
-            load_ring(c, &format!("panel {}", chart.title), level, MARK, (color, c.surface_container_highest), true)
+            load_ring(c, &format!("panel {}", chart.title), level, MARK, (color, ui::track(c, color)), true)
         }
         None => ui::badge(icons::SWAP_VERT, Form::Cookie(12), MARK, c.secondary_container, c.on_secondary_container),
     };
@@ -64,7 +64,7 @@ fn chart(c: &Scheme, chart: Chart, width: f32) -> Rectangle {
         .child(ui::two_lines(c, chart.title, &chart.detail));
 
     ui::group(c, width, CARD, AROUND).child(
-        Row::new(children![mark, words, graph(&values, HISTORY, drawn, MARK - 4.0, color, alpha(color, 0.18))]).gap(GAP).align(Center),
+        Row::new(children![mark, words, graph(&values, drawn, MARK - 4.0, color, alpha(color, 0.18))]).gap(GAP).align(Center),
     )
 }
 

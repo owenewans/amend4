@@ -1,6 +1,6 @@
 //! What the running shell can be asked to do, from a key bind or a terminal.
 
-use amane::{App, Audio, Brightness, Notifications};
+use amane::{App, Audio, Brightness, Lock, Notifications};
 
 use crate::config::{self, Mode, Settings};
 use crate::panels::{control, launcher, switcher};
@@ -459,6 +459,10 @@ pub const COMMANDS: &[Command] = &[
         run: |_| {
             restart::again();
 
+            if Lock::held() {
+                return String::from("the screen is locked, the shell starts again once it is unlocked");
+            }
+
             ok()
         },
     },
@@ -467,6 +471,10 @@ pub const COMMANDS: &[Command] = &[
         usage: "quit",
         does: "stop the shell",
         run: |_| {
+            if Lock::held() {
+                return String::from("the screen is locked, and without the shell nobody could unlock it");
+            }
+
             Settings::save();
 
             // the reply has to leave before the process does

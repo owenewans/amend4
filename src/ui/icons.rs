@@ -129,6 +129,7 @@ pub const PHOTO_LIBRARY: &str = "\u{e413}";
 pub const PICTURE_IN_PICTURE_CENTER: &str = "\u{f550}";
 pub const PLAY_ARROW: &str = "\u{e037}";
 pub const POWER_SETTINGS_NEW: &str = "\u{f8c7}";
+pub const PERSON: &str = "\u{f0d3}";
 pub const PUBLIC: &str = "\u{e80b}";
 pub const QR_CODE: &str = "\u{ef6b}";
 pub const QR_CODE_SCANNER: &str = "\u{f206}";

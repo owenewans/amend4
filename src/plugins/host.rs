@@ -457,7 +457,7 @@ impl Host {
             let kind = WidgetKind::Plugin(keep(&full));
 
             if !config.widgets.iter().any(|placement| placement.kind == kind) {
-                config.widgets.push(Placement { kind, shown: true, anchor: Anchor::TopLeft, x: 24.0, y: 24.0, scale: 1.0, size: None });
+                config.widgets.push(Placement { kind, shown: true, anchor: Anchor::TopLeft, x: 24.0, y: 24.0, scale: 1.0, size: None, mode: None });
             }
 
             config.plugins.placed.push(full);

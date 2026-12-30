@@ -14,12 +14,14 @@ What the branch `tv.gif` adds to amend4
 - **Passwords from KeePassXC**<br>The root password is put into the field and never sent by itself
 - **Password picker**<br>`amend4 passwords` types any entry into the window in front: the name, the password or both
 - **Guard against the wrong window**<br>Nothing is typed when another window has come to the front
+- **Your user in the settings**<br>Name, picture and password are changed there, and the lock screen shows the name and the picture
 
 <h3><a name="programs"></a><img src="docs/images/done-programs.svg" alt="Programs in your colors" width="100%"></h3>
 
 - **Dolphin in theme colors**<br>`amend4 files` opens it, and KDE settings stay as they are
 - **Gwenview and Haruna in theme colors**<br>Pictures and video look the same as the files
 - **Theme for Prism Launcher**<br>It is in the settings of Prism under the name Amend4
+- **Light or dark widgets**<br>Each widget on the desktop can be light or dark on its own, whatever the system is
 - **Flat app icons**<br>Without gradients, like on Android
 - **Colors for fish and Starship**<br>The shell keeps a theme for both next to the one for kitty
 - **Tabs and borders of kitty**<br>They take the colors of the theme too
@@ -31,6 +33,7 @@ What the branch `tv.gif` adds to amend4
 - **Updates by themselves**<br>Every six hours: nothing, a notification or the update, as you like
 - **Builds uploaded to GitHub**<br>Every release is built there, and an ordinary push starts nothing
 - **Releases in base64**<br>Version 0.2.0 is called `djAuMi4w`, and `tools/release.sh 0.2.0` publishes it
+- **What's new in the settings**<br>A button next to the version lists the last five releases
 - **Download instead of building**<br>The shell takes the ready program and builds only when there is none
 - **Tests before every release**<br>A build that fails them is not uploaded
 - **The version before is kept**<br>It lies in `~/.local/state/amend4/previous`

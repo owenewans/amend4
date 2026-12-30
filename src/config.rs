@@ -332,8 +332,9 @@ pub struct UpdateSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LoadStyle {
-    /// Rings with a rippling edge.
     #[default]
+    Card,
+    /// Rings with a rippling edge.
     Rings,
     /// Cards that fill up like a glass.
     Liquid,
@@ -528,6 +529,8 @@ pub struct Placement {
     /// The size it was pulled to, for the ones that can be stretched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<(f32, f32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
 }
 
 fn whole() -> f32 {
@@ -960,7 +963,7 @@ impl Default for Config {
             pace: Pace::Normal,
             waves: true,
             waves_covered: false,
-            load_style: LoadStyle::Rings,
+            load_style: LoadStyle::Card,
             clock: ClockFace::default(),
             level: Level::default(),
             launcher: LauncherLook::Card,
@@ -996,7 +999,7 @@ impl Default for Config {
 }
 
 pub fn default_widgets() -> Vec<Placement> {
-    let place = |kind, shown, anchor, x, y| Placement { kind, shown, anchor, x, y, scale: 1.0, size: None };
+    let place = |kind, shown, anchor, x, y| Placement { kind, shown, anchor, x, y, scale: 1.0, size: None, mode: None };
 
     vec![
         place(WidgetKind::Weather, true, Anchor::TopRight, 24.0, 24.0),
@@ -1331,5 +1334,19 @@ mod tests {
     #[test]
     fn a_broken_file_is_refused() {
         assert_eq!(parse("{", Path::new("test")), None);
+    }
+
+    #[test]
+    fn every_widget_can_be_light_or_dark() {
+        let mode = |more: &str| {
+            let text = format!(r#"{{"widgets":[{{"kind":"clock","shown":true,"anchor":"top-left","x":1,"y":1{more}}}]}}"#);
+
+            parse(&text, Path::new("test")).unwrap().widgets[0].mode
+        };
+
+        assert_eq!(mode(""), None);
+        assert_eq!(mode(r#","mode":"light""#), Some(Mode::Light));
+        assert_eq!(mode(r#","mode":"dark""#), Some(Mode::Dark));
+        assert_eq!(mode(r##","paint":"#d0bcff""##), None);
     }
 }

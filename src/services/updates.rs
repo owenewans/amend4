@@ -27,6 +27,7 @@ const REST: Duration = Duration::from_secs(60);
 const FIRST: Duration = Duration::from_secs(120);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const SOON: Duration = Duration::from_secs(15 * 60);
+const SHOWN: usize = 5;
 const FRESH: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -45,10 +46,18 @@ pub enum Step {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    pub version: String,
+    pub day: String,
+    pub changes: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Updates {
     pub step: Step,
     pub branches: Vec<String>,
+    pub releases: Vec<Release>,
     tip: String,
     release: String,
     seen: Option<SystemTime>,
@@ -84,6 +93,7 @@ struct Running<'a> {
 struct Found {
     step: Step,
     branches: Vec<String>,
+    releases: Vec<Release>,
     tip: String,
     release: String,
     news: Vec<String>,
@@ -304,6 +314,7 @@ fn look() -> Step {
     updates.step = match found {
         Ok(found) => {
             updates.branches = found.branches;
+            updates.releases = found.releases;
             updates.news = found.news;
 
             let is_installed = !found.tip.is_empty() && updates.installed == found.tip;
@@ -390,6 +401,32 @@ fn number(release: &str) -> Option<[u32; 3]> {
     parts.try_into().ok()
 }
 
+fn history(place: &Place, names: &[([u32; 3], String)], branch: &str) -> Result<Vec<Release>, String> {
+    let main = format!("refs/remotes/origin/{MAIN}");
+
+    let has_main = branch != MAIN && git(place, &["rev-parse", "--verify", "-q", &main]).is_ok();
+
+    let mut releases = Vec::new();
+
+    for (index, ([major, minor, patch], name)) in names.iter().enumerate().take(SHOWN) {
+        let tag = format!("refs/tags/{name}");
+
+        let range = match names.get(index + 1) {
+            Some((_, before)) => format!("refs/tags/{before}..{tag}"),
+            None if has_main => format!("{main}..{tag}"),
+            None => tag.clone(),
+        };
+
+        releases.push(Release {
+            version: format!("{major}.{minor}.{patch}"),
+            day: git(place, &["log", "-1", "--format=%cs", &tag])?,
+            changes: git(place, &["log", "-30", "--no-merges", "--format=%s", &range])?.lines().map(String::from).collect(),
+        });
+    }
+
+    Ok(releases)
+}
+
 fn find(place: &Place, running: &Running, branch: &str) -> Result<Found, String> {
     fs::create_dir_all(&place.source).map_err(|error| error.to_string())?;
 
@@ -406,16 +443,18 @@ fn find(place: &Place, running: &Running, branch: &str) -> Result<Found, String>
     if !branches.iter().any(|known| known == branch) {
         let step = Step::Failed(format!("{} {branch}", t("There is no branch", "Нет ветки")));
 
-        return Ok(Found { step, branches, tip: String::new(), release: String::new(), news: Vec::new() });
+        return Ok(Found { step, branches, releases: Vec::new(), tip: String::new(), release: String::new(), news: Vec::new() });
     }
 
     let head = format!("refs/remotes/origin/{branch}");
 
-    let release = git(place, &["tag", "--merged", &head])?
-        .lines()
-        .filter_map(|name| Some((number(name)?, String::from(name))))
-        .max()
-        .map_or_else(String::new, |(_, name)| name);
+    let mut names: Vec<([u32; 3], String)> =
+        git(place, &["tag", "--merged", &head])?.lines().filter_map(|name| Some((number(name)?, String::from(name)))).collect();
+
+    names.sort_unstable_by(|one, other| other.cmp(one));
+
+    let releases = history(place, &names, branch)?;
+    let release = names.first().map_or_else(String::new, |(_, name)| name.clone());
 
     let wanted = if release.is_empty() { head } else { format!("refs/tags/{release}^{{commit}}") };
 
@@ -443,7 +482,7 @@ fn find(place: &Place, running: &Running, branch: &str) -> Result<Found, String>
 
     let news = git(place, &["log", "-3", "--format=%s", &range])?.lines().map(String::from).collect();
 
-    Ok(Found { step, branches, tip, release, news })
+    Ok(Found { step, branches, releases, tip, release, news })
 }
 
 fn built(place: &Place) -> PathBuf {
@@ -609,6 +648,13 @@ mod tests {
 
         assert_eq!((released.step, released.tip, released.release.as_str()), (Step::Newer(1), new, "djAuMTAuMA=="));
         assert_eq!(step(&other, "tv.gif", "tv.gif"), Step::Latest);
+
+        let shown: Vec<(&str, usize)> = released.releases.iter().map(|release| (release.version.as_str(), release.changes.len())).collect();
+
+        assert_eq!(shown, [("0.10.0", 1), ("0.9.0", 0)]);
+        assert_eq!(released.releases[0].changes, ["amend4 new"]);
+        assert_eq!(released.releases[0].day.len(), 10);
+        assert_eq!(find(&place, &Running { commit: &old, branch: "main" }, "main").unwrap().releases[1].changes, ["amend4 old"]);
 
         build(&place, &found.tip, "tv.gif", "").unwrap();
 

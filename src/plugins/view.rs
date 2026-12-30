@@ -224,7 +224,7 @@ fn draw(place: Place, node: &Node) -> Box<dyn Widget> {
             let (width, height) = (node.width.unwrap_or(width).min(width), node.height.unwrap_or(64.0));
             let line = color(c, &node.color, c.primary);
 
-            let graph = shapes::graph(&node.values, node.values.len().max(2), width, height, line, crate::theme::alpha(line, 0.2));
+            let graph = shapes::graph(&node.values, width, height, line, crate::theme::alpha(line, 0.2));
 
             Box::new(Rectangle::new().width(width).height(height).radius(12.0).clip().child(graph))
         }

@@ -3,29 +3,29 @@
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use amane::Lock;
+
 use crate::config::Settings;
+use crate::services::windows::{Compositor, compositor};
 
 /// Tells the next one when the last ones broke down.
 const BROKE: &str = "AMEND4_BROKE";
 /// Tells the next one to lock the screen again.
 const LOCKED: &str = "AMEND4_LOCKED";
 
+const LET_BACK: &str = "[ \"$(hyprctl keyword misc:allow_session_lock_restore true)\" = ok ] || hyprctl eval 'hl.config({ misc = { allow_session_lock_restore = true } })'";
+
 /// A shell that breaks down more often than this, within so many seconds, stays down.
 const TIMES: usize = 3;
 const WITHIN: u64 = 60;
 
-/// When the lock screen was drawn last, which it is at least once a minute.
-static LOCK_SEEN: AtomicU64 = AtomicU64::new(0);
+static OWES_LOCK: AtomicBool = AtomicBool::new(false);
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
-}
-
-pub fn lock_is_drawn() {
-    LOCK_SEEN.store(now(), Ordering::Relaxed);
 }
 
 /// The program as it is on the disk now, which after an update is a newer one.
@@ -47,7 +47,7 @@ fn replace(broke: &[u64]) -> std::io::Error {
 
         command.env(BROKE, times.join(","));
 
-        if now().saturating_sub(LOCK_SEEN.load(Ordering::Relaxed)) < 90 {
+        if Lock::held() || OWES_LOCK.load(Ordering::Relaxed) {
             command.env(LOCKED, "1");
         }
     }
@@ -59,6 +59,12 @@ fn replace(broke: &[u64]) -> std::io::Error {
 pub fn again() {
     std::thread::spawn(|| {
         Settings::save();
+
+        std::thread::sleep(Duration::from_millis(150));
+
+        while Lock::held() {
+            std::thread::sleep(Duration::from_millis(300));
+        }
 
         std::thread::sleep(Duration::from_millis(150));
 
@@ -107,8 +113,38 @@ pub fn on_break_down() {
 }
 
 /// Whether the one before broke down behind the lock screen.
-pub fn was_locked() -> bool {
+fn was_locked() -> bool {
     std::env::var_os(LOCKED).is_some()
+}
+
+pub fn lock_again() {
+    const TRIES: usize = 20;
+
+    if !was_locked() {
+        return;
+    }
+
+    OWES_LOCK.store(true, Ordering::Relaxed);
+
+    if compositor() == Compositor::Hyprland {
+        amane::output(LET_BACK);
+    }
+
+    Lock::start();
+
+    std::thread::spawn(|| {
+        for _ in 0..TRIES {
+            std::thread::sleep(Duration::from_millis(500));
+
+            if Lock::held() {
+                OWES_LOCK.store(false, Ordering::Relaxed);
+            }
+
+            if Lock::take_refusal() {
+                Lock::start();
+            }
+        }
+    });
 }
 
 #[cfg(test)]

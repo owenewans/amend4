@@ -13,7 +13,7 @@ use material_colors::hct::Hct;
 use material_colors::palette::TonalPalette;
 use serde_json::Value;
 
-use crate::config::{Mode, Settings, Variant, write_atomically};
+use crate::config::{Mode, Settings, Variant, WidgetKind, write_atomically};
 use crate::paths;
 use crate::picture::{COLUMNS, Picture, ROWS};
 use crate::services::held::shared;
@@ -122,6 +122,7 @@ pub const SCHEMES: [(&str, &str, &str); 8] = [
 
 pub struct Theme {
     scheme: Animation<Scheme>,
+    widgets: Vec<(WidgetKind, Animation<Scheme>)>,
 
     /// How bright the wallpaper is, from left to right and from the top down.
     brightness: Vec<f32>,
@@ -137,6 +138,7 @@ pub struct Theme {
 #[derive(Clone, PartialEq)]
 struct Recipe {
     mode: Mode,
+    widgets: Vec<(WidgetKind, Mode)>,
     variant: Variant,
     accent: String,
     pick: usize,
@@ -156,12 +158,17 @@ pub fn refresh() {
 
 shared!(Theme);
 
+fn fading(scheme: Scheme) -> Animation<Scheme> {
+    Animation::new(scheme).duration(Duration::from_millis(450)).easing(Easing::InOut)
+}
+
 impl Service for Theme {
     fn new() -> Self {
         let scheme = saved_scheme().unwrap_or_else(|| build(&Seeds::from(Rgb::new(0xb4, 0x8a, 0x78)), Variant::TonalSpot, Mode::Dark));
 
         Self {
-            scheme: Animation::new(scheme).duration(Duration::from_millis(450)).easing(Easing::InOut),
+            scheme: fading(scheme),
+            widgets: saved_widgets(),
             brightness: Vec::new(),
             previews: Vec::new(),
             found: Vec::new(),
@@ -199,8 +206,15 @@ impl Service for Theme {
             let brightness = picture.brightness.clone();
             let found = picture.colors.iter().map(|&rgb| color(rgb)).collect();
 
-            let scheme = ready_made(&recipe.scheme, recipe.mode)
-                .unwrap_or_else(|| build(&seeds, recipe.variant, recipe.mode));
+            let in_mode = |mode| ready_made(&recipe.scheme, mode).unwrap_or_else(|| build(&seeds, recipe.variant, mode));
+
+            let scheme = in_mode(recipe.mode);
+
+            let widgets: Vec<(WidgetKind, Scheme)> = recipe
+                .widgets
+                .iter()
+                .map(|&(kind, mode)| (kind, if mode == recipe.mode { scheme } else { in_mode(mode) }))
+                .collect();
 
             let previews = VARIANTS
                 .iter()
@@ -214,13 +228,32 @@ impl Service for Theme {
             let mut theme = Self::write();
 
             theme.scheme.to(scheme);
+
+            theme.widgets.retain(|(kind, _)| widgets.iter().any(|(wanted, _)| wanted == kind));
+
+            for (kind, own) in &widgets {
+                match theme.widgets.iter_mut().find(|(known, _)| known == kind) {
+                    Some((_, shown)) => shown.to(*own),
+                    None => theme.widgets.push((*kind, fading(*own))),
+                }
+            }
+
             theme.brightness = brightness;
             theme.previews = previews;
             theme.found = found;
 
             drop(theme);
 
-            export(&scheme, recipe.mode);
+            let only_widgets = last.as_ref().is_some_and(|last: &Recipe| Recipe { widgets: recipe.widgets.clone(), ..last.clone() } == recipe);
+
+            if !only_widgets {
+                export(&scheme, recipe.mode);
+            }
+
+            let own: serde_json::Map<String, Value> =
+                widgets.iter().filter_map(|(kind, own)| Some((serde_json::to_value(kind).ok()?.as_str()?.to_string(), roles(own)))).collect();
+
+            save("widgets.json", &serde_json::to_string_pretty(&own).unwrap_or_default());
 
             last = Some(recipe);
         }
@@ -248,6 +281,12 @@ impl Theme {
         Self::read().scheme.value()
     }
 
+    pub fn of_widget(kind: WidgetKind) -> Scheme {
+        let theme = Self::read();
+
+        theme.widgets.iter().find(|(known, _)| *known == kind).map_or_else(|| theme.scheme.value(), |(_, own)| own.value())
+    }
+
     /// How bright the wallpaper is in a part of the screen, given in fractions of it. None
     /// without a wallpaper.
     pub fn brightness_in(&self, x: (f32, f32), y: (f32, f32)) -> Option<f32> {
@@ -271,6 +310,7 @@ fn recipe() -> Recipe {
 
     Recipe {
         mode: theme.mode,
+        widgets: settings.config.widgets.iter().map(|placement| (placement.kind, placement.mode.unwrap_or(theme.mode))).collect(),
         variant: theme.variant,
         accent: theme.accent.clone(),
         pick: theme.pick,
@@ -473,6 +513,21 @@ pub fn parse_hex(text: &str) -> Option<Color> {
     Some(Color::rgb((number >> 16) as u8, (number >> 8) as u8, number as u8))
 }
 
+fn saved_widgets() -> Vec<(WidgetKind, Animation<Scheme>)> {
+    let text = fs::read_to_string(paths::state("theme/widgets.json")).unwrap_or_default();
+
+    let saved: serde_json::Map<String, Value> = serde_json::from_str(&text).unwrap_or_default();
+
+    saved
+        .into_iter()
+        .filter_map(|(name, own)| {
+            let kind = serde_json::from_value(Value::from(name)).ok()?;
+
+            Some((kind, fading(Scheme::from_roles(|role| parse_hex(own[role].as_str()?))?)))
+        })
+        .collect()
+}
+
 fn saved_scheme() -> Option<Scheme> {
     let text = fs::read_to_string(paths::state("theme/colors.json")).ok()?;
 
@@ -481,14 +536,20 @@ fn saved_scheme() -> Option<Scheme> {
     Scheme::from_roles(|role| parse_hex(file[role].as_str()?))
 }
 
+fn roles(scheme: &Scheme) -> Value {
+    Scheme::ROLES.iter().zip(scheme.values()).map(|(role, color)| (String::from(*role), Value::from(color.hex()))).collect()
+}
+
+fn save(name: &str, text: &str) {
+    if let Err(error) = write_atomically(&paths::state("theme").join(name), text) {
+        eprintln!("amend4: could not write {name}: {error}");
+    }
+}
+
 /// Writes the palette for terminals, GTK and scripts. Nothing outside our own folder is touched.
 fn export(scheme: &Scheme, mode: Mode) {
-    let folder = paths::state("theme");
     let roles: Vec<(&str, String)> =
         Scheme::ROLES.iter().copied().zip(scheme.values().iter().map(Color::hex)).collect();
-
-    let json: serde_json::Map<String, Value> =
-        roles.iter().map(|(role, hex)| (String::from(*role), Value::from(hex.as_str()))).collect();
 
     let css: String = roles.iter().map(|(role, hex)| format!("@define-color {role} {hex};\n")).collect();
 
@@ -527,7 +588,7 @@ fn export(scheme: &Scheme, mode: Mode) {
     );
 
     let files = [
-        ("colors.json", serde_json::to_string_pretty(&json).unwrap_or_default()),
+        ("colors.json", serde_json::to_string_pretty(&self::roles(scheme)).unwrap_or_default()),
         ("colors.css", css),
         ("kitty.conf", kitty),
         ("foot.ini", foot),
@@ -536,9 +597,7 @@ fn export(scheme: &Scheme, mode: Mode) {
     ];
 
     for (name, text) in files {
-        if let Err(error) = write_atomically(&folder.join(name), &text) {
-            eprintln!("amend4: could not write {name}: {error}");
-        }
+        save(name, &text);
     }
 
     crate::services::dolphin::export(scheme);

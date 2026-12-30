@@ -1,5 +1,6 @@
 //! Data the views read. Slow work, like the network, always happens outside the locks.
 
+pub mod account;
 pub mod awake;
 pub mod brightness;
 pub mod calc;

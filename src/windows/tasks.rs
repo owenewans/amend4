@@ -17,7 +17,7 @@ use crate::i18n::{plural, russian, t};
 use crate::panels::resources::of;
 use crate::services::held::{held, shared};
 use crate::services::processes::{Process, Processes, end, keep_watching};
-use crate::services::stats::{HISTORY, Stats, size_text};
+use crate::services::stats::{Stats, size_text};
 use crate::services::{app_icon, window_name, windows};
 use crate::theme::{Scheme, Theme, alpha, mix};
 use crate::ui::motion::{self, QUICK, STEADY, glide, glide_from};
@@ -338,7 +338,7 @@ fn card(c: &Scheme, card: Card, width: f32, chosen: bool) -> Rectangle {
     );
 
     let layers = children![
-        ui::at(0.0, CARD - GRAPH, Rectangle::new().width(width).height(GRAPH).child(graph(&values, HISTORY, width, GRAPH, card.color, alpha(card.color, 0.22)))),
+        ui::at(0.0, CARD - GRAPH, Rectangle::new().width(width).height(GRAPH).child(graph(&values, width, GRAPH, card.color, alpha(card.color, 0.22)))),
         ui::at(PAD, 12.0, Rectangle::new().width(width - PAD * 2.0).height(BADGE).child(Row::new(head).gap(10.0).align(Center))),
         ui::at(PAD, 12.0 + BADGE + 4.0, words),
     ];

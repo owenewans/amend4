@@ -17,11 +17,6 @@ impl WaylandState {
             return;
         };
 
-        // monitors described before the lock is granted get their screens in locked()
-        if !session_lock.is_locked() {
-            return;
-        }
-
         let already_open = self.windows.iter().any(|window| {
             matches!(window.role, Role::Lock(_)) && window.output.as_ref() == Some(&output)
         });
@@ -69,8 +64,19 @@ impl WaylandState {
             return;
         };
 
-        // the lock screens open once the compositor answers that the session is locked
         self.session_lock = Some(session_lock);
+
+        Lock::set_held(true);
+
+        self.open_locks();
+    }
+
+    fn open_locks(&mut self) {
+        let outputs: Vec<WlOutput> = self.output.outputs().collect();
+
+        for output in outputs {
+            self.open_lock(output);
+        }
     }
 
     // runs on every wake, since that is when a finished pam check shows up
@@ -79,7 +85,7 @@ impl WaylandState {
             return;
         };
 
-        if !Lock::read().unlocked() {
+        if !Lock::read().unlocked() || !session_lock.is_locked() {
             return;
         }
 
@@ -96,6 +102,8 @@ impl WaylandState {
         self.connection
             .flush()
             .expect("failed to send unlock to the compositor");
+
+        Lock::set_held(false);
     }
 
     fn close_lock_screens(&mut self) {
@@ -110,11 +118,7 @@ impl WaylandState {
 
 impl SessionLockHandler for WaylandState {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
-        let outputs: Vec<WlOutput> = self.output.outputs().collect();
-
-        for output in outputs {
-            self.open_lock(output);
-        }
+        self.open_locks();
     }
 
     // the compositor refused, most likely because another locker already holds the session
@@ -122,6 +126,8 @@ impl SessionLockHandler for WaylandState {
         eprintln!("amane: the compositor refused or ended the session lock");
 
         self.session_lock = None;
+
+        Lock::refuse();
 
         self.close_lock_screens();
     }

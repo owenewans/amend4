@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::CStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::MetadataExt;
@@ -16,6 +15,7 @@ use zbus::message::Type;
 use zbus::zvariant::{OwnedValue, Value};
 use zbus::{MatchRule, Message};
 
+use super::account;
 use super::held::shared;
 use super::keepass::{self, Trouble};
 use crate::config::Settings;
@@ -163,20 +163,7 @@ impl Request {
 }
 
 fn user_name(number: u32) -> Option<String> {
-    let mut room = vec![0; 16 * 1024];
-    let mut found = std::ptr::null_mut();
-
-    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
-
-    let answer = unsafe { libc::getpwuid_r(number, &raw mut entry, room.as_mut_ptr(), room.len(), &raw mut found) };
-
-    if answer != 0 || found.is_null() {
-        return None;
-    }
-
-    let name = unsafe { CStr::from_ptr(entry.pw_name) };
-
-    name.to_str().ok().map(String::from)
+    account::entry(number).map(|(login, _)| login)
 }
 
 static BUS: LazyLock<Option<Connection>> = LazyLock::new(|| Connection::system().ok());

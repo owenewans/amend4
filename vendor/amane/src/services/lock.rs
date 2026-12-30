@@ -8,6 +8,10 @@ use crate::{PamConfig, PamError, PamResult, Service};
 // set by Lock::start, taken by the event loop when it wakes
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
+static HELD: AtomicBool = AtomicBool::new(false);
+
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
 // the pam service file in /etc/pam.d that checks the password
 const PAM_SERVICE: &str = "login";
 
@@ -55,6 +59,23 @@ impl Lock {
         REQUESTED.store(true, Ordering::Relaxed);
 
         changes::mark_all();
+    }
+
+    pub fn held() -> bool {
+        HELD.load(Ordering::Relaxed)
+    }
+
+    pub fn take_refusal() -> bool {
+        REFUSED.swap(false, Ordering::Relaxed)
+    }
+
+    pub(crate) fn refuse() {
+        HELD.store(false, Ordering::Relaxed);
+        REFUSED.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_held(held: bool) {
+        HELD.store(held, Ordering::Relaxed);
     }
 
     pub(crate) fn take_request() -> bool {

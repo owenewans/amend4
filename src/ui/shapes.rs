@@ -250,7 +250,7 @@ pub fn liquid(width: f32, height: f32, value: f32, phase: f32, front: Color, beh
     Canvas::new()
         .width(width)
         .height(height)
-        .shapes(shapes![surface(0.45 - phase, swing * 0.7).fill(behind), surface(phase, 0.0).fill(front)])
+        .shapes(shapes![surface(0.45 - phase, swing * 1.7).fill(behind), surface(phase, 0.0).fill(front)])
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -287,20 +287,21 @@ pub fn inner_corner(size: f32, side: Side, color: Color) -> Canvas {
 }
 
 /// A line graph of values from 0 to 1, filled underneath.
-pub fn graph(values: &[f32], slots: usize, width: f32, height: f32, line: Color, under: Color) -> Canvas {
+pub fn graph(values: &[f32], width: f32, height: f32, line: Color, under: Color) -> Canvas {
     let canvas = Canvas::new().width(width).height(height);
 
-    if values.len() < 2 {
-        return canvas;
-    }
+    let values = match values {
+        [] => return canvas,
+        [only] => &[*only, *only],
+        _ => values,
+    };
 
-    let step = width / (slots.max(2) - 1) as f32;
-    let start = width - step * (values.len() - 1) as f32;
+    let step = width / (values.len() - 1) as f32;
 
     let point = |index: usize| {
         let value = values[index].clamp(0.0, 1.0);
 
-        (start + step * index as f32, 1.5 + (height - 3.0) * (1.0 - value))
+        (step * index as f32, 1.5 + (height - 3.0) * (1.0 - value))
     };
 
     let (x, y) = point(0);

@@ -7,19 +7,18 @@ use amane::{
 use crate::config::Settings;
 use crate::i18n::t;
 use crate::paths;
+use crate::services::account::Account;
 use crate::services::clock::Clock;
 use crate::services::held::held;
 use crate::services::player::Media;
 use crate::services::track::Track;
 use crate::theme::{Theme, alpha};
 use crate::services::scenery::still;
-use crate::ui::{self, BODY, Items, icon, icons, text};
+use crate::ui::{self, BODY, Items, icon, icons, strong, text};
 
 const INPUT: &str = "lock password";
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
-    crate::restart::lock_is_drawn();
-
     let c = Theme::colors();
     let lock = held::<Lock>();
     let clock = Clock::read();
@@ -71,11 +70,15 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let digits = text(clock.time(), 190.0, alpha(white, 0.94)).font("Amend4 Clock");
     let date = text(clock.long_date(), 30.0, white).weight(Weight::Medium);
 
+    let name = strong(Account::read().shown(), 24.0, white);
+
     let mut column: Items = vec![
         // the font leaves room under the digits for letters they do not have
         Box::new(Rectangle::new().width(ui::width_of(&digits)).height(190.0).child(digits)),
         Box::new(date),
-        Box::new(ui::space(1.0, height * 0.16)),
+        Box::new(ui::space(1.0, height * 0.1)),
+        Box::new(ui::avatar(&c, 104.0)),
+        Box::new(ui::boxed(ui::width_of(&name).min(560.0), 44.0, name.elide())),
         Box::new(field),
     ];
 

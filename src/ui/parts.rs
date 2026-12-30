@@ -11,6 +11,7 @@ use super::shapes::{self, Form, Wave};
 
 use crate::config::Settings;
 use crate::fonts::EmojiFont;
+use crate::services::account::Account;
 use crate::services::held::held;
 use crate::services::{self, emoji};
 use crate::theme::{Scheme, alpha, mix, own_color};
@@ -572,6 +573,10 @@ pub fn slider_with(
 
 /// A load ring with a rippling edge and its number in the middle. It turns while `moving`,
 /// faster under more load.
+pub fn track(c: &Scheme, front: Color) -> Color {
+    mix(c.surface_container_high, front, 0.24)
+}
+
 pub fn load_ring(c: &Scheme, id: &str, value: f32, size: f32, (front, back): (Color, Color), moving: bool) -> Rectangle {
     let shown = motion::glide(format!("load {id}"), value.clamp(0.0, 1.0), if moving { 900 } else { 0 });
 
@@ -828,6 +833,25 @@ pub fn label(c: &Scheme, name: &str) -> Rectangle {
 
 pub fn stack_center(width: f32, height: f32, back: Canvas, front: Text) -> Stack {
     Stack::new(children![back, boxed(width, height, front)]).width(width).height(height)
+}
+
+pub fn avatar(c: &Scheme, size: f32) -> Rectangle {
+    let account = Account::read();
+
+    let back = Rectangle::new().width(size).height(size).radius(Full).fill(c.primary_container);
+
+    if let Some(path) = &account.picture {
+        let picture = Rectangle::new().width(size).height(size).radius(Full).fill(Image::cover(path).thumbnail(256, 256));
+
+        return back.child(picture);
+    }
+
+    let ink = c.on_primary_container;
+
+    match account.shown().chars().next().filter(|sign| sign.is_alphanumeric()) {
+        Some(letter) => back.align_child(Center, Center).child(strong(letter.to_uppercase().to_string(), (size * 0.46).round(), ink)),
+        None => back.align_child(Center, Center).child(icon(icons::PERSON, (size * 0.6).round(), ink)),
+    }
 }
 
 /// The icon of a program, by the id its windows carry.

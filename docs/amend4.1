@@ -346,6 +346,19 @@ lists all entries of that group and types the chosen one into the window that wa
 Enter is never pressed. Entries whose title or site is in the title of the window come first, which says nothing about whether the site is genuine.
 When another window has come to the front in the meantime, nothing is typed.
 The compositor has to support the virtual keyboard protocol, as Hyprland, niri and Sway do.
+.SH USER
+The settings change the name, the picture and the password of the user, and the lock screen shows the first two. The login stays as it is.
+The name and the picture are kept by
+.BR accounts\-daemon ,
+from the package accountsservice, where login screens find them too.
+The password is changed by
+.BR passwd (1),
+which decides whether a new one is good enough. An entry in KeePassXC is not changed along.
+.SH LIGHT AND DARK
+.B amend4 mode
+switches the whole shell. Every widget on the desktop can be light or dark on its own.
+The choice is in the settings, under Desktop, for each widget and for all of them at once. Without one they follow the system.
+While the widgets are being arranged, a button on each of them switches it too.
 .SH DEFAULT APPS
 The settings choose which program opens links, mail, folders, pictures, video, music, text, PDF, archives and torrents.
 A program gets every type of that sort it says it can open, and types it does not know stay with the one that had them.
@@ -359,7 +372,8 @@ Programs that need a terminal are only offered when
 is installed.
 .SH UPDATES
 Every six hours the shell looks for a newer release. The settings, under General, say what happens then:
-nothing, a notification, or the update itself. There the branch is chosen too. Without a choice it is the one the shell was built from.
+nothing, a notification, or the update itself. A button there lists what the last five releases of the branch brought.
+There the branch is chosen too. Without a choice it is the one the shell was built from.
 .PP
 What changed is looked up with
 .BR git (1)
