@@ -64,6 +64,7 @@ pub mod updates;
 pub mod wallpapers;
 pub mod weather;
 pub mod web;
+pub mod welcome;
 pub mod windows;
 pub mod workspaces;
 

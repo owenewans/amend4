@@ -198,6 +198,16 @@ pub fn open_at(page: Page) {
     open();
 }
 
+pub fn open_news() {
+    if Updates::read().releases.is_empty() {
+        updates::check();
+    }
+
+    Shown::write().fonts = NEWS;
+
+    open_at(Page::General);
+}
+
 pub fn view() -> Window {
     let c = Theme::colors();
     let shown = Shown::read();

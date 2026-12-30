@@ -124,6 +124,8 @@ fn start() {
     fonts::install();
     fonts::leave_out_broken();
 
+    services::welcome::serve();
+
     Settings::read().apply();
     Settings::serve();
 

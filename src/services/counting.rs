@@ -4,20 +4,19 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use amane::{Animation, Service};
+use amane::Service;
 use serde_json::Value;
 
 use super::held::shared;
 use super::web;
 use crate::config::write_atomically;
 use crate::paths;
-use crate::ui::motion;
 
 const FILE: &str = "installed";
 const ADDRESS: &str = "https://github.com/owenewans/amend4/releases/latest/download/installed";
 const RELEASES: &str = "https://api.github.com/repos/owenewans/amend4/releases?per_page=100";
 
-const FIRST: Duration = Duration::from_secs(8);
+const FIRST: Duration = Duration::from_secs(30);
 const EVERY: Duration = Duration::from_secs(60 * 60);
 const FRESH: Duration = Duration::from_secs(10 * 60);
 
@@ -61,7 +60,6 @@ pub struct Counting {
     pub answer: Answer,
     pub total: Option<u64>,
     looked: Option<Instant>,
-    shown: Animation,
 }
 
 shared!(Counting);
@@ -72,25 +70,15 @@ impl Service for Counting {
     fn new() -> Self {
         let known = fs::read_to_string(paths::state(FILE)).unwrap_or_default();
 
-        Self { answer: Answer::parse(&known), total: None, looked: None, shown: motion::animation(260) }
+        Self { answer: Answer::parse(&known), total: None, looked: None }
     }
 
     fn listen() {}
 }
 
-impl Counting {
-    pub fn progress(&self) -> f32 {
-        self.shown.value()
-    }
-}
-
 pub fn serve() {
     thread::spawn(|| {
         thread::sleep(FIRST);
-
-        if Counting::read().answer.agreed.is_none() {
-            Counting::write().shown.to(1.0);
-        }
 
         loop {
             count();
@@ -104,7 +92,6 @@ pub fn answer(agreed: bool) {
     let mut counting = Counting::write();
 
     counting.answer.agreed = Some(agreed);
-    counting.shown.to(0.0);
 
     keep(&paths::state(FILE), counting.answer);
 

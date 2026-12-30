@@ -101,6 +101,12 @@ struct Found {
 
 static BUSY: Mutex<()> = Mutex::new(());
 
+pub fn release() -> &'static str {
+    let number = env!("AMEND4_VERSION");
+
+    if number == env!("CARGO_PKG_VERSION") { "" } else { number }
+}
+
 pub fn version() -> String {
     let number = env!("AMEND4_VERSION");
 
