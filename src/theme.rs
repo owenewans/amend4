@@ -166,7 +166,7 @@ fn fading(scheme: Scheme) -> Animation<Scheme> {
 
 impl Service for Theme {
     fn new() -> Self {
-        let scheme = saved_scheme().unwrap_or_else(|| build(&Seeds::from(Rgb::new(0xb4, 0x8a, 0x78)), Variant::TonalSpot, Mode::Dark));
+        let scheme = saved_scheme().unwrap_or_else(|| build(&Seeds::from(Rgb::new(0x80, 0x80, 0x80)), Variant::TonalSpot, Mode::Dark));
 
         Self {
             scheme: fading(scheme),

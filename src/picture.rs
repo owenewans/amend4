@@ -32,10 +32,10 @@ pub struct Picture {
 impl Picture {
     pub fn open(wallpaper: &str) -> Self {
         let Some((width, pixels)) = sample(&take_still(&paths::expand(wallpaper))) else {
-            // a neutral clay, for a shell that has no wallpaper yet
-            let clay = Rgb::new(0xb4, 0x8a, 0x78);
+            // plain grey until a wallpaper is chosen
+            let grey = Rgb::new(0x80, 0x80, 0x80);
 
-            return Self { colors: vec![clay], tint: clay, brightness: Vec::new() };
+            return Self { colors: Vec::new(), tint: grey, brightness: Vec::new() };
         };
 
         let shades = shades(&pixels);
