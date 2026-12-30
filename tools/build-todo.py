@@ -6,29 +6,48 @@ import tempfile
 from html import escape
 from pathlib import Path
 
-TODO = [
-    "Updates without compiling",
-    "A default terminal",
-    "Terminal editors for text files",
-    "Clearer signs for complex icons",
-    "Own symbols for mail and archives",
-    "Everything here in main",
-]
-DONE = [
-    "Root password asked by the shell",
-    "Passwords from KeePassXC",
-    "Dolphin and Prism in theme colors",
-    "Flat app icons",
-    "Default apps in the settings",
-    "Updates from any branch",
-]
+LISTS = {
+    "": (
+        "To do",
+        ["Updates without compiling"],
+        "Done",
+        [
+            "Root password asked by the shell",
+            "Passwords from KeePassXC",
+            "Dolphin and Prism in theme colors",
+            "Flat app icons",
+            "Default apps in the settings",
+            "Updates from any branch",
+        ],
+    ),
+    "-ru": (
+        "В планах",
+        ["Обновления без сборки"],
+        "Готово",
+        [
+            "Пароль root спрашивает shell",
+            "Пароли из KeePassXC",
+            "Dolphin и Prism в цветах темы",
+            "Плоские иконки программ",
+            "Программы по умолчанию",
+            "Обновления из любой ветки",
+        ],
+    ),
+}
 
 BACK = "#1d1728"
 INK = "#f3edff"
 QUIET = "#c9bedd"
-CARDS = [
-    ("To do", TODO, "\ue6b1", "#ffb59c", "#5a1c00", "#eba48c", False),
-    ("Done", DONE, "\ue877", "#9ad97c", "#12380a", "#8ac66d", True),
+LOOKS = [
+    ("\ue6b1", "#ffb59c", "#5a1c00", "#eba48c", False),
+    ("\ue877", "#9ad97c", "#12380a", "#8ac66d", True),
+]
+SHAPES = [
+    (150, 250, 120, 9, "#ffb59c"),
+    (640, 90, 88, 12, "#4f378a"),
+    (700, 330, 130, 7, "#d0bcff"),
+    (400, 180, 46, 12, "#8bd0f0"),
+    (450, 370, 62, 5, "#f2b8d0"),
 ]
 
 WIDE = 794
@@ -78,9 +97,10 @@ def box(x, y, width, height, top, bottom, fill):
     )
 
 
-def card(x, y, number):
-    title, items, symbol, fill, ink, shade, is_done = CARDS[number]
+def card(x, y, number, title, items, whole):
+    symbol, fill, ink, shade, is_done = LOOKS[number]
     clip = f"c{number}"
+    rest = whole - tall(items) - LINE
     parts = [
         f'<clipPath id="{clip}">{box(x, y, WIDE, HEAD, 56, 16, fill)}</clipPath>',
         box(x, y, WIDE, HEAD, 56, 16, fill),
@@ -92,7 +112,7 @@ def card(x, y, number):
     for index, item in enumerate(items):
         top = y + HEAD + LINE + index * (ROW + LINE)
         middle = top + ROW / 2
-        parts.append(box(x, top, WIDE, ROW, 16, 56 if index == len(items) - 1 else 16, BACK))
+        parts.append(box(x, top, WIDE, ROW, 16, 56 if index == len(items) - 1 and rest <= 0 else 16, BACK))
         if is_done:
             parts.append(f'<g transform="translate({x + 62} {middle})"><path d="{cookie(27, 9)}" fill="{fill}"/></g>')
             parts.append(
@@ -102,22 +122,39 @@ def card(x, y, number):
         else:
             parts.append(f'<circle cx="{x + 62}" cy="{middle}" r="21" fill="none" stroke="{fill}" stroke-width="5.500"/>')
         parts.append(outline(item, 38, "Amend4 Sans", 500, QUIET if is_done else INK, x + 112, middle + 13))
+    if rest > 0:
+        top = y + tall(items) + LINE
+        tile = box(x, top, WIDE, rest, 16, 56, BACK)
+        parts.append(f'<clipPath id="r{number}">{tile}</clipPath>{tile}<g clip-path="url(#r{number})">')
+        for left, down, radius, bumps, color in SHAPES:
+            parts.append(f'<g transform="translate({x + left} {top + down})"><path class="t" d="{cookie(radius, bumps)}" fill="{color}"/></g>')
+        parts.append("</g>")
     return "".join(parts)
 
 
-def tall(number):
-    return HEAD + len(CARDS[number][1]) * (ROW + LINE)
+def tall(items):
+    return HEAD + len(items) * (ROW + LINE)
 
 
-def picture(name, width, height, cards):
+def picture(name, title, width, height, cards):
     IMAGES.joinpath(name).write_text(
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img">'
-        "<title>To do and done</title><style>@keyframes t{to{transform:rotate(360deg)}}.t{animation:t 60s linear infinite}"
+        f"<title>{title}</title><style>"
+        "@keyframes t{to{transform:rotate(360deg)}}.t{animation:t 60s linear infinite}"
         f"@media(prefers-reduced-motion:reduce){{.t{{animation:none}}}}</style>{cards}</svg>\n"
     )
 
 
-picture("todo.svg", 1600, max(tall(0), tall(1)), card(0, 0, 0) + card(WIDE + GAP, 0, 1))
-picture("todo-narrow.svg", WIDE, tall(0) + GAP + tall(1), card(0, 0, 0) + card(0, tall(0) + GAP, 1))
-
-print("To do: " + ", ".join(TODO) + ". Done: " + ", ".join(DONE))
+for ending, (left, todo, right, done) in LISTS.items():
+    first, second = tall(todo), tall(done)
+    whole = max(first, second)
+    title = f"{left}, {right.lower()}"
+    picture(f"todo{ending}.svg", title, 1600, whole, card(0, 0, 0, left, todo, whole) + card(WIDE + GAP, 0, 1, right, done, whole))
+    picture(
+        f"todo-narrow{ending}.svg",
+        title,
+        WIDE,
+        first + GAP + second,
+        card(0, 0, 0, left, todo, first) + card(0, first + GAP, 1, right, done, second),
+    )
+    print(f"{left}: {', '.join(todo)}. {right}: {', '.join(done)}")
