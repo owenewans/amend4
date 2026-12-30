@@ -1,7 +1,6 @@
 use std::any::TypeId;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
@@ -14,7 +13,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 use zbus::{MatchRule, Message};
 
 use super::held::shared;
-use super::{find, greet};
+use super::{find, greet, root};
 use crate::config::Settings;
 use crate::i18n::t;
 
@@ -353,18 +352,7 @@ pub fn confirm(on: bool) {
     }
 
     thread::spawn(move || {
-        let mut command = Command::new("pkexec");
-
-        command.arg(crate::restart::program()).args(["finger", if on { "on" } else { "off" }]);
-
-        end(match command.stdin(Stdio::null()).output() {
-            Ok(output) if output.status.success() => Ok(String::new()),
-            Ok(output) if matches!(output.status.code(), Some(126 | 127)) => Err(Trouble::Denied),
-            Ok(output) => {
-                Err(Trouble::Other(String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("").trim_start_matches("amend4: ").to_string()))
-            }
-            Err(error) => Err(Trouble::Other(error.to_string())),
-        });
+        end(root::ask(&["finger", if on { "on" } else { "off" }]).map(|()| String::new()).map_err(Trouble::Other));
     });
 }
 

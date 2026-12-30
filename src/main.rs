@@ -80,6 +80,7 @@ fn main() -> ExitCode {
         "greet" => greet(),
         "entrance" => entrance::run(&words.collect::<Vec<_>>()),
         "finger" => entrance::finger(&words.collect::<Vec<_>>()),
+        "keyring" => entrance::keyring(&words.collect::<Vec<_>>()),
         _ => call(&command, &words.collect::<Vec<_>>()),
     }
 }

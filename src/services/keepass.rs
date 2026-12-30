@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
 use std::sync::mpsc::channel;
 use std::sync::LazyLock;
@@ -83,6 +83,26 @@ pub fn standing() -> Standing {
         _ if keepass.any_open() == Ok(true) => Standing::Open,
         _ => Standing::Locked,
     }
+}
+
+pub fn login_keyring() -> Option<bool> {
+    let bus = BUS.as_ref()?;
+
+    let process = owner_process(bus, NAME)?;
+
+    if !fs::read_to_string(format!("/proc/{process}/comm")).is_ok_and(|name| name.starts_with("gnome-keyring")) {
+        return None;
+    }
+
+    let reply = bus.call_method(Some(NAME), PATH, Some(SERVICE), "ReadAlias", &"default").ok()?;
+
+    let collection: OwnedObjectPath = reply.body().deserialize().ok()?;
+
+    let reply = bus.call_method(Some(NAME), &collection, Some("org.freedesktop.DBus.Properties"), "Get", &(COLLECTION, "Locked"));
+
+    let locked = reply.ok().and_then(|reply| reply.body().deserialize::<OwnedValue>().ok()).and_then(|value| bool::try_from(value).ok());
+
+    Some(locked == Some(false))
 }
 
 pub fn is_running() -> bool {

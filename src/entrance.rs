@@ -7,7 +7,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use crate::services::account;
 use crate::services::greet::{DONE, FOLDER, LINK, PROGRAMS, SHOWN, UNIT};
-use crate::services::{find, finger, updates};
+use crate::services::{find, finger, keyring, updates};
 
 const UNITS: &str = "/etc/systemd/system";
 const BEFORE: &str = "before";
@@ -114,6 +114,43 @@ pub fn finger(words: &[String]) -> ExitCode {
         [word] if word == "on" || word == "off" => confirm(word == "on"),
         _ => Err(String::from("usage: amend4 finger on|off, as root")),
     })
+}
+
+pub fn keyring(words: &[String]) -> ExitCode {
+    told(match words {
+        [word] if word == "on" || word == "off" => keep(word == "on"),
+        _ => Err(String::from("usage: amend4 keyring on|off, as root")),
+    })
+}
+
+fn keep(on: bool) -> Result<(), String> {
+    if !is_root() {
+        return Err(String::from("only root can change what the login opens"));
+    }
+
+    if on && !Path::new(keyring::LIBRARY).exists() {
+        install(keyring::PACKAGE)?;
+    }
+
+    keyring::rules(Path::new("/"), on).iter().try_for_each(|(path, text)| write(path, text, 0o644))
+}
+
+fn install(package: &str) -> Result<(), String> {
+    if find("pacman").is_none() {
+        return Err(format!("install the package {package} first"));
+    }
+
+    let output = Command::new("pacman").args(["-S", "--needed", "--noconfirm", package]).stdin(Stdio::null()).output().map_err(says("pacman"))?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let said = String::from_utf8_lossy(&output.stderr);
+
+    eprintln!("{said}");
+
+    Err(format!("pacman could not install {package}"))
 }
 
 fn confirm(on: bool) -> Result<(), String> {

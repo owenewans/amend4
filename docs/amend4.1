@@ -385,9 +385,22 @@ When another window has come to the front in the meantime, nothing is typed.
 The compositor has to support the virtual keyboard protocol, as Hyprland, niri and Sway do.
 .PP
 Programs that keep passwords in the keyring of the system need something that holds it.
-The settings, under General, let KeePassXC do that: the shell turns on its Secret Service, and the bus starts it when a password is asked for.
+Without it Discord, for one, asks for the login again at every start.
+The settings, under General, choose who does that.
+.PP
+.B gnome-keyring
+is opened by the password of the login and asks nothing. The shell installs the package with pacman when it is missing, and adds a line of its own to the rules of login, greetd and passwd in
+.IR /etc/pam.d ,
+which takes the root password once. It works from the next login on. A login with a finger leaves it locked.
+.PP
+.B KeePassXC
+keeps them in its database: the shell turns on its Secret Service, and the bus starts it when a password is asked for.
 Which group programs may see is chosen once in KeePassXC, in the settings of the database.
 KeePassXC asks before it gives an entry to a program for the first time.
+.PP
+Only one of them can run, so with gnome-keyring nothing is filled in from KeePassXC, and
+.B amend4 passwords
+does not see its entries.
 .SH FINGERPRINT
 With the package fprintd and a reader it knows, fingers are added in the settings, on the page of the user.
 A finger then opens the lock screen, and the password works at any time. After five wrong fingers only the password does.

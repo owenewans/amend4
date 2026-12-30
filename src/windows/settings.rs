@@ -28,7 +28,7 @@ use crate::services::clipboard::Clips;
 use crate::services::counting::{self, Counting};
 use crate::services::finger::{self, Adding, Finger};
 use crate::services::held::shared;
-use crate::services::keyring::{self, Keyring, State};
+use crate::services::keyring::{self, Keeper, Keyring, State};
 use crate::services::looks::{self, Looks};
 use crate::services::memory::{self, Memory};
 use crate::services::notify::Note;
@@ -3179,9 +3179,16 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
         |on| Settings::change(|config| config.polkit.agent = on),
     )];
 
+    let keyring = Keyring::read();
+
     if polkit.agent {
-        parts.push(pen.toggle("polkit fill", icons::KEY, t("Fill in from KeePassXC", "Подставлять из KeePassXC"), polkit.fill, |config, on| {
-            config.polkit.fill = on;
+        let taken = match keyring.keeper {
+            Keeper::Login => t("Does not work together with gnome-keyring", "Не работает вместе с gnome-keyring"),
+            _ => "",
+        };
+
+        parts.push(pen.switched("polkit fill", icons::KEY, t("Fill in from KeePassXC", "Подставлять из KeePassXC"), taken, polkit.fill, |on| {
+            Settings::change(|config| config.polkit.fill = on);
         }));
 
         parts.push(pen.detailed(
@@ -3196,20 +3203,18 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
         ));
     }
 
-    let keyring = Keyring::read();
+    let keepers = [
+        (Keeper::Login, String::from("gnome-keyring")),
+        (Keeper::Keepass, String::from("KeePassXC")),
+        (Keeper::Nobody, String::from(t("Nowhere", "Нигде"))),
+    ];
 
-    if keyring.state != State::Other || keyring.on {
-        parts.push(pen.switched(
-            "keyring",
-            icons::VPN_KEY,
-            t("KeePassXC keeps the passwords of programs", "KeePassXC хранит пароли программ"),
-            keyring.about(),
-            keyring.on,
-            keyring::set,
-        ));
-    } else {
-        parts.push(pen.fact(icons::VPN_KEY, t("Keyring", "Хранилище паролей"), t("Not KeePassXC", "Не KeePassXC")));
-    }
+    parts.push(pen.detailed(
+        icons::VPN_KEY,
+        t("Where programs keep the login", "Где программы хранят вход"),
+        keyring.about(),
+        segmented(pen.c, "keyring", &keepers, keyring.keeper, keyring::set),
+    ));
 
     if keyring.state == State::Hidden {
         let steps = t(

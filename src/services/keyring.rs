@@ -8,13 +8,33 @@ use std::time::{Duration, Instant};
 use amane::Service;
 
 use super::held::shared;
-use super::{find, ini, keepass, quote};
+use super::{find, ini, keepass, quote, root};
 use crate::config::{write_atomically, write_privately};
 use crate::i18n::t;
 use crate::paths;
 
 const SERVICE: &str = "dbus-1/services/org.freedesktop.secrets.service";
 const MARK: &str = "# written by amend4";
+
+const RULES: [(&str, &[&str]); 3] = [
+    ("login", &["-auth      optional     pam_gnome_keyring.so", "-session   optional     pam_gnome_keyring.so auto_start"]),
+    ("greetd", &["-auth      optional     pam_gnome_keyring.so", "-session   optional     pam_gnome_keyring.so auto_start"]),
+    ("passwd", &["-password  optional     pam_gnome_keyring.so"]),
+];
+
+const MODULE: &str = "pam_gnome_keyring.so";
+const OURS: &str = " # amend4";
+
+pub const LIBRARY: &str = "/usr/lib/security/pam_gnome_keyring.so";
+pub const PACKAGE: &str = "gnome-keyring";
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Keeper {
+    #[default]
+    Nobody,
+    Login,
+    Keepass,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum State {
@@ -26,12 +46,15 @@ pub enum State {
     Hidden,
     Locked,
     Open,
+    Later,
+    Shut,
+    Opened,
 }
 
 #[derive(Default)]
 pub struct Keyring {
     pub state: State,
-    pub on: bool,
+    pub keeper: Keeper,
     pub busy: bool,
     pub told: String,
 }
@@ -40,7 +63,7 @@ shared!(Keyring);
 
 impl Service for Keyring {
     fn new() -> Self {
-        Self { on: is_on(), ..Self::default() }
+        Self { keeper: keeper(), ..Self::default() }
     }
 
     fn listen() {
@@ -54,13 +77,16 @@ impl Keyring {
             () if self.busy => t("One moment", "Секунду"),
             () if !self.told.is_empty() => &self.told,
             () => match self.state {
-                State::Nobody => t("Programs have nowhere to keep passwords now", "Сейчас программам негде хранить пароли"),
+                State::Nobody => t("Discord and others have nowhere to keep the login", "Discord и другим негде хранить вход"),
                 State::Missing => t("It takes the package keepassxc", "Нужен пакет keepassxc"),
-                State::Other => t("Another keyring is running, KeePassXC cannot take its place", "Уже работает другое хранилище, KeePassXC его не заменит"),
+                State::Other => t("Another keyring is running", "Уже работает другое хранилище"),
                 State::Sleeping => t("KeePassXC starts when a password is needed", "KeePassXC запустится, когда понадобится пароль"),
                 State::Hidden => t("Choose in KeePassXC what programs may see", "Выберите в KeePassXC, что видно программам"),
                 State::Locked => t("Works, the database is locked", "Работает, база заблокирована"),
                 State::Open => t("Works, the database is open", "Работает, база открыта"),
+                State::Later => t("Works after the next login", "Заработает после следующего входа в систему"),
+                State::Shut => t("Locked, log in again with the password", "Закрыто, войдите в систему заново с паролем"),
+                State::Opened => t("Works, the login opens it", "Работает, открывается при входе"),
             },
         }
     }
@@ -74,11 +100,53 @@ fn is_on() -> bool {
     fs::read_to_string(service()).is_ok_and(|text| text.starts_with(MARK))
 }
 
-fn state() -> State {
+fn keeper() -> Keeper {
+    match () {
+        () if is_on() => Keeper::Keepass,
+        () if is_let_in(Path::new("/")) => Keeper::Login,
+        () => Keeper::Nobody,
+    }
+}
+
+fn is_let_in(root: &Path) -> bool {
+    let rules = |name: &str| fs::read_to_string(root.join("etc/pam.d").join(name)).unwrap_or_default();
+
+    root.join(LIBRARY.trim_start_matches('/')).exists() && RULES.iter().take(2).any(|(name, _)| has_rule(&rules(name)))
+}
+
+fn has_rule(text: &str) -> bool {
+    text.lines().any(|line| !line.trim_start().starts_with('#') && line.contains(MODULE))
+}
+
+pub fn rules(root: &Path, on: bool) -> Vec<(PathBuf, String)> {
+    let changed = |(name, lines): &(&str, &[&str])| {
+        let path = root.join("etc/pam.d").join(name);
+        let text = fs::read_to_string(&path).ok()?;
+
+        let mut wanted: String = text.lines().filter(|line| !(line.contains(MODULE) && line.ends_with(OURS))).map(|line| format!("{line}\n")).collect();
+
+        if on && !has_rule(&wanted) {
+            wanted.extend(lines.iter().map(|line| format!("{line}{OURS}\n")));
+        }
+
+        (wanted != text).then_some((path, wanted))
+    };
+
+    RULES.iter().filter_map(changed).collect()
+}
+
+fn state(keeper: Keeper) -> State {
+    if keeper != Keeper::Keepass
+        && let Some(open) = keepass::login_keyring()
+    {
+        return if open { State::Opened } else { State::Shut };
+    }
+
     match keepass::standing() {
+        _ if keeper == Keeper::Login => State::Later,
+        keepass::Standing::Nobody if keeper == Keeper::Nobody => State::Nobody,
         keepass::Standing::Nobody if find("keepassxc").is_none() => State::Missing,
-        keepass::Standing::Nobody if is_on() => State::Sleeping,
-        keepass::Standing::Nobody => State::Nobody,
+        keepass::Standing::Nobody => State::Sleeping,
         keepass::Standing::Other => State::Other,
         keepass::Standing::Empty => State::Hidden,
         keepass::Standing::Locked => State::Locked,
@@ -88,11 +156,12 @@ fn state() -> State {
 
 pub fn refresh() {
     thread::spawn(|| {
-        let (state, on) = (state(), is_on());
+        let keeper = keeper();
+        let state = state(keeper);
 
         let mut keyring = Keyring::write();
 
-        (keyring.state, keyring.on) = (state, on);
+        (keyring.state, keyring.keeper) = (state, keeper);
     });
 }
 
@@ -105,7 +174,7 @@ fn watch() {
     while begun.elapsed() < LONG {
         thread::sleep(STEP);
 
-        let state = state();
+        let state = state(Keeper::Keepass);
 
         Keyring::write().state = state;
 
@@ -115,7 +184,7 @@ fn watch() {
     }
 }
 
-pub fn set(on: bool) {
+pub fn set(wanted: Keeper) {
     thread::spawn(move || {
         {
             let mut keyring = Keyring::write();
@@ -127,22 +196,47 @@ pub fn set(on: bool) {
             keyring.told.clear();
         }
 
-        let done = if on { turn_on() } else { turn_off() };
+        let done = hand_over(wanted);
 
-        let (state, is_on) = (state(), is_on());
+        let keeper = keeper();
+        let state = state(keeper);
 
         {
             let mut keyring = Keyring::write();
 
             keyring.busy = false;
             keyring.told = done.err().unwrap_or_default();
-            (keyring.state, keyring.on) = (state, is_on);
+            (keyring.state, keyring.keeper) = (state, keeper);
         }
 
-        if on {
+        if keeper == Keeper::Keepass {
             watch();
         }
     });
+}
+
+fn hand_over(wanted: Keeper) -> Result<(), String> {
+    if wanted != Keeper::Keepass {
+        turn_off()?;
+    }
+
+    match wanted {
+        Keeper::Login if is_let_in(Path::new("/")) => Ok(()),
+        Keeper::Login => root::ask(&["keyring", "on"]).map_err(|error| {
+            if Path::new(LIBRARY).exists() || error == t("Not allowed", "Не разрешено") {
+                return error;
+            }
+
+            String::from(t("Update the system and install gnome-keyring", "Обновите систему и установите gnome-keyring"))
+        }),
+        _ => {
+            if !rules(Path::new("/"), false).is_empty() {
+                root::ask(&["keyring", "off"])?;
+            }
+
+            if wanted == Keeper::Keepass { turn_on() } else { Ok(()) }
+        }
+    }
 }
 
 pub fn show() {
@@ -242,6 +336,41 @@ fn bases(folders: &[PathBuf]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_login_opens_it_and_other_rules_stay() {
+        const LOGIN: &str = "#%PAM-1.0\n\nauth       include      system-local-login\nsession    include      system-local-login\n";
+        const THEIRS: &str = "auth include system-auth\n-auth optional pam_gnome_keyring.so\n";
+
+        let root = std::env::temp_dir().join(format!("amend4-keyring-{}", std::process::id()));
+        let folder = root.join("etc/pam.d");
+
+        let _ = fs::remove_dir_all(&root);
+
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(root.join("usr/lib/security")).unwrap();
+        fs::write(root.join("usr/lib/security").join(MODULE), "").unwrap();
+        fs::write(folder.join("login"), LOGIN).unwrap();
+        fs::write(folder.join("greetd"), THEIRS).unwrap();
+
+        assert!(rules(&root, false).is_empty());
+
+        let added = rules(&root, true);
+
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].0, folder.join("login"));
+        assert!(added[0].1.starts_with(LOGIN) && added[0].1.lines().filter(|line| line.contains(MODULE)).count() == 2);
+
+        fs::write(folder.join("greetd"), LOGIN).unwrap();
+        assert!(!is_let_in(&root));
+
+        fs::write(&added[0].0, &added[0].1).unwrap();
+        assert!(is_let_in(&root));
+        assert_eq!(rules(&root, true).len(), 1);
+        assert_eq!(rules(&root, false), [(folder.join("login"), String::from(LOGIN))]);
+
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn the_bus_can_start_it() {
