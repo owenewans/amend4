@@ -1453,15 +1453,15 @@ fn parse(text: &str, path: &Path) -> Option<Config> {
 }
 
 pub fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
-    write_as(path, text, 0o666)
+    write_as(path, text.as_bytes(), 0o666)
 }
 
 /// The same for what nobody else on this computer should read.
 pub fn write_privately(path: &Path, text: &str) -> std::io::Result<()> {
-    write_as(path, text, 0o600)
+    write_as(path, text.as_bytes(), 0o600)
 }
 
-fn write_as(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
+pub fn write_as(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -1471,7 +1471,7 @@ fn write_as(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
     // one that was left behind would keep the mode it has
     let _ = fs::remove_file(&temporary);
 
-    fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?.write_all(text.as_bytes())?;
+    fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?.write_all(bytes)?;
 
     fs::rename(&temporary, path)
 }

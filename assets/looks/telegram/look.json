@@ -14,7 +14,10 @@
   "homes": [
     "$DOCUMENTS"
   ],
-  "files": {
-    "amend4.tdesktop-theme": "telegram.tdesktop-theme"
+  "packs": {
+    "amend4.tdesktop-theme": {
+      "colors.tdesktop-theme": "telegram.tdesktop-theme",
+      "tiled.png": "@surface_container_low|surface_container@"
+    }
   }
 }

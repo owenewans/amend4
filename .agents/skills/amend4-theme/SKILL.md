@@ -121,7 +121,8 @@ If the program knows light and dark themes, say which one this is with `@mode@` 
 | `homes` | folders the paths of the look start from. `$CONFIG`, `$DATA`, `$DOCUMENTS`, `$THEME` (the exported palette of amend4) or `~`, and `*` for each folder there, like the profiles of a browser |
 | `has` | a home only counts if this file is in it |
 | `files` | a file that belongs to amend4 alone: where it goes, and the template it is made from |
-| `new` | the same, but only if there is no such file yet |
+| `packs` | a zip file that belongs to amend4 alone: where it goes, and for each file in it the template, or for a `.png` the one color it is filled with, like `{ "amend4.tdesktop-theme": { "colors.tdesktop-theme": "x", "tiled.png": "@surface@" } }` |
+| `new` | the same as `files`, but only if there is no such file yet |
 | `lines` | one line that is added to a file, at its start with `first` |
 | `blocks` | a template between two marks inside a file of the user. `sign` is how a comment begins there, `from` the template |
 | `values` | a key in an ini file. Without `section` it is one before the first section |

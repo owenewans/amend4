@@ -13,11 +13,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::held::shared;
-use super::{find, greet, ini, qt};
-use crate::config::{Mode, Settings, write_atomically, write_privately};
+use super::{find, greet, ini, qt, zip};
+use crate::config::{Mode, Settings, write_as, write_atomically};
 use crate::i18n;
 use crate::paths;
-use crate::theme::{Scheme, mix, terminal_colors};
+use crate::theme::{Scheme, mix, parse_hex, terminal_colors};
 
 pub const GTK: &str = "gtk";
 
@@ -71,6 +71,7 @@ pub struct Look {
     homes: Vec<String>,
     has: String,
     files: BTreeMap<String, String>,
+    packs: BTreeMap<String, BTreeMap<String, String>>,
     new: BTreeMap<String, String>,
     lines: Vec<Line>,
     blocks: Vec<Block>,
@@ -189,7 +190,10 @@ fn all() -> (Vec<Look>, Vec<(String, String)>) {
 fn read(id: &str, about: &str, templates: BTreeMap<String, String>, own: bool) -> Result<Look, (String, String)> {
     let look: Look = serde_json::from_str(about).map_err(|error| (String::from(id), error.to_string()))?;
 
-    if let Some(missing) = look.files.values().chain(look.new.values()).chain(look.blocks.iter().map(|block| &block.from)).find(|name| !templates.contains_key(*name)) {
+    let packed = look.packs.values().flatten().filter(|(name, _)| !is_picture(name)).map(|(_, from)| from);
+    let wanted = look.files.values().chain(packed).chain(look.new.values()).chain(look.blocks.iter().map(|block| &block.from));
+
+    if let Some(missing) = wanted.into_iter().find(|name| !templates.contains_key(*name)) {
         return Err((String::from(id), format!("there is no {missing}")));
     }
 
@@ -230,6 +234,10 @@ impl Look {
 
             for (to, from) in &self.files {
                 changed |= save(&home.join(to), &paint.fill(&self.templates[from]))?;
+            }
+
+            for (to, inside) in &self.packs {
+                changed |= save(&home.join(to), self.pack(inside, &paint)?)?;
             }
 
             for (to, from) in &self.new {
@@ -290,6 +298,24 @@ impl Look {
         }
 
         Ok(Done { waits, changed })
+    }
+
+    fn pack(&self, inside: &BTreeMap<String, String>, paint: &Paint) -> io::Result<Vec<u8>> {
+        let mut files = Vec::new();
+
+        for (name, from) in inside {
+            let bytes = if is_picture(name) {
+                let color = parse_hex(&paint.fill(from)).ok_or_else(|| io::Error::other(format!("{from} is not a color")))?;
+
+                plain_picture(color)?
+            } else {
+                paint.fill(&self.templates[from]).into_bytes()
+            };
+
+            files.push((name.as_str(), bytes));
+        }
+
+        Ok(zip::pack(&files))
     }
 
     fn take_off(&self, paint: &Paint, kept: &mut Kept) -> io::Result<Done> {
@@ -354,7 +380,7 @@ impl Look {
 
             let made = self.new.keys().map(|to| choice(&home, to)).filter(|file| kept.remove(&key(file, "", "")).is_some());
 
-            for file in self.files.keys().map(|to| home.join(to)).chain(made).filter(|file| file.is_file()) {
+            for file in self.files.keys().chain(self.packs.keys()).map(|to| home.join(to)).chain(made).filter(|file| file.is_file()) {
                 fs::remove_file(file)?;
 
                 changed = true;
@@ -670,16 +696,42 @@ fn load(file: &Path) -> io::Result<String> {
     }
 }
 
-fn save(file: &Path, text: &str) -> io::Result<bool> {
-    if file.exists() && load(file)? == text {
-        return Ok(false);
+fn is_picture(name: &str) -> bool {
+    name.ends_with(".png")
+}
+
+fn plain_picture(color: Color) -> io::Result<Vec<u8>> {
+    const SIDE: u32 = 64;
+
+    let mut bytes = Vec::new();
+
+    let mut encoder = png::Encoder::new(&mut bytes, SIDE, SIDE);
+
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+
+    let mut writer = encoder.write_header()?;
+
+    writer.write_image_data(&[color.red(), color.green(), color.blue()].repeat((SIDE * SIDE) as usize))?;
+    writer.finish()?;
+
+    Ok(bytes)
+}
+
+fn save(file: &Path, text: impl AsRef<[u8]>) -> io::Result<bool> {
+    let text = text.as_ref();
+
+    match fs::read(file) {
+        Ok(known) if known == text => return Ok(false),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
 
     let target = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
 
     let is_private = target.metadata().is_ok_and(|data| data.permissions().mode().trailing_zeros() >= 6);
 
-    if is_private { write_privately(&target, text)? } else { write_atomically(&target, text)? }
+    write_as(&target, text, if is_private { 0o600 } else { 0o666 })?;
 
     Ok(true)
 }
@@ -928,6 +980,9 @@ mod tests {
                 ("activeButtonFg", "activeButtonBg", 3.5),
                 ("activeButtonFgOver", "activeButtonBgOver", 3.5),
                 ("windowBgActive", "windowBg", 1.5),
+                ("historyTextInFg", "msgInBg", 4.5),
+                ("msgInDateFg", "msgInBg", 4.5),
+                ("historyLinkInFg", "msgInBg", 3.5),
             ];
 
             for (front, back, least) in pairs {
@@ -987,6 +1042,7 @@ mod tests {
                 { "file": "made.ini", "section": "Look", "key": "Theme", "value": "amend4" },
             ],
             "json": [{ "file": "set.json", "key": "theme", "value": { "a": "@primary@" } }],
+            "packs": { "x.zip": { "x.txt": "x", "x.png": "@primary@" } },
         });
 
         let look = read("x", &about.to_string(), BTreeMap::from([(String::from("x"), String::from("@primary@"))]), true).unwrap();
@@ -1009,13 +1065,18 @@ mod tests {
         assert_eq!(text("a/made.ini"), "[Look]\nTheme=amend4\n");
         assert!(!home.join("b/themes").exists());
 
+        let packed = fs::read(home.join("a/x.zip")).unwrap();
+        let holds = |part: &[u8]| packed.windows(part.len()).any(|found| found == part);
+
+        assert!(holds(scheme.primary.hex().as_bytes()) && holds(&plain_picture(scheme.primary).unwrap()));
+
         assert!(look.take_off(&paint, &mut kept).unwrap().changed);
         assert!(!look.take_off(&paint, &mut kept).unwrap().changed);
         assert_eq!(text("a/rc"), "set x\n");
         assert!(!home.join("a/made.ini").exists() && !home.join("a/set.json").exists());
 
         assert_eq!((text("a/own.css"), text("a/set.ini")), (String::from("body {}\n"), String::from("[Look]\nTheme=old\n")));
-        assert!(!home.join("a/themes/x").exists() && !home.join("a/fresh").exists() && kept.is_empty());
+        assert!(!home.join("a/themes/x").exists() && !home.join("a/x.zip").exists() && !home.join("a/fresh").exists() && kept.is_empty());
 
         fs::remove_dir_all(home).unwrap();
     }

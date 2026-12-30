@@ -76,6 +76,7 @@ pub mod web;
 pub mod welcome;
 pub mod windows;
 pub mod workspaces;
+pub mod zip;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
