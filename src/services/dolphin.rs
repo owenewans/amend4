@@ -14,15 +14,17 @@ fn folder() -> PathBuf {
     paths::state("theme").join("dolphin")
 }
 
-pub fn export(scheme: &Scheme) {
+pub fn export(scheme: &Scheme, icons: Option<&str>) {
     let folder = folder();
+
+    let icons = icons.map(|name| format!("\n[Icons]\nTheme={name}\n")).unwrap_or_default();
 
     let files = [
         (folder.join("share/color-schemes").join(format!("{NAME}.colors")), colors(scheme, true)),
         (folder.join("xdg/dolphinrc"), settings()),
         (folder.join("xdg/gwenviewrc"), format!("[UiSettings]\nColorScheme={NAME}\n")),
         (folder.join("xdg/haruna/haruna.conf"), format!("[UiSettings]\nColorScheme={NAME}\n")),
-        (folder.join("xdg/kdeglobals"), colors(scheme, true)),
+        (folder.join("xdg/kdeglobals"), format!("{}{icons}", colors(scheme, true))),
         (folder.join("style.qss"), style(scheme)),
     ];
 

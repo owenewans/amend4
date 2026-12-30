@@ -483,7 +483,21 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     chosen: T,
     choose: impl Fn(T) + Clone + 'static,
 ) -> Rectangle {
+    segmented_in(c, id, options, chosen, 0.0, choose)
+}
+
+pub fn segmented_in<T: Copy + PartialEq + 'static>(
+    c: &Scheme,
+    id: &str,
+    options: &[(T, String)],
+    chosen: T,
+    least: f32,
+    choose: impl Fn(T) + Clone + 'static,
+) -> Rectangle {
     let last = options.len().saturating_sub(1);
+
+    let needed: f32 = options.iter().map(|(_, label)| width_of(&strong(label.as_str(), BODY, c.on_surface)) + 32.0).sum();
+    let spare = ((least - needed - ROW_GAP * last as f32) / options.len().max(1) as f32).max(0.0);
 
     let mut cells: Items = Vec::new();
     let mut total = ROW_GAP * last as f32;
@@ -498,7 +512,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         let ink = mix(c.on_surface_variant, c.on_primary, amount);
 
         let label = strong(label.as_str(), BODY, ink);
-        let width = width_of(&label) + 32.0;
+        let width = width_of(&label) + 32.0 + spare;
 
         total += width;
 
@@ -939,6 +953,10 @@ pub fn avatar(c: &Scheme, size: f32) -> Rectangle {
 /// The icon of a program, by the id its windows carry.
 pub fn app(c: &Scheme, app: &str, size: f32) -> Rectangle {
     app_tile(c, app, size, tile_corner(size), 0.0)
+}
+
+pub fn has_icon(app: &str) -> bool {
+    services::app_icon(&held::<Apps>(), app).is_some() || super::tint::drawn(app).is_some()
 }
 
 /// How round a tile of this size is.

@@ -67,6 +67,33 @@ pub fn load(path: &Path) -> Option<Icon> {
 }
 
 /// An icon with this look, and whether it brings the plate of its tile.
+pub fn on_plate(sign: &[u8], plate: Tone) -> Option<Vec<u8>> {
+    const EDGE: f32 = 0.08;
+
+    let sign = tiny_skia::Pixmap::decode_png(sign).ok()?;
+
+    let whole = SIZE as f32;
+    let plate = format!("#{:02x}{:02x}{:02x}", plate[0], plate[1], plate[2]);
+
+    let tile = usvg::Tree::from_str(
+        &format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect x=\"5\" y=\"5\" width=\"54\" height=\"54\" rx=\"16\" fill=\"{plate}\"/></svg>"),
+        &usvg::Options::default(),
+    )
+    .ok()?;
+
+    let mut icon = tiny_skia::Pixmap::new(SIZE as u32, SIZE as u32)?;
+
+    resvg::render(&tile, tiny_skia::Transform::from_scale(whole / 64.0, whole / 64.0), &mut icon.as_mut());
+
+    let scale = whole * (1.0 - EDGE * 2.0) / sign.width() as f32;
+
+    let fine = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+
+    icon.draw_pixmap(0, 0, sign.as_ref(), &fine, tiny_skia::Transform::from_scale(scale, scale).post_translate(whole * EDGE, whole * EDGE), None);
+
+    icon.encode_png().ok()
+}
+
 pub fn draw(icon: &Icon, look: Look) -> Option<(tiny_skia::Pixmap, bool)> {
     match look {
         Look::Tones(dark, light) => {

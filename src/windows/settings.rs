@@ -1087,6 +1087,9 @@ fn apps(pen: Pen) -> Vec<Section> {
             pen.toggle("tint icons", icons::APPS, t("Tint app icons", "Перекрашивать иконки программ"), config.tint_icons, |config, on| {
                 config.tint_icons = on;
             }),
+            pen.toggle("theme icons", icons::PALETTE, t("Material icons in programs", "Иконки Material в программах"), theme.icons, |config, on| {
+                config.theme.icons = on;
+            }),
             pen.toggle("sync apps", icons::CONTRAST, t("Follow light and dark", "Следуют за темой"), theme.sync_apps, |config, on| {
                 config.theme.sync_apps = on;
             }),

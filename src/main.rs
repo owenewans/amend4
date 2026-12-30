@@ -182,6 +182,7 @@ fn start() {
     services::finger::serve();
     services::looks::serve();
     services::qt::serve();
+    services::iconset::serve();
     services::usage::serve();
 
     services::locking::prepare();

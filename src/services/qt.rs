@@ -7,10 +7,10 @@ use std::thread;
 use zbus::blocking::Connection;
 use zbus::zvariant::Value;
 
-use super::{dolphin, greet, windows};
+use super::{dolphin, greet, iconset, windows};
 use crate::config::{Settings, write_atomically};
 use crate::paths;
-use crate::theme::{Scheme, luminance};
+use crate::theme::Scheme;
 
 const THEME: &str = "QT_QPA_PLATFORMTHEME";
 const SESSION: &str = "KDE_SESSION_VERSION";
@@ -27,10 +27,10 @@ pub fn is_on() -> bool {
     Settings::read().config.theme.qt && !greet::active()
 }
 
-pub fn export(scheme: &Scheme) {
+pub fn export(scheme: &Scheme, icons: Option<&str>) {
     let path = folder().join("kdeglobals");
 
-    if let Err(error) = write_atomically(&path, &settings(scheme)) {
+    if let Err(error) = write_atomically(&path, &settings(scheme, icons.unwrap_or_else(|| iconset::usual(scheme)))) {
         eprintln!("amend4: could not write {}: {error}", path.display());
     }
 
@@ -43,9 +43,7 @@ pub fn export(scheme: &Scheme) {
     }
 }
 
-fn settings(scheme: &Scheme) -> String {
-    let icons = if luminance(scheme.surface) > 0.5 { "breeze" } else { "breeze-dark" };
-
+fn settings(scheme: &Scheme, icons: &str) -> String {
     format!(
         "{}\n[Icons]\nTheme={icons}\n\n[KDE]\nShowIconsOnPushButtons=false\nSingleClick=false\n\n[Toolbar style]\nToolButtonStyle=NoText\n",
         dolphin::colors(scheme, false)
@@ -146,7 +144,7 @@ mod tests {
 
     #[test]
     fn qt_can_read_every_color() {
-        let text = settings(&crate::theme::ready_made(crate::theme::SCHEMES[0].0, crate::config::Mode::Dark).unwrap());
+        let text = settings(&crate::theme::ready_made(crate::theme::SCHEMES[0].0, crate::config::Mode::Dark).unwrap(), "breeze-dark");
 
         let colors: Vec<&str> = text.lines().filter_map(|line| line.split_once('=')).filter(|(key, _)| key.contains("ground")).map(|(_, value)| value).collect();
 

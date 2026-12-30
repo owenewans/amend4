@@ -168,6 +168,7 @@ If a program is no part of this table, search its documentation for: theme, colo
 - GTK names: LibreOffice and older programs read `theme_bg_color`, `theme_fg_color`, `theme_selected_bg_color` and the `_unfocused_` ones, newer ones `window_bg_color`, `accent_bg_color` and so on. Define both.
 - `userChrome.css` is only read with `toolkit.legacyUserProfileCustomizations.stylesheets`, and only after a restart. Pages of Firefox itself need `userContent.css` with `@-moz-document`.
 - Qt reads the colors of KDE only as `r,g,b`, `#rrggbb` and a fourth number are skipped without a word. See `src/services/qt.rs`.
+- Icons of buttons, folders and files are one theme for all programs, drawn from `assets/icons.txt` by `src/services/iconset.rs`. A line there is a Material symbol and the freedesktop names it stands for, so a missing icon is a word more and not a theme of its own.
 - A `.qss` that sets a background for `QWidget` also paints icons, previews and videos. Name the widgets.
 - KeePassXC and Throne ignore `-stylesheet`.
 - OBS wants an `id` in the theme, and `user.ini` holds the id and not the name of the file.

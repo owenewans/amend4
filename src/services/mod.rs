@@ -20,6 +20,7 @@ pub mod held;
 pub mod frames;
 pub mod glyph;
 pub mod greet;
+pub mod iconset;
 pub mod idle;
 pub mod finger;
 pub mod ini;

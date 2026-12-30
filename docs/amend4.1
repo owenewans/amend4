@@ -425,6 +425,16 @@ for what it starts, and under Hyprland for what is started by a key too.
 Open windows change with the palette, except in programs that draw their own style.
 Nothing has to be installed, and no file of a program is changed.
 .PP
+Material icons in programs, off at first, draws the symbols of the shell as an icon theme in the colors of the palette: buttons, folders, files and drives.
+It is written to
+.I ~/.local/share/icons
+under a name that starts with
+.IR amend4\- ,
+and a new palette gets a new name, so that programs do not keep the old pictures. Qt 6 and KDE programs find it when their colors are on, GTK programs through
+.BR gsettings (1).
+What it has no symbol for comes from the icons that were set before, and those are set again when it is turned off.
+With tinted app icons, the icons of programs are in it too.
+.PP
 GTK and the programs in the list are off at first, because it changes their settings: a file of the shell is added, and a line or a key points to it.
 Turning it off, for all or for one of them, takes that out and puts the old values back.
 A program that saves its settings when it ends is changed once it is closed.

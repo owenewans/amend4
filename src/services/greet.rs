@@ -610,6 +610,7 @@ fn dressed(config: &Config, wallpaper: String, picture: String) -> Config {
     dressed.theme.dolphin = false;
     dressed.theme.qt = false;
     dressed.theme.gtk = false;
+    dressed.theme.icons = false;
     dressed.theme.prism = false;
     dressed.theme.thunderbird = false;
 

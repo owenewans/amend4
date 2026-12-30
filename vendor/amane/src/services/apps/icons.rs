@@ -15,7 +15,7 @@ pub fn read_icon_folders() -> Vec<Vec<PathBuf>> {
     }
 
     // the user's theme first, hicolor is where programs put icons of their own
-    let mut themes = match user_theme() {
+    let mut themes = match user_theme().map(|theme| replaced(&theme, &roots).unwrap_or(theme)) {
         Some(theme) => inherited(&theme, &roots),
         None => Vec::new(),
     };
@@ -76,6 +76,12 @@ fn inherited(theme: &str, roots: &[PathBuf]) -> Vec<String> {
     }
 
     themes
+}
+
+fn replaced(theme: &str, roots: &[PathBuf]) -> Option<String> {
+    let index = roots.iter().find_map(|root| fs::read_to_string(root.join(theme).join("index.theme")).ok())?;
+
+    index.lines().find_map(|line| line.strip_prefix("Before=")).map(String::from)
 }
 
 // the themes one theme names in its Inherits line, from the first folder that has it

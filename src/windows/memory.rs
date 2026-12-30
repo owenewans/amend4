@@ -5,8 +5,9 @@ use crate::services::clipboard::Clips;
 use crate::services::memory::{self, Event, Happened, Memory, Report, Share, clock, size};
 use crate::services::windows;
 use crate::theme::{Scheme, Theme, alpha};
+use crate::ui::card::{self, Tone};
 use crate::ui::shapes::{Form, graph};
-use crate::ui::{self, BODY, Items, Look, SMALL, icons, meter, strong, surface, text, width_of};
+use crate::ui::{self, BODY, Items, Look, SMALL, icons, meter, strong, surface, text};
 
 const NAME: &str = "memory";
 
@@ -95,32 +96,13 @@ fn content(c: &Scheme, report: &Report, width: f32) -> Column {
 }
 
 fn head(c: &Scheme, report: &Report, width: f32) -> Rectangle {
-    const BADGE: f32 = 56.0;
-
     let copy = ui::button(c, "memory copy", Some(icons::CONTENT_COPY), t("Copy", "Скопировать"), Look::Tonal, || {
         if let Some(report) = &Memory::read().report {
             Clips::copy_text(&report.text());
         }
     });
 
-    let badge = ui::badge(icons::MEMORY_ALT, Form::Clover(4), BADGE, c.error_container, c.on_error_container);
-
-    let beside = width - BADGE - 16.0 - width_of(&copy) - 16.0;
-
-    let why = text(report.why(), BODY, c.on_surface_variant).wrap().max_lines(3);
-    let tall = why.height_in(beside);
-
-    let lines = Column::new(children![
-        strong(report.title(), 20.0, c.on_surface),
-        Rectangle::new().width(beside).height(tall).child(why),
-        text(memory::day(report.at), SMALL, c.outline),
-    ])
-    .gap(4.0)
-    .width(beside);
-
-    let height = ui::height_of(&lines).max(26.0 + tall + 26.0).max(BADGE);
-
-    Rectangle::new().width(width).height(height).align_child(Start, Center).child(Row::new(children![badge, lines, copy]).gap(16.0).align(Center))
+    card::hero_with(c, Tone::Error, icons::MEMORY_ALT, width, report.title(), &[&report.why(), &memory::day(report.at)], Some(copy))
 }
 
 fn history(c: &Scheme, report: &Report, width: f32) -> Rectangle {

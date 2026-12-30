@@ -1,0 +1,344 @@
+[line]
+add list-add add gtk-add value-increase tag-new emblem-added vcs-added
+remove list-remove remove gtk-remove value-decrease emblem-remove vcs-removed
+close window-close dialog-close dialog-cancel gtk-close gtk-cancel gtk-no tab-close mobile-close-app process-stop edit-none
+cancel tab-close-other dialog-cancel-apply
+check dialog-ok dialog-ok-apply dialog-apply gtk-apply gtk-ok gtk-yes checkmark object-select task-complete emblem-ok emblem-default vcs-normal
+done_all edit-select-all select-all mail-mark-read
+deselect edit-select-none
+select edit-select select-rectangular drag-surface
+flip_to_back edit-select-invert object-order-lower object-order-lower-calligra object-order-back
+flip_to_front object-order-raise object-order-raise-calligra object-order-front
+content_copy edit-copy gtk-copy edit-duplicate entry-clone username-copy document-multiple edit-copy-path
+content_cut edit-cut gtk-cut
+content_paste edit-paste gtk-paste klipper clipboard
+password password-copy password-generate dialog-password password
+undo edit-undo gtk-undo-ltr
+redo edit-redo gtk-redo-ltr
+delete edit-delete gtk-delete entry-delete group-delete edit-delete-remove bookmark-remove trash-empty user-trash-empty delete
+backspace edit-clear edit-clear-locationbar-ltr edit-clear-locationbar-rtl gtk-clear
+mop edit-clear-all edit-clear-history
+search edit-find system-search gtk-find find-location search folder-saved-search preferences-system-search
+find_replace edit-find-replace gtk-find-and-replace document-replace
+edit document-edit edit-rename entry-edit group-edit gtk-edit edit-entry open-for-editing edit story-editor
+edit_document document-properties gtk-properties
+link insert-link edit-link link
+image insert-image edit-image view-preview document-preview dialog-icon-preview view-media-image
+horizontal_rule insert-horizontal-rule
+text_fields insert-text x-shape-text draw-text font-select gtk-select-font font-face
+drive_file_move edit-move go-jump
+restart_alt edit-reset document-revert system-reboot gtk-revert-to-saved-ltr
+note_add document-new gtk-new entry-new document-new-from-template
+folder_open document-open document-open-folder gtk-open folder-open-recent project-open
+history document-open-recent view-history chronometer
+save document-save gtk-save gtk-floppy media-floppy
+save_as document-save-as gtk-save-as
+library_add_check document-save-all
+download document-import emblem-downloads go-bottom browser-download
+upload document-export document-send cloud-upload
+print document-print gtk-print printer
+print_connect document-print-preview gtk-print-preview
+share document-share emblem-shared
+file_open document-close
+fact_check document-edit-verify
+arrow_back go-previous go-previous-view arrow-left draw-arrow-back go-previous-view-page edit-back
+arrow_forward go-next go-next-view arrow-right draw-arrow-forward go-next-view-page
+arrow_upward go-up arrow-up gtk-go-up view-sort-ascending
+arrow_downward go-down arrow-down gtk-go-down view-sort-descending
+first_page go-first go-first-view go-first-view-page
+last_page go-last go-last-view go-last-view-page
+vertical_align_top go-top
+keyboard_double_arrow_left arrow-left-double
+keyboard_double_arrow_right arrow-right-double
+keyboard_arrow_down pan-down
+keyboard_arrow_up pan-up
+keyboard_arrow_right pan-end
+keyboard_arrow_left pan-start
+home go-home gtk-home
+today go-jump-today
+refresh view-refresh gtk-refresh reload browser-reload
+sync emblem-synchronizing vcs-update-required process-working state-sync
+menu application-menu open-menu show-menu overflow-menu-left format-justify-fill
+more_vert view-more overflow-menu view-more-horizontal
+apps view-list-icons view-app-grid view-grid
+view_list view-list-details view-list format-list-unordered view-list-compact
+view_column view-file-columns view-column
+account_tree view-list-tree view-sidetree
+splitscreen_right view-split-left-right
+splitscreen_bottom view-split-top-bottom
+filter_alt view-filter
+sort view-sort
+sort_by_alpha view-sort-ascending-name view-sort-descending-name
+fullscreen view-fullscreen gtk-fullscreen
+fullscreen_exit view-restore gtk-leave-fullscreen
+visibility view-visible view-reveal password-show-on view-hidden-on
+visibility_off view-hidden view-conceal password-show-off hint
+calendar_month view-calendar view-calendar-month appointment-new
+calendar_today view-calendar-day change-date
+event_note view-calendar-journal
+queue_music view-media-playlist
+artist view-media-artist
+genres view-media-genre
+album view-media-album media-album-cover media-optical media-optical-audio media-optical-data media-optical-dvd media-optical-video media-optical-blu-ray media-optical-recordable media-optical-mixed-cd gtk-cdrom drive-optical
+bar_chart view-statistics office-chart-bar
+slideshow view-presentation x-office-presentation-template
+zoom_in zoom-in gtk-zoom-in
+zoom_out zoom-out gtk-zoom-out
+fit_screen zoom-fit-best zoom-fit-page zoom-fit-selection gtk-zoom-fit
+fit_page_width zoom-fit-width
+fit_page_height zoom-fit-height
+crop_free zoom-original gtk-zoom-100 zoom-pixels
+crop transform-crop-and-resize transform-crop
+open_with transform-move
+resize transform-scale handle-move
+rotate_left object-rotate-left
+rotate_right object-rotate-right
+flip object-flip-horizontal
+swap_vert object-flip-vertical
+swap_horiz swap-panels
+lock object-locked emblem-locked emblem-encrypted-locked system-lock-screen changes-prevent security-high lock emblem-readonly
+lock_open object-unlocked emblem-unlocked emblem-encrypted-unlocked changes-allow security-low unlock
+shield security-medium preferences-security
+settings configure settings-configure gtk-preferences preferences-other emblem-system applications-system systemsettings
+keyboard configure-shortcuts input-keyboard keyboard-layout preferences-desktop-keyboard input-keyboard-virtual-on
+keyboard_off input-keyboard-virtual-off
+build configure-toolbars applications-utilities gtk-execute
+tune adjustlevels preferences-desktop
+palette color-management color-profile preferences-desktop-color preferences-desktop-theme preferences-desktop-theme-global applications-graphics
+colorize color-select color-picker gtk-color-picker gtk-select-color
+format_color_fill fill-color format-fill-color
+border_color format-stroke-color
+format_bold format-text-bold gtk-bold
+format_italic format-text-italic gtk-italic
+format_underlined format-text-underline gtk-underline
+strikethrough_s format-text-strikethrough
+subscript format-text-subscript
+superscript format-text-superscript
+format_align_left format-justify-left
+format_align_center format-justify-center
+format_align_right format-justify-right
+format_indent_increase format-indent-more
+format_indent_decrease format-indent-less
+format_list_numbered format-list-ordered
+spellcheck tools-check-spelling gtk-spell-check
+bug_report tools-report-bug
+code code-context code-class dialog-scripts format-text-code
+brush draw-brush
+ink_eraser draw-eraser
+circle draw-circle
+bookmark_add bookmark-new
+bookmark bookmarks user-bookmarks
+bookmarks bookmarks-organize
+star starred rating favorites emblem-favorite bookmark-toolbar
+star_half rating-half
+flag flag-green flag-red flag-blue flag
+group system-users user-group-properties view-group system-user-list user-others im-user-group
+group_add group-new
+person user-identity im-user avatar-default user user-available
+person_add contact-new address-book-new list-add-user
+person_off user-offline
+switch_account system-switch-user system-user-prompt
+logout system-log-out application-exit gtk-quit
+power_settings_new system-shutdown
+bedtime system-suspend weather-clear-night
+play_arrow media-playback-start media-playback-playing gtk-media-play-ltr system-run player-play
+pause media-playback-pause media-playback-paused gtk-media-pause player-pause
+stop media-playback-stop media-playback-stopped gtk-media-stop gtk-stop
+skip_next media-skip-forward gtk-media-next-ltr
+skip_previous media-skip-backward gtk-media-previous-ltr
+fast_forward media-seek-forward
+fast_rewind media-seek-backward
+fiber_manual_record media-record gtk-media-record
+eject media-eject media-unmount emblem-unmounted
+repeat media-playlist-repeat
+repeat_one media-playlist-repeat-song
+shuffle media-playlist-shuffle
+subtitles add-subtitle
+volume_up audio-volume-high player-volume audio-on multimedia-volume-control audio-speakers preferences-desktop-sound
+volume_down audio-volume-medium
+volume_mute audio-volume-low
+volume_off audio-volume-muted player-volume-muted audio-off
+mic audio-input-microphone microphone-sensitivity-high
+mic_off microphone-sensitivity-muted
+help help-contents help-contextual help-browser system-help gtk-help
+info help-about gtk-about documentinfo
+favorite help-donate
+notifications notification-active preferences-desktop-notification notifications preferences-system-notifications
+notifications_off notification-disabled notification-inactive
+mail mail-unread mail-message internet-mail mail-client
+drafts mail-read mail-mark-unread
+edit_square mail-message-new
+send mail-send mail-sent
+reply mail-reply-sender mail-replied
+reply_all mail-reply-all
+forward mail-forward mail-forwarded
+attach_file mail-attachment attachment
+label mail-tagged tag label
+priority_high mail-mark-important emblem-important
+call call-start
+call_end call-stop
+location_on mark-location gps
+public internet-services internet-web-browser applications-internet globe
+wifi network-wireless network-wireless-on network-wireless-connected-100 network-wireless-100 network-wireless-connected-80 network-wireless-80 network-wireless-signal-excellent network-wireless-signal-good
+wifi_2_bar network-wireless-60 network-wireless-40 network-wireless-connected-60 network-wireless-connected-40 network-wireless-signal-ok
+wifi_1_bar network-wireless-20 network-wireless-connected-20 network-wireless-signal-weak
+signal_wifi_0_bar network-wireless-0 network-wireless-available network-wireless-connected-00 network-wireless-signal-none
+wifi_off network-wireless-off network-wireless-disconnected network-wireless-offline
+wifi_lock network-wireless-100-locked network-wireless-80-locked network-wireless-60-locked network-wireless-40-locked network-wireless-20-locked network-wireless-0-locked network-wireless-encrypted
+lan network-wired network-wired-activated network-connect network-server network-workgroup preferences-system-network gtk-connect network-transmit-receive
+link_off network-disconnect gtk-disconnect network-offline network-unavailable network-wired-disconnected
+vpn_key network-vpn
+cloud weather-overcast weather-clouds cloudstatus
+sunny weather-clear
+partly_cloudy_day weather-few-clouds
+partly_cloudy_night weather-few-clouds-night
+rainy weather-showers weather-showers-scattered
+weather_snowy weather-snow
+thunderstorm weather-storm
+foggy weather-fog weather-mist
+airplanemode_active flightmode-on network-flightmode-on
+airplanemode_inactive flightmode-off network-flightmode-off
+bluetooth preferences-system-bluetooth bluetooth bluetooth-active network-bluetooth
+bluetooth_disabled bluetooth-disabled network-bluetooth-inactive
+battery_full battery battery-full battery-100 battery-good
+battery_5_bar battery-080 battery-060
+battery_3_bar battery-040 battery-low
+battery_1_bar battery-020
+battery_alert battery-caution battery-empty battery-000
+battery_charging_full battery-full-charging battery-good-charging battery-100-charging battery-low-charging battery-caution-charging
+bolt preferences-system-power-management preferences-system-power
+schedule preferences-system-time clock alarm-symbolic
+language preferences-desktop-locale
+accessibility_new preferences-desktop-accessibility
+record_voice_over preferences-desktop-text-to-speech
+monitor video-display computer preferences-desktop-display preferences-desktop-display-randr
+laptop computer-laptop
+smartphone phone smartphone phone-apple-iphone
+brightness_6 video-display-brightness brightness-high display-brightness input-keyboard-brightness
+photo_camera camera-photo camera-web
+videocam camera-video
+mouse input-mouse
+sports_esports input-gaming applications-games
+draw input-tablet
+headphones audio-headphones
+headset_mic audio-headset
+speaker audio-card
+terminal utilities-terminal dialog-scripts-run terminal
+data_usage disk-quota disk-quota-low disk-quota-high disk-quota-critical
+system_update_alt system-software-update software-updates-updates software-updates-additional update-medium
+minimize window-minimize
+crop_square window-maximize
+filter_none window-restore
+open_in_new window-new tab-detach
+keep window-pin
+keep_off window-unpin
+tab tab-new
+tab_group window-list mobile-task-switcher
+left_panel_open sidebar-expand-left view-right-new
+left_panel_close sidebar-collapse-left view-left-close
+right_panel_open sidebar-expand-right
+right_panel_close sidebar-collapse sidebar-collapse-right view-right-close
+view_sidebar sidebar-show view-sidebar
+create_new_folder folder-new folder-add
+photo_library folder-image-gallery image-navigator
+contact_page x-office-contact view-pim-contacts
+broken_image image-missing
+hourglass_empty image-loading
+mood face-smile emoji-people
+sentiment_very_satisfied face-smile-big
+update emoji-recent
+pets emoji-nature
+fastfood emoji-food
+directions_car emoji-travel
+sports_soccer emoji-activities
+lightbulb emoji-objects
+emoji_symbols emoji-symbols
+circle_notifications media-playback-notification
+wallet wallet-open wallet-closed kwalletmanager
+dns server-database
+package_2 repository
+cable emblem-mounted media-mount
+conversion_path emblem-symbolic-link
+cookie preferences-web-browser-cookies
+
+[error]
+error dialog-error error data-error emblem-error gtk-dialog-error vcs-conflicting
+
+[warning]
+warning dialog-warning data-warning emblem-warning gtk-dialog-warning vcs-locally-modified software-updates-important
+
+[accent]
+info dialog-information data-information emblem-information gtk-dialog-info dialog-messages
+help dialog-question gtk-dialog-question
+
+[folder]
+- folder folder-open inode-directory folder-drag-accept folder-visiting folder-blue folder-brown folder-cyan folder-green folder-grey folder-magenta folder-orange folder-red folder-violet folder-yellow folder-black gtk-directory
+home user-home folder-home
+desktop_windows user-desktop desktop folder-desktop
+description folder-documents folder-document folder-txt folder-text
+download folder-download folder-downloads
+music_note folder-music folder-sound
+image folder-pictures folder-picture folder-image folder-images folder-photo
+movie folder-video folder-videos
+share folder-publicshare folder-public
+draft folder-templates folder-temp
+bookmark folder-bookmark folder-bookmarks folder-favorites
+star folder-important
+cloud folder-cloud folder-dropbox folder-gdrive folder-owncloud folder-onedrive folder-nextcloud
+code folder-development folder-script folder-html folder-java folder-build
+folder_zip folder-tar
+sports_esports folder-games
+mail folder-mail
+lan folder-network folder-remote network-server-folder
+print folder-print
+assignment folder-projects
+history folder-recent
+lock folder-encrypted folder-locked
+lock_open folder-decrypted
+menu_book folder-book folder-library folder-comic
+note folder-notes folder-log
+database folder-database
+search folder-search
+brush folder-paint folder-design folder-drawing
+settings folder-root
+android folder-android
+apps folder-appimage folder-flatpak folder-snap folder-deb folder-rpm folder-extension
+layers folder-stash
+
+[tile]
+delete user-trash
+delete_forever user-trash-full
+lan network-workgroup-folder network
+hard_drive drive-harddisk drive-harddisk-root drive-multidisk
+usb drive-removable-media drive-removable-media-usb drive-removable-media-usb-pendrive
+sd_card media-flash media-flash-memory-stick media-flash-sd-mmc media-flash-smart-media
+battery_full battery-ups
+music_note multimedia-player
+
+[page]
+terminal primary appimage
+package_2 neutral flatpak vnd.snap appx msix android.package android.app-bundle debian x-rpm source-rpm java-pack
+sports_esports secondary -rom .rom game-boy gameboy
+album neutral cd-image .iso .img iso9660 raw-disk diskimage disk-image floppy virtualbox qemu vhd-disk vhdx vmdk squashfs
+music_note tertiary audio midi application-ogg
+movie tertiary video matroska flash shockwave
+picture_as_pdf error pdf xps postscript
+image tertiary image svg djvu photoshop x-office-drawing
+font_download secondary font opentype
+table secondary spreadsheet excel csv tab-separated .calc apple.numbers gnumeric 1-2-3 sheet
+slideshow secondary presentation powerpoint impress apple.keynote
+menu_book secondary epub mobipocket ebook fictionbook docbook texinfo
+contacts secondary vcard address-book contact
+calendar_month secondary calendar
+description secondary word opendocument officedocument .writer apple.pages ms-publisher rtf abiword office-document
+key neutral pgp certificate pkcs x509 signature keystore keepass
+download neutral bittorrent metalink
+database neutral database sqlite sql access dbf
+folder_zip neutral zip x-tar compress archive 7z x-rar vnd.rar lzma lzop x-xz bzip zstd x-lha lhz x-arj x-ace cab-compressed package stuffit cpio
+view_in_ar primary model blend x-stl autocad 3ds
+terminal primary executable sharedlib x-object x-desktop x-msi ms-dos x-elf
+rss_feed secondary rss atom
+code primary -rust html xml json yaml css javascript python script java c++ csrc chdr x-go x-rust x-lua ruby perl php haskell scala kotlin swift typescript cmake makefile diff patch pascal fortran erlang lisp x-tcl vala verilog vhdl qml sass toml svhdr csharp groovy gradle nix x-nim julia vnd.dart elixir crystal meson cobol x-basic x-asm x-csh awk dockerfile wasm graphql
+mail secondary mbox rfc822 ms-tnef
+description secondary text document -log
+draft neutral *

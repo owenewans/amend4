@@ -23,6 +23,10 @@ const FONTS: [(&str, &[u8]); 4] = [
     ("Amend4Symbols-Fill.ttf", include_bytes!("../assets/fonts/Amend4Symbols-Fill.ttf")),
 ];
 
+pub fn symbols() -> &'static [u8] {
+    FONTS[3].1
+}
+
 /// Fontconfig only finds fonts in font folders, so ours are put into one.
 pub fn install() {
     let folder = paths::fonts();

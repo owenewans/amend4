@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use amane::{Center, Column, Key, Layer, LayerWindow, Monitor, Parent, Rectangle, Row, TextInput, children};
 
-use super::ask::{INSIDE, dialog, head};
+use super::ask::{dialog, inside};
 use super::toasts::is_here;
 use crate::i18n::t;
 use crate::services::filling::{self, Filling, Pick, What};
 use crate::services::keepass::Entry;
 use crate::theme::{Scheme, Theme};
+use crate::ui::card::{self, Press, Tone};
 use crate::ui::scroll::{reveal, sight};
-use crate::ui::{self, Look, ROW_GAP, SMALL, icon, icons, text};
+use crate::ui::{self, Look, ROW_GAP, icon, icons};
 
 const NAME: &str = "amend4-passwords";
 const INPUT: &str = "passwords search";
@@ -59,15 +60,13 @@ fn show(index: usize) {
 }
 
 fn content(c: &Scheme, pick: &Pick, what: What) -> Column {
-    let mut items = head(c, icons::KEY, t("Fill in a password", "Подставить пароль"));
+    let inside = inside();
 
     let window = pick.window.as_ref().map(|window| if window.title.is_empty() { window.app.as_str() } else { window.title.as_str() });
     let window = match window {
         Some(name) => format!("{} {name}", t("Goes to:", "Куда:")),
         None => String::from(t("No window in front", "Нет активного окна")),
     };
-
-    let window = text(window, SMALL, c.on_surface_variant).elide();
 
     let search = TextInput::new(INPUT)
         .placeholder(t("Search", "Поиск"))
@@ -85,25 +84,25 @@ fn content(c: &Scheme, pick: &Pick, what: What) -> Column {
         (What::Password, String::from(t("Password", "Пароль"))),
     ];
 
-    let kinds = ui::segmented(c, "passwords what", &kinds, what, filling::set_what);
+    let kinds = ui::segmented_in(c, "passwords what", &kinds, what, inside, filling::set_what);
 
-    let cancel = ui::button(c, "passwords cancel", None, t("Cancel", "Отмена"), Look::Plain, filling::close);
-    let fill = ui::button(c, "passwords fill", None, t("Fill in", "Подставить"), Look::Filled, filling::take_chosen);
+    let buttons = vec![
+        Press::new("passwords cancel", t("Cancel", "Отмена"), Look::Plain, filling::close),
+        Press::new("passwords fill", t("Fill in", "Подставить"), Look::Filled, filling::take_chosen).symbol(icons::KEY),
+    ];
 
-    let tall = ui::height_of(&fill);
-    let room = INSIDE - ui::width_of(&cancel) - ui::width_of(&fill) - 8.0;
-
-    items.push(Box::new(Rectangle::new().width(INSIDE).height(18.0).align_child(Center, Center).child(window)));
-    items.push(Box::new(ui::field(c, Some(icons::SEARCH), INSIDE, 48.0, search)));
-    items.push(Box::new(list(c, pick)));
-    items.push(Box::new(Rectangle::new().width(INSIDE).height(ui::height_of(&kinds)).align_child(Center, Center).child(kinds)));
-    items.push(Box::new(Row::new(children![ui::space(room, tall), cancel, fill]).gap(4.0)));
-
-    Column::new(items).gap(12.0)
+    Column::new(children![
+        card::hero(c, Tone::Accent, icons::KEY, inside, t("Fill in a password", "Подставить пароль"), &[&window]),
+        ui::field(c, Some(icons::SEARCH), inside, 52.0, search),
+        list(c, pick, inside),
+        kinds,
+        card::presses(c, inside, buttons),
+    ])
+    .gap(ui::APART)
 }
 
-fn list(c: &Scheme, pick: &Pick) -> Rectangle {
-    let place = Rectangle::new().width(INSIDE).height(TALL).align_child(Center, Center);
+fn list(c: &Scheme, pick: &Pick, inside: f32) -> Rectangle {
+    let place = Rectangle::new().width(inside).height(TALL).align_child(Center, Center);
 
     if pick.busy {
         return place.child(Rectangle::new().width(40.0).height(40.0).child(ui::loader(40.0, c.primary)));
@@ -121,7 +120,7 @@ fn list(c: &Scheme, pick: &Pick) -> Rectangle {
 
     let rows = found.into_iter().take(MOST).enumerate().map(|(index, entry)| row(c, index, entry, index == pick.chosen)).collect();
 
-    ui::scroll(c, LIST, (INSIDE, TALL), 0.0, ui::rows(rows))
+    ui::scroll(c, LIST, (inside, TALL), 0.0, ui::rows(rows))
 }
 
 fn row(c: &Scheme, index: usize, entry: Arc<Entry>, chosen: bool) -> Rectangle {

@@ -24,4 +24,6 @@ What amend4 changed
 - large fonts of the system stay on disk, and only what is drawn of them is read
 - a program tells the id of its file and the app id of its windows, `Apps::find` also finds one that is in no menu, and `Apps::find_icon` any icon by its name
 - icons are also found in themes without an index.theme, like the ones in `~/.local/share/icons`
+- an icon theme can name in `Before=` the one it stands for, and icons of programs are looked for in that one
+- a word that is wider than its text is parted instead of running over the edge
 - a program that was just installed is there at once, and it tells the words it can be found by, also the Russian ones

@@ -154,6 +154,18 @@ fn fitted(path: &Path, look: Look) -> State {
     old.unwrap_or(State::Soon)
 }
 
+pub fn whole_tile(path: &Path, c: &Scheme) -> Option<Vec<u8>> {
+    let (plate, ink) = accent(c, 0.0);
+
+    let (made, full) = make(path, Look::Tile(tone(ink)))?;
+
+    if full {
+        return fs::read(made).ok();
+    }
+
+    drawing::on_plate(&fs::read(made).ok()?, tone(plate))
+}
+
 fn make(path: &Path, look: Look) -> Option<(PathBuf, bool)> {
     let changed = fs::metadata(path).and_then(|data| data.modified()).ok();
 
