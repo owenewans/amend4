@@ -452,28 +452,43 @@ pub fn export(scheme: &Scheme, mode: Mode) {
 
 pub fn serve() {
     const STEP: Duration = Duration::from_secs(15);
+    const GLANCE: Duration = Duration::from_secs(2);
 
     thread::spawn(|| {
         let news = Watch::new([TypeId::of::<Settings>(), TypeId::of::<Looks>()]);
 
         let mut known = wanted();
         let mut last = Instant::now();
+        let mut was_busy = false;
 
         loop {
             let waits = !Looks::read().waiting.is_empty();
 
-            news.wait(waits.then(|| STEP.saturating_sub(last.elapsed())));
+            news.wait(waits.then_some(GLANCE));
 
             let now = wanted();
+            let is_busy = waits && waits_for_a_program();
 
-            if now != known || (waits && last.elapsed() >= STEP) {
+            if now != known || (waits && (last.elapsed() >= STEP || (was_busy && !is_busy))) {
                 apply(None);
 
                 known = now;
                 last = Instant::now();
             }
+
+            was_busy = is_busy;
         }
     });
+}
+
+fn waits_for_a_program() -> bool {
+    let waiting: Vec<Look> = {
+        let looks = Looks::read();
+
+        looks.list.iter().filter(|look| looks.waiting.contains(&look.id)).cloned().collect()
+    };
+
+    waiting.iter().any(Look::is_busy)
 }
 
 fn wanted() -> (bool, bool, Vec<String>) {

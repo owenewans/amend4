@@ -57,7 +57,7 @@ struct Tdata {
 
 pub fn choose(folder: &Path, theme: &Path, dark: bool, copies: &Path, before: &mut Option<Choice>, is_busy: &dyn Fn() -> bool) -> io::Result<Standing> {
     let Some(mut tdata) = Tdata::open(folder)? else {
-        return Ok(Standing::Left);
+        return Ok(Standing::Waits);
     };
 
     let old = tdata.choice();
@@ -605,6 +605,8 @@ mod tests {
     #[test]
     fn a_theme_the_user_took_later_stays() {
         let (folder, theme, copies) = folder("later");
+
+        assert_eq!(choose(&folder, &theme, true, &copies, &mut None, &|| false).unwrap(), Standing::Waits);
 
         made(&folder, Choice::default());
 
