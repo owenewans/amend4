@@ -52,10 +52,10 @@ fn until(second: i64) -> io::Result<()> {
         File::from_raw_fd(timer)
     };
 
-    let once = libc::itimerspec {
-        it_interval: libc::timespec { tv_sec: 0, tv_nsec: 0 },
-        it_value: libc::timespec { tv_sec: second, tv_nsec: 0 },
-    };
+    // SAFETY: it is made of numbers, and on some systems of spaces between them
+    let mut once: libc::itimerspec = unsafe { std::mem::zeroed() };
+
+    once.it_value.tv_sec = second as _;
 
     let when = libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET;
 

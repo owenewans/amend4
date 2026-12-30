@@ -261,7 +261,7 @@ fn disk() -> Option<(u64, u64)> {
         about.assume_init()
     };
 
-    let size = about.f_frsize;
+    let size = about.f_frsize as u64;
 
     Some(((about.f_blocks - about.f_bfree) * size, about.f_blocks * size))
 }

@@ -80,7 +80,8 @@ fn push() -> Option<()> {
 
 /// The time as input events have it: milliseconds of the clock that only goes on.
 fn now() -> u32 {
-    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it is made of numbers, and on some systems of spaces between them
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
 
     // only fails for a clock that is not there, and this one always is
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };

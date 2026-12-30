@@ -336,7 +336,8 @@ pub fn leave_soon(accepted: Instant) {
 /// Seconds the machine itself has slept since it was started.
 pub fn slept() -> f64 {
     let read = |clock: libc::clockid_t| {
-        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: it is made of numbers, and on some systems of spaces between them
+        let mut time: libc::timespec = unsafe { std::mem::zeroed() };
 
         // SAFETY: it only writes the time to where it is told
         unsafe { libc::clock_gettime(clock, &raw mut time) };
