@@ -440,7 +440,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "update",
         usage: "update",
-        does: "build and install the newest version of the chosen branch",
+        does: "get and install the newest version of the chosen branch",
         run: |_| {
             if updates::packaged() {
                 return String::from("installed by a package manager, which updates it");

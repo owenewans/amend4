@@ -2378,6 +2378,7 @@ fn updating(pen: Pen, chosen: &UpdateSettings) -> Vec<Part> {
         }
         Step::Switch => (format!("{} {}", t("Switches to", "Переход на"), updates::branch()), Some(update)),
         Step::Apart => (String::from(t("Replaces your own build", "Заменит вашу сборку")), Some(update)),
+        Step::Loading => (String::from(t("Downloading", "Скачиваю")), None),
         Step::Building => (String::from(t("Building, takes minutes", "Собираю, это минуты")), None),
         Step::NeedsRoot => (String::from(t("Built", "Собрано")), Some((t("Install", "Установить"), updates::install_as_root as fn()))),
         Step::Installed => (String::from(t("Installed", "Установлено")), Some((t("Restart", "Перезапустить"), crate::restart::again as fn()))),

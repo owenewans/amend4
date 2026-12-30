@@ -9,6 +9,7 @@ use amane::Service;
 
 use super::held::shared;
 use super::notify::Note;
+use super::web;
 use crate::config::{Settings, UpdateMode};
 use crate::i18n::t;
 use crate::{paths, restart};
@@ -23,6 +24,8 @@ const CHANGED: bool = !env!("AMEND4_CHANGED").is_empty();
 const REST: Duration = Duration::from_secs(60);
 const FIRST: Duration = Duration::from_secs(120);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const SOON: Duration = Duration::from_secs(15 * 60);
+const FRESH: u64 = 60 * 60;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Step {
@@ -33,6 +36,7 @@ pub enum Step {
     Newer(u32),
     Switch,
     Apart,
+    Loading,
     Building,
     NeedsRoot,
     Installed,
@@ -65,6 +69,7 @@ struct Place {
     source: PathBuf,
     program: PathBuf,
     previous: PathBuf,
+    ready: PathBuf,
 }
 
 struct Running<'a> {
@@ -116,6 +121,7 @@ fn place() -> Place {
         source: paths::cache("source"),
         program: restart::program(),
         previous: paths::state("previous"),
+        ready: paths::cache("update").join("amend4"),
     }
 }
 
@@ -124,14 +130,15 @@ pub fn serve() {
         std::thread::sleep(FIRST);
 
         let mut last: Option<SystemTime> = None;
+        let mut rest = EVERY;
 
         loop {
-            let due = last.is_none_or(|last| last.elapsed().map_or(true, |passed| passed >= EVERY));
+            let due = last.is_none_or(|last| last.elapsed().map_or(true, |passed| passed >= rest));
 
             let mode = Settings::read().config.updates.mode;
 
             if due && mode != UpdateMode::Off && !packaged() {
-                by_itself(mode);
+                rest = by_itself(mode);
 
                 last = Some(SystemTime::now());
             }
@@ -172,7 +179,7 @@ pub fn install_as_root() {
         let place = place();
 
         let step = match keep(&place).and_then(|()| {
-            run(Command::new("pkexec").args(["install", "-m755"]).arg(built(&place)).arg(&place.program))
+            run(Command::new("pkexec").args(["install", "-m755"]).arg(&place.ready).arg(&place.program))
         }) {
             Ok(_) => Step::Installed,
             Err(error) => Step::Failed(error),
@@ -182,9 +189,9 @@ pub fn install_as_root() {
     });
 }
 
-fn by_itself(mode: UpdateMode) {
+fn by_itself(mode: UpdateMode) -> Duration {
     let Ok(_busy) = BUSY.try_lock() else {
-        return;
+        return SOON;
     };
 
     let step = look();
@@ -192,19 +199,59 @@ fn by_itself(mode: UpdateMode) {
     let known = Updates::read();
     let is_done = known.done == known.tip;
     let is_told = known.told == known.tip;
+    let tip = known.tip.clone();
 
     drop(known);
 
     match step {
         Step::Newer(_) | Step::Switch if mode == UpdateMode::Install && !CHANGED => {
             if !is_done {
+                if !load(&place(), &tip) && is_fresh(&place(), &tip) {
+                    set(step);
+
+                    return SOON;
+                }
+
                 make();
                 tell();
             }
         }
         Step::Newer(_) | Step::Switch if !is_told => tell(),
+        Step::Failed(_) => return SOON,
         _ => {}
     }
+
+    EVERY
+}
+
+fn is_fresh(place: &Place, tip: &str) -> bool {
+    let made = git(place, &["log", "-1", "--format=%ct", tip]).ok().and_then(|time| time.parse().ok()).unwrap_or(0);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |time| time.as_secs());
+
+    now.saturating_sub(made) < FRESH
+}
+
+fn starts(program: &Path, tip: &str, branch: &str) -> bool {
+    let short = &tip[..tip.len().min(7)];
+
+    run(Command::new(program).arg("--version")).is_ok_and(|answer| answer.starts_with("amend4 ") && answer.ends_with(&format!("({branch} {short})")))
+}
+
+fn load(place: &Place, tip: &str) -> bool {
+    let branch = branch();
+
+    if starts(&place.ready, tip, &branch) {
+        return true;
+    }
+
+    set(Step::Loading);
+
+    let arch = std::env::consts::ARCH;
+    let address = format!("{}/releases/download/build-{}/amend4-{arch}-{tip}", place.repository, branch);
+
+    web::download(&address, &place.ready, web::LONG)
+        && fs::set_permissions(&place.ready, fs::Permissions::from_mode(0o755)).is_ok()
+        && starts(&place.ready, tip, &branch)
 }
 
 fn tell() {
@@ -271,13 +318,19 @@ fn look() -> Step {
 }
 
 fn make() {
-    set(Step::Building);
-
     let tip = Updates::read().tip.clone();
 
     let place = place();
 
-    let step = match build(&place, &tip, &branch()).and_then(|()| install(&place)) {
+    let ready = if load(&place, &tip) {
+        Ok(())
+    } else {
+        set(Step::Building);
+
+        build(&place, &tip, &branch())
+    };
+
+    let step = match ready.and_then(|()| install(&place)) {
         Ok(step) => step,
         Err(error) => Step::Failed(error),
     };
@@ -392,7 +445,17 @@ fn build(place: &Place, tip: &str, branch: &str) -> Result<(), String> {
 
     let answer = run(Command::new(built(place)).arg("--version"))?;
 
-    if answer.starts_with("amend4 ") { Ok(()) } else { Err(answer) }
+    if !answer.starts_with("amend4 ") {
+        return Err(answer);
+    }
+
+    if let Some(folder) = place.ready.parent() {
+        fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+
+    let part = place.ready.with_extension("part");
+
+    fs::copy(built(place), &part).and_then(|_| fs::rename(&part, &place.ready)).map_err(|error| error.to_string())
 }
 
 fn keep(place: &Place) -> Result<(), String> {
@@ -410,7 +473,7 @@ fn install(place: &Place) -> Result<Step, String> {
 
     let part = place.program.with_file_name(".amend4.new");
 
-    let put = fs::copy(built(place), &part)
+    let put = fs::copy(&place.ready, &part)
         .and_then(|_| fs::set_permissions(&part, fs::Permissions::from_mode(0o755)))
         .and_then(|()| fs::rename(&part, &place.program));
 
@@ -477,6 +540,7 @@ mod tests {
             source: root.join("source"),
             program: root.join("bin/amend4"),
             previous: root.join("state/previous"),
+            ready: root.join("update/amend4"),
         };
 
         let step = |commit: &str, own: &str, branch: &str| find(&place, &Running { commit, branch: own }, branch).unwrap().step;
