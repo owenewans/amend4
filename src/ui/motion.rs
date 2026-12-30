@@ -32,6 +32,8 @@ const SPATIAL: Curve = [0.42, 1.67, 0.21, 0.9];
 /// The same with less of it and more time, for something large that goes a long way.
 const LARGE: Curve = [0.38, 1.21, 0.22, 1.0];
 
+const UNFOLD: Curve = [0.22, 0.45, 0.16, 1.0];
+
 struct Move {
     /// Where it came from when it was new, if that was not where it went.
     start: Option<f32>,
@@ -402,10 +404,9 @@ pub fn length(milliseconds: f32) -> f32 {
     if still() { 0.0 } else { milliseconds * LENGTH.load(Ordering::Relaxed) as f32 / 100.0 }
 }
 
-/// The same for a size that cannot go past its end. Once it is there it stays, or the end of the
-/// curve, which comes back from the other side, would show as a twitch.
+/// The same for a size, which cannot go past its end.
 pub fn size(part: f32) -> f32 {
-    if part >= 0.4 { 1.0 } else { spatial(part).min(1.0) }
+    ends(UNFOLD, part)
 }
 
 /// The same for opacity.
@@ -526,7 +527,7 @@ mod tests {
 
     #[test]
     fn curves_start_and_end_where_they_should() {
-        for curve in [EFFECTS, SPATIAL, LARGE] {
+        for curve in [EFFECTS, SPATIAL, LARGE, UNFOLD] {
             assert!(along(curve, 0.0).abs() < 0.01);
             assert!((along(curve, 1.0) - 1.0).abs() < 0.01);
         }

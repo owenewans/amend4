@@ -14,7 +14,7 @@ use crate::ui::shapes::{Side, inner_corner};
 use crate::ui::{at, height_of, motion, sized, surface, unsized_again, width_of};
 
 /// Milliseconds.
-const OPENS: f32 = 320.0;
+const OPENS: f32 = 420.0;
 
 /// The same for the merged launcher: it goes a long way, and all of it is seen.
 const RISES: f32 = 500.0;
@@ -169,19 +169,28 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         _ => 0.0,
     };
 
-    let clear = motion::effects(progress);
-    let grown = motion::spatial(progress);
+    let clear = (progress / 0.4).min(1.0);
+    let grown = motion::size(progress);
 
     let (width, height) = (width_of(&panel), height_of(&panel));
 
+    let source = |at: f32, start: f32, length: f32| ((at - start) / length.max(1.0)).clamp(0.0, 1.0);
+
+    let from = match spot {
+        Spot::Bar(along) => along,
+        Spot::Under(at) if bar::edge().upright() => source(at, y, height),
+        Spot::Under(at) | Spot::Above(at) => source(at, x, width),
+        _ => 0.5,
+    };
+
     // which point of the panel stays where it is while the rest unfolds from it, from 0 to 1
     let (across, along) = match spot {
-        Spot::Above(_) => (0.5, 1.0),
+        Spot::Above(_) => (from, 1.0),
         Spot::Bar(_) | Spot::Under(_) => match bar::edge() {
-            Edge::Top => (0.5, 0.0),
-            Edge::Bottom => (0.5, 1.0),
-            Edge::Left => (0.0, 0.5),
-            Edge::Right => (1.0, 0.5),
+            Edge::Top => (from, 0.0),
+            Edge::Bottom => (from, 1.0),
+            Edge::Left => (0.0, from),
+            Edge::Right => (1.0, from),
         },
         Spot::High | Spot::Placed(..) => (0.5, 0.0),
         Spot::Low(_) | Spot::Grown(_) => (0.5, 1.0),
@@ -198,11 +207,12 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     }
 
     let (narrow, low) = match spot {
-        Spot::Middle => (0.94, 0.9),
-        Spot::Point(..) => (0.8, 0.35),
-        Spot::Side => (0.3, 1.0),
-        Spot::Bar(_) | Spot::Under(_) if bar::edge().upright() => (0.55, 0.86),
-        _ => (0.86, 0.55),
+        Spot::Middle => (0.8, 0.6),
+        Spot::Point(..) => (0.5, 0.12),
+        Spot::Side => (0.12, 1.0),
+        Spot::Bar(_) | Spot::Under(_) if bar::edge().upright() => (0.12, 0.5),
+        Spot::Bar(_) | Spot::Under(_) | Spot::Above(_) => (0.5, 0.12),
+        _ => (0.86, 0.2),
     };
 
     // never scaled: amane keeps a picture of every letter at every size it was drawn in, and runs
@@ -219,7 +229,6 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let panel = Rectangle::new().width(size.0).height(size.1).child(at(-left, -up, panel));
     let panel = if whole { panel } else { panel.radius(panels::radius(current)).clip() };
 
-    // the end of the way is overshot a little, which the size cannot do
     let lift = |from: f32| (1.0 - grown) * 14.0 * (from * 2.0 - 1.0);
 
     let (x, y) = ((x + left + lift(across)).round(), (y + up + lift(along)).round());

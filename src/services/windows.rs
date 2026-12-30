@@ -96,8 +96,14 @@ impl Service for Windows {
                 }
             }
             Compositor::Hyprland => {
+                amane::output(&still_layers());
+
                 for event in hyprland_events() {
                     let name = event.split(">>").next().unwrap_or("");
+
+                    if name == "configreloaded" {
+                        amane::output(&still_layers());
+                    }
 
                     if matches!(name, "openwindow" | "closewindow" | "activewindowv2" | "windowtitlev2" | "movewindowv2") {
                         Self::refresh();
@@ -343,6 +349,18 @@ fn hyprland_command(old: &str, lua: &str) -> String {
     format!("[ \"$(hyprctl dispatch {old})\" = ok ] || hyprctl dispatch {}", quote(lua))
 }
 
+fn still_layers() -> String {
+    const WHICH: &str = "^amend4-.*$";
+
+    let old = [format!("no_anim on, match:namespace {WHICH}"), format!("noanim, {WHICH}")]
+        .map(|rule| format!("[ \"$(hyprctl keyword layerrule {})\" = ok ] || ", quote(&rule)))
+        .concat();
+
+    let lua = format!("hl.layer_rule({{ name = \"amend4\", match = {{ namespace = \"{WHICH}\" }}, no_anim = true }})");
+
+    format!("{old}hyprctl eval {}", quote(&lua))
+}
+
 /// Ends the session, for the power menu.
 pub fn log_out() {
     match compositor() {
@@ -370,6 +388,14 @@ mod tests {
             hyprland_command("exit", "hl.dsp.exit()"),
             "[ \"$(hyprctl dispatch exit)\" = ok ] || hyprctl dispatch 'hl.dsp.exit()'"
         );
+    }
+
+    #[test]
+    fn layers_of_the_shell_are_not_moved_by_hyprland() {
+        let command = still_layers();
+
+        assert!(command.starts_with("[ \"$(hyprctl keyword layerrule 'no_anim on, match:namespace ^amend4-.*$')\" = ok ] || "));
+        assert!(command.ends_with("hyprctl eval 'hl.layer_rule({ name = \"amend4\", match = { namespace = \"^amend4-.*$\" }, no_anim = true })'"));
     }
 
     #[test]

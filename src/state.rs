@@ -80,7 +80,7 @@ pub struct Panels {
 }
 
 /// Milliseconds.
-const CLOSES: u64 = 140;
+const CLOSES: u64 = 200;
 
 /// The launcher that grows out of the edge has to go all the way back into it.
 const SINKS: u64 = 220;
