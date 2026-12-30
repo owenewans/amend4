@@ -1,0 +1,43 @@
+<p><img src="docs/images/done.svg" alt="Everything done so far" width="100%"></p>
+
+<p align="center">
+  <a href="readme.md"><img src="docs/images/nav-back.svg" alt="Back to the readme"></a>
+  <a href="done.ru.md"><img src="docs/images/nav-russian.svg" alt="На русском"></a>
+</p>
+
+What the branch `tv.gif` adds to amend4
+
+<h3><a name="passwords"></a><img src="docs/images/done-passwords.svg" alt="Passwords without typing" width="100%"></h3>
+
+- **Root password asked by the shell**<br>Its own polkit agent, so no other one has to run
+- **Another user in one click**<br>A click on the name takes the next one who may allow it
+- **Passwords from KeePassXC**<br>The root password is put into the field and never sent by itself
+- **Password picker**<br>`amend4 passwords` types any entry into the window in front: the name, the password or both
+- **Guard against the wrong window**<br>Nothing is typed when another window has come to the front
+
+<h3><a name="programs"></a><img src="docs/images/done-programs.svg" alt="Programs in your colors" width="100%"></h3>
+
+- **Dolphin in theme colors**<br>`amend4 files` opens it, and KDE settings stay as they are
+- **Gwenview and Haruna in theme colors**<br>Pictures and video look the same as the files
+- **Theme for Prism Launcher**<br>It is in the settings of Prism under the name Amend4
+- **Flat app icons**<br>Without gradients, like on Android
+- **Colors for fish and Starship**<br>The shell keeps a theme for both next to the one for kitty
+- **Tabs and borders of kitty**<br>They take the colors of the theme too
+- **Default apps in the settings**<br>What opens links, mail, folders, pictures, video, music, text, PDF, archives and torrents
+
+<h3><a name="updates"></a><img src="docs/images/done-updates.svg" alt="Updates that come ready" width="100%"></h3>
+
+- **Updates from any branch**<br>The branch is chosen in the settings, or `amend4 update` does it right away
+- **Updates by themselves**<br>Every six hours: nothing, a notification or the update, as you like
+- **Builds uploaded to GitHub**<br>Every push is built and put into the release of its branch
+- **Download instead of building**<br>The shell takes the ready program and builds only when there is none
+- **Tests on every push**<br>A build that fails them is not uploaded
+- **The version before is kept**<br>It lies in `~/.local/state/amend4/previous`
+- **Branch and commit in the version**<br>`amend4 --version` says what it was built from
+
+<h3><a name="readme"></a><img src="docs/images/done-readme.svg" alt="A readme in two languages" width="100%"></h3>
+
+- **To do and done**<br>A picture at the top of the readme
+- **The readme in Russian**<br>The text, the headings, the buttons and the keys
+- **Language buttons**<br>One press from English to Russian and back
+- **This list**<br>A press on the picture in the readme opens it

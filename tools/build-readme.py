@@ -14,10 +14,10 @@ LISTS = {
         [
             "Root password asked by the shell",
             "Passwords from KeePassXC",
-            "Dolphin and Prism in theme colors",
             "Flat app icons",
             "Default apps in the settings",
-            "Updates from any branch", "Builds uploaded to GitHub",
+            "Updates from any branch",
+            "Builds uploaded to GitHub",
         ],
     ),
     "-ru": (
@@ -27,13 +27,22 @@ LISTS = {
         [
             "Пароль root спрашивает shell",
             "Пароли из KeePassXC",
-            "Dolphin и Prism в цветах темы",
             "Плоские иконки программ",
             "Программы по умолчанию",
-            "Обновления из любой ветки", "Загрузка билдов на GitHub",
+            "Обновления из любой ветки",
+            "Загрузка билдов на GitHub",
         ],
     ),
 }
+
+PAGES = {"": ("done.md", "and {} more"), "-ru": ("done.ru.md", "и ещё {}")}
+DONE = {"": "Everything done so far", "-ru": "Всё, что уже сделано"}
+GROUPS = [
+    ("passwords", "\ue73c", "#d0bcff", "#381e72", "#bca7ed", {"": "Passwords without typing", "-ru": "Пароли без набора"}),
+    ("programs", "\ue40a", "#ffb59c", "#5a1c00", "#eba48c", {"": "Programs in your colors", "-ru": "Программы в ваших цветах"}),
+    ("updates", "\uf090", "#8bd0f0", "#00344a", "#7bbdda", {"": "Updates that come ready", "-ru": "Обновления сразу готовые"}),
+    ("readme", "\ue873", "#f2b8d0", "#5c1138", "#dfa3bd", {"": "A readme in two languages", "-ru": "Описание на двух языках"}),
+]
 
 HEADS = {
     "colors": "Цвета из ваших обоев",
@@ -115,10 +124,11 @@ def box(x, y, width, height, top, bottom, fill):
     )
 
 
-def card(x, y, number, title, items, whole):
+def card(x, y, number, title, items, whole, more=""):
     symbol, fill, ink, shade, is_done = LOOKS[number]
     clip = f"c{number}"
-    rest = whole - tall(items) - LINE
+    rows = [*items, more] if more else items
+    rest = whole - tall(rows) - LINE
     parts = [
         f'<clipPath id="{clip}">{box(x, y, WIDE, HEAD, 56, 16, fill)}</clipPath>',
         box(x, y, WIDE, HEAD, 56, 16, fill),
@@ -127,10 +137,15 @@ def card(x, y, number, title, items, whole):
         f'<g transform="translate({x + WIDE - 90} {y + 75})"><path class="t" d="{cookie(56, 12 if is_done else 8)}" fill="{ink}"/></g>',
         outline(symbol, 56, "Amend4 Symbols Fill", 400, fill, x + WIDE - 118, y + 103),
     ]
-    for index, item in enumerate(items):
+    for index, item in enumerate(rows):
         top = y + HEAD + LINE + index * (ROW + LINE)
         middle = top + ROW / 2
-        parts.append(box(x, top, WIDE, ROW, 16, 56 if index == len(items) - 1 and rest <= 0 else 16, BACK))
+        is_more = bool(more) and index == len(items)
+        parts.append(box(x, top, WIDE, ROW, 16, 56 if index == len(rows) - 1 and rest <= 0 else 16, fill if is_more else BACK))
+        if is_more:
+            parts.append(outline(item, 38, "Amend4 Sans", 600, ink, x + 48, middle + 13))
+            parts.append(outline("\ue5c8", 48, "Amend4 Symbols Fill", 400, ink, x + WIDE - 114, middle + 24))
+            continue
         if is_done:
             parts.append(f'<g transform="translate({x + 62} {middle})"><path d="{cookie(27, 9)}" fill="{fill}"/></g>')
             parts.append(
@@ -141,13 +156,45 @@ def card(x, y, number, title, items, whole):
             parts.append(f'<circle cx="{x + 62}" cy="{middle}" r="21" fill="none" stroke="{fill}" stroke-width="5.500"/>')
         parts.append(outline(item, 38, "Amend4 Sans", 500, QUIET if is_done else INK, x + 112, middle + 13))
     if rest > 0:
-        top = y + tall(items) + LINE
+        top = y + tall(rows) + LINE
         tile = box(x, top, WIDE, rest, 16, 56, BACK)
         parts.append(f'<clipPath id="r{number}">{tile}</clipPath>{tile}<g clip-path="url(#r{number})">')
         for left, down, radius, bumps, color in SHAPES:
             parts.append(f'<g transform="translate({x + left} {top + down})"><path class="t" d="{cookie(radius, bumps)}" fill="{color}"/></g>')
         parts.append("</g>")
     return "".join(parts)
+
+
+def head(name, title, sign, font, size, fill, ink, shade, is_left):
+    icon, words = (0, 220) if is_left else (1392, 0)
+    round_left = "M60 0H190A18 18 0 0 1 208 18V158A18 18 0 0 1 190 176H60A60 60 0 0 1 0 116V60A60 60 0 0 1 60 0Z"
+    round_right = "M18 0H148A60 60 0 0 1 208 60V116A60 60 0 0 1 148 176H18A18 18 0 0 1 0 158V18A18 18 0 0 1 18 0Z"
+    long_left = "M60 0H1362A18 18 0 0 1 1380 18V158A18 18 0 0 1 1362 176H60A60 60 0 0 1 0 116V60A60 60 0 0 1 60 0Z"
+    long_right = "M18 0H1320A60 60 0 0 1 1380 60V116A60 60 0 0 1 1320 176H18A18 18 0 0 1 0 158V18A18 18 0 0 1 18 0Z"
+    drawn = outline(sign, size, font, 700, ink, 0, 88)
+    path = re.search(r' d="([^"]*)"', drawn)[1]
+    shapes = "".join(shape for shape in re.findall(r"M[^M]*", path) if re.search("[LC]", shape))
+    numbers = [float(number) for number in re.findall(r"-?[\d.]+", shapes)]
+    across, down = numbers[::2], numbers[1::2]
+    middle = (min(across) + max(across)) / 2, (min(down) + max(down)) / 2
+    picture(
+        name,
+        title,
+        1600,
+        176,
+        f'<clipPath id="c"><path d="{long_right if is_left else long_left}"/></clipPath>'
+        f'<g transform="translate({icon} 0)"><path d="{round_left if is_left else round_right}" fill="{ink}"/>'
+        f'<g transform="translate(104 88)"><path class="t" d="{cookie(68, 9)}" fill="{fill}"/></g>'
+        f'<path transform="translate({104 - middle[0]:.1f} {88 - middle[1]:.1f})" d="{path}" fill="{ink}"/></g>'
+        f'<g transform="translate({words} 0)"><g clip-path="url(#c)"><path d="M0 0h1380v176h-1380z" fill="{fill}"/>'
+        f'<g transform="translate(1240 170)"><path d="{cookie(128, 7)}" fill="{shade}"/></g></g>'
+        f'{outline(title, 70, "Amend4 Sans", 600, ink, 57, 113)}</g>',
+    )
+
+
+def tasks(ending):
+    page = ROOT.joinpath(PAGES[ending][0]).read_text()
+    return re.findall(r"^- \*\*(.+?)\*\*", page, re.M)
 
 
 def tall(items):
@@ -215,18 +262,25 @@ def translate_keys(name):
 STARTS = {"keys": [0, 403, 806, 1209], "keys-narrow": [0, 406]}
 
 for ending, (left, todo, right, done) in LISTS.items():
-    first, second = tall(todo), tall(done)
+    every = tasks(ending)
+    if len(every) != len(tasks("")) or not set(done) <= set(every):
+        raise SystemExit(f"{PAGES[ending][0]} and the picture do not match")
+    more = PAGES[ending][1].format(len(every) - len(done))
+    first, second = tall(todo), tall([*done, more])
     whole = max(first, second)
     title = f"{left}, {right.lower()}"
-    picture(f"todo{ending}.svg", title, 1600, whole, card(0, 0, 0, left, todo, whole) + card(WIDE + GAP, 0, 1, right, done, whole))
+    picture(f"todo{ending}.svg", title, 1600, whole, card(0, 0, 0, left, todo, whole) + card(WIDE + GAP, 0, 1, right, done, whole, more))
     picture(
         f"todo-narrow{ending}.svg",
         title,
         WIDE,
         first + GAP + second,
-        card(0, 0, 0, left, todo, first) + card(0, first + GAP, 1, right, done, second),
+        card(0, 0, 0, left, todo, first) + card(0, first + GAP, 1, right, done, second, more),
     )
-    print(f"{left}: {', '.join(todo)}. {right}: {', '.join(done)}")
+    print(f"{left}: {', '.join(todo)}. {right}: {', '.join(done)} {more}")
+    head(f"done{ending}.svg", DONE[ending], str(len(every)), "Amend4 Sans", 66, "#9ad97c", "#12380a", "#8ac66d", True)
+    for index, (name, symbol, fill, ink, shade, titles) in enumerate(GROUPS):
+        head(f"done-{name}{ending}.svg", titles[ending], symbol, "Amend4 Symbols Fill", 72, fill, ink, shade, index % 2 == 1)
 
 for name, words in HEADS.items():
     translate(f"head-{name}", words, 70, 57, 113)
@@ -236,3 +290,5 @@ for name in STARTS:
     translate_keys(name)
 button("nav-russian.svg", "На русском", "\ue8e2")
 button("nav-english.svg", "In English", "\ue8e2")
+button("nav-back.svg", "Back to the readme", "\ue5c4")
+button("nav-back-ru.svg", "Назад к описанию", "\ue5c4")
