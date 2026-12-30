@@ -1,17 +1,9 @@
 <picture>
   <source media="(max-width: 600px)" srcset="docs/images/todo-narrow.svg">
-  <img src="docs/images/todo.svg" alt="To do: Updates without compiling. Done: Root password asked by the shell, Passwords from KeePassXC, Dolphin and Prism in theme colors, Flat app icons, Default apps in the settings, Updates from any branch" width="100%">
+  <img src="docs/images/todo.svg" alt="To do: Everything here in main. Done: Root password asked by the shell, Passwords from KeePassXC, Dolphin and Prism in theme colors, Flat app icons, Default apps in the settings, Updates from any branch" width="100%">
 </picture>
 
-<details>
-<summary>На русском</summary>
-
-<picture>
-  <source media="(max-width: 600px)" srcset="docs/images/todo-narrow-ru.svg">
-  <img src="docs/images/todo-ru.svg" alt="В планах: Обновления без сборки. Готово: Пароль root спрашивает shell, Пароли из KeePassXC, Dolphin и Prism в цветах темы, Плоские иконки программ, Программы по умолчанию, Обновления из любой ветки" width="100%">
-</picture>
-
-</details>
+<p align="center"><a href="readme.ru.md"><img src="docs/images/nav-russian.svg" alt="На русском"></a></p>
 
 <p><img src="docs/images/banner.svg" alt="amend4" width="100%"></p>
 
