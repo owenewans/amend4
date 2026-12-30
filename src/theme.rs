@@ -533,7 +533,13 @@ fn from_roles(file: &Value) -> Option<Scheme> {
 }
 
 fn roles(scheme: &Scheme) -> Value {
-    Scheme::ROLES.iter().zip(scheme.values()).map(|(role, color)| (String::from(*role), Value::from(color.hex()))).collect()
+    scheme.named().into_iter().map(|(role, color)| (String::from(role), Value::from(color.hex()))).collect()
+}
+
+impl Scheme {
+    pub fn named(&self) -> Vec<(&'static str, Color)> {
+        Self::ROLES.iter().copied().zip(self.values()).collect()
+    }
 }
 
 fn save(name: &str, text: &str) {
@@ -603,6 +609,10 @@ fn export(scheme: &Scheme, mode: Mode) {
 
     if theme.prism {
         crate::services::prism::export(scheme);
+    }
+
+    if theme.thunderbird {
+        crate::services::thunderbird::export(scheme, mode);
     }
 
     if theme.sync_apps {

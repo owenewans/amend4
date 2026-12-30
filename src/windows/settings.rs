@@ -32,7 +32,7 @@ use crate::services::sharing::{self, Sharing, Standing};
 use crate::services::updates::{self, Step, Updates};
 use crate::services::wallpapers::random;
 use crate::services::windows::{self, Compositor, compositor};
-use crate::services::{emoji, niri, quote, scenery, sound, start};
+use crate::services::{emoji, niri, quote, scenery, sound, start, thunderbird};
 use crate::shell::background::{self, Backdrop};
 use crate::shell::{arrange, bar, desktop, frame, level};
 use crate::state::{Panel, Panels, focused_output};
@@ -986,6 +986,11 @@ fn colors(pen: Pen) -> Vec<Section> {
             }),
             pen.toggle("prism", icons::APPS, t("Theme for Prism Launcher", "Тема для Prism Launcher"), theme.prism, |config, on| {
                 config.theme.prism = on;
+            }),
+            pen.toggle("thunderbird", icons::MAIL, t("Theme for Thunderbird", "Тема для Thunderbird"), theme.thunderbird, |config, on| {
+                config.theme.thunderbird = on;
+
+                thunderbird::switch(on, config.theme.mode);
             }),
             pen.line(
                 icons::TERMINAL,

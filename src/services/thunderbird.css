@@ -1,0 +1,391 @@
+@-moz-document regexp("(chrome|moz-extension):.*"), regexp("about:(?!blank|srcdoc).*") {
+  :root,
+  :host {
+    --layout-background-0: var(--amend4-surface-container-low) !important;
+    --layout-background-1: var(--amend4-surface-container-low) !important;
+    --layout-background-2: var(--amend4-surface-container) !important;
+    --layout-background-3: var(--amend4-surface-container-high) !important;
+    --layout-background-4: var(--amend4-surface-container-highest) !important;
+    --layout-color-0: var(--amend4-on-surface) !important;
+    --layout-color-1: var(--amend4-on-surface) !important;
+    --layout-color-2: var(--amend4-on-surface-variant) !important;
+    --layout-color-3: var(--amend4-outline) !important;
+    --layout-border-0: var(--amend4-outline-variant) !important;
+    --layout-border-1: var(--amend4-outline-variant) !important;
+    --layout-border-2: var(--amend4-outline) !important;
+    --color-neutral-200: var(--amend4-outline-variant) !important;
+
+    --color-surface-base: var(--amend4-surface-container-low) !important;
+    --color-surface-raised: var(--amend4-surface-container-high) !important;
+    --color-surface-subtle: var(--amend4-surface-container) !important;
+    --color-surface-lower: var(--amend4-surface) !important;
+    --color-surface-deep: var(--amend4-surface-container-highest) !important;
+    --color-surface-border: var(--amend4-outline-variant) !important;
+    --color-surface-border-intense: var(--amend4-outline-variant) !important;
+
+    --color-primary-soft: var(--amend4-primary-container) !important;
+    --color-primary-default: var(--amend4-primary) !important;
+    --color-primary-hover: color-mix(in srgb, var(--amend4-primary) 90%, var(--amend4-on-primary)) !important;
+    --color-primary-pressed: color-mix(in srgb, var(--amend4-primary) 80%, var(--amend4-on-primary)) !important;
+    --color-secondary-soft: var(--amend4-secondary-container) !important;
+    --color-secondary-default: var(--amend4-secondary) !important;
+    --color-secondary-hover: color-mix(in srgb, var(--amend4-secondary) 90%, var(--amend4-on-secondary)) !important;
+    --color-secondary-pressed: color-mix(in srgb, var(--amend4-secondary) 80%, var(--amend4-on-secondary)) !important;
+    --color-critical-soft: var(--amend4-error-container) !important;
+    --color-critical-default: var(--amend4-error) !important;
+    --color-critical-hover: color-mix(in srgb, var(--amend4-error) 90%, var(--amend4-on-error)) !important;
+    --color-critical-pressed: color-mix(in srgb, var(--amend4-error) 80%, var(--amend4-on-error)) !important;
+
+    --color-text-base: var(--amend4-on-surface) !important;
+    --color-text-base-inverted: var(--amend4-on-primary) !important;
+    --color-text-secondary: var(--amend4-on-surface-variant) !important;
+    --color-text-muted: var(--amend4-on-surface-variant) !important;
+    --color-text-brand: var(--amend4-primary) !important;
+    --color-text-highlight: var(--amend4-primary) !important;
+    --color-text-critical: var(--amend4-error) !important;
+    --color-text-disabled: var(--amend4-outline) !important;
+
+    --selected-item-color: var(--amend4-primary) !important;
+    --selected-item-text-color: var(--amend4-on-primary) !important;
+    --item-focus-selected-border-color: var(--amend4-primary) !important;
+    --new-folder-color: var(--amend4-primary) !important;
+    --new-subject-color: var(--amend4-primary) !important;
+    --new-color: var(--amend4-primary) !important;
+    --unread-color: var(--amend4-primary) !important;
+    --unread-indicator-fill: var(--amend4-primary) !important;
+    --unread-indicator-stroke: var(--amend4-primary) !important;
+    --thread-line-color: var(--amend4-outline-variant) !important;
+    --thread-pane-flag-fill: var(--amend4-tertiary-container) !important;
+    --thread-pane-flag-stroke: var(--amend4-tertiary) !important;
+    --thread-pane-spam-fill: var(--amend4-error-container) !important;
+    --thread-pane-spam-stroke: var(--amend4-error) !important;
+    --default: var(--amend4-on-surface-variant) !important;
+
+    --toolbox-background-color: var(--amend4-surface) !important;
+    --toolbox-background-color-inactive: var(--amend4-surface) !important;
+    --toolbox-text-color: var(--amend4-on-surface) !important;
+    --toolbox-text-color-inactive: var(--amend4-on-surface-variant) !important;
+    --toolbar-background-color: var(--amend4-surface-container-low) !important;
+    --toolbar-text-color: var(--amend4-on-surface) !important;
+    --toolbar-field-background-color: var(--amend4-surface-container-high) !important;
+    --toolbar-field-color: var(--amend4-on-surface) !important;
+    --toolbar-field-border-color: transparent !important;
+    --search-bar-background: var(--amend4-surface-container-high) !important;
+    --search-bar-focus-background: var(--amend4-surface-container-highest) !important;
+    --search-bar-border-color: transparent !important;
+    --tabs-toolbar-background-color: transparent !important;
+    --tabs-toolbar-box-shadow: none !important;
+    --chrome-content-separator-color: transparent !important;
+
+    --sidebar-background-color: var(--amend4-surface-container-low) !important;
+    --sidebar-text-color: var(--amend4-on-surface) !important;
+    --sidebar-border-color: transparent !important;
+    --spaces-bg-color: var(--amend4-surface) !important;
+    --spaces-bg-image: none !important;
+    --spaces-button-text-color: var(--amend4-on-surface-variant) !important;
+    --spaces-button-active-text-color: var(--amend4-on-secondary-container) !important;
+    --spaces-button-active-bg-color: var(--amend4-secondary-container) !important;
+    --spaces-button-badge-text-color: var(--amend4-on-error) !important;
+    --spaces-button-badge-bg-color: var(--amend4-error) !important;
+
+    --treeitem-background-selected: var(--amend4-surface-container-highest) !important;
+    --treeitem-background-hover: var(--amend4-surface-container-high) !important;
+    --treeitem-background-active: var(--amend4-secondary-container) !important;
+    --treeitem-text-active: var(--amend4-on-secondary-container) !important;
+    --folderpane-unread-count-background: var(--amend4-primary) !important;
+    --folderpane-unread-count-text: var(--amend4-on-primary) !important;
+    --folderpane-unread-new-count-background: var(--amend4-primary) !important;
+    --folderpane-total-count-background: var(--amend4-surface-container-highest) !important;
+    --folderpane-total-count-text: var(--amend4-on-surface-variant) !important;
+
+    --folder-color-folder: var(--amend4-on-surface-variant) !important;
+    --folder-color-inbox: var(--amend4-primary) !important;
+    --folder-color-draft: var(--amend4-tertiary) !important;
+    --folder-color-sent: var(--amend4-primary) !important;
+    --folder-color-outbox: var(--amend4-primary) !important;
+    --folder-color-archive: var(--amend4-secondary) !important;
+    --folder-color-template: var(--amend4-secondary) !important;
+    --folder-color-newsletter: var(--amend4-secondary) !important;
+    --folder-color-folder-filter: var(--amend4-tertiary) !important;
+    --folder-color-spam: var(--amend4-error) !important;
+    --folder-color-trash: var(--amend4-on-surface-variant) !important;
+
+    --tree-card-background: var(--amend4-surface-container) !important;
+    --tree-card-border: transparent !important;
+    --listbox-border-radius: 14px !important;
+
+    --button-border-radius: 10px !important;
+    --button-background-color: var(--amend4-surface-container-highest) !important;
+    --button-hover-background-color: color-mix(in srgb, var(--amend4-surface-container-highest) 90%, var(--amend4-on-surface)) !important;
+    --button-active-background-color: color-mix(in srgb, var(--amend4-surface-container-highest) 80%, var(--amend4-on-surface)) !important;
+    --button-border-color: transparent !important;
+    --button-text-color: var(--amend4-on-surface) !important;
+    --button-primary-background-color: var(--amend4-primary) !important;
+    --button-primary-hover-background-color: color-mix(in srgb, var(--amend4-primary) 90%, var(--amend4-on-primary)) !important;
+    --button-primary-active-background-color: color-mix(in srgb, var(--amend4-primary) 80%, var(--amend4-on-primary)) !important;
+    --button-primary-text-color: var(--amend4-on-primary) !important;
+    --button-primary-border-color: transparent !important;
+    --accent-button-background-hover: color-mix(in srgb, var(--amend4-primary) 90%, var(--amend4-on-primary)) !important;
+    --accent-button-background-active: color-mix(in srgb, var(--amend4-primary) 80%, var(--amend4-on-primary)) !important;
+    --accent-button-background-focus: var(--amend4-primary) !important;
+    --accent-button-border: transparent !important;
+    --accent-button-border-active: transparent !important;
+    --button-link-text-color: var(--amend4-primary) !important;
+    --button-link-active-text-color: var(--amend4-primary) !important;
+    --link-color: var(--amend4-primary) !important;
+    --link-color-hover: var(--amend4-primary) !important;
+    --link-color-active: var(--amend4-primary) !important;
+    --input-border-color: var(--amend4-outline-variant) !important;
+    --recipient-avatar-background-color: var(--amend4-secondary-container) !important;
+
+    --background-color-canvas: var(--amend4-surface) !important;
+    --background-color-box: var(--amend4-surface-container) !important;
+    --text-color: var(--amend4-on-surface) !important;
+    --in-content-page-background: var(--amend4-surface) !important;
+    --in-content-page-color: var(--amend4-on-surface) !important;
+    --in-content-box-background: var(--amend4-surface-container) !important;
+    --in-content-box-info-background: var(--amend4-surface-container-high) !important;
+
+    --input-background-color: var(--amend4-surface-container-high) !important;
+    --field-background-color: var(--amend4-surface-container-high) !important;
+    --appmenu-icons-fill: color-mix(in srgb, var(--amend4-on-surface-variant) 20%, transparent) !important;
+    --appmenu-icons-stroke: var(--amend4-on-surface-variant) !important;
+
+    --color-ink-10: light-dark(var(--amend4-surface-container), var(--amend4-on-surface)) !important;
+    --color-ink-20: light-dark(var(--amend4-surface-container), var(--amend4-on-surface-variant)) !important;
+    --color-ink-30: var(--amend4-outline-variant) !important;
+    --color-ink-40: var(--amend4-outline) !important;
+    --color-ink-50: var(--amend4-outline) !important;
+    --color-ink-60: light-dark(var(--amend4-on-surface-variant), var(--amend4-surface-container-highest)) !important;
+    --color-ink-70: light-dark(var(--amend4-on-surface-variant), var(--amend4-surface-container-high)) !important;
+    --color-ink-80: light-dark(var(--amend4-on-surface), var(--amend4-surface-container-high)) !important;
+    --color-ink-90: light-dark(var(--amend4-on-surface), var(--amend4-surface-container)) !important;
+
+    --viewWeekendBackground: var(--amend4-surface-container) !important;
+    --viewTodayWeekendBackground: var(--amend4-surface-container) !important;
+
+    --color-gray-05: light-dark(var(--amend4-surface-container-low), var(--amend4-on-surface)) !important;
+    --color-gray-10: light-dark(var(--amend4-surface-container), var(--amend4-on-surface)) !important;
+    --color-gray-20: light-dark(var(--amend4-surface-container-high), var(--amend4-on-surface)) !important;
+    --color-gray-30: light-dark(var(--amend4-outline-variant), var(--amend4-on-surface-variant)) !important;
+    --color-gray-40: var(--amend4-outline) !important;
+    --color-gray-50: var(--amend4-outline) !important;
+    --color-gray-60: light-dark(var(--amend4-on-surface-variant), var(--amend4-outline-variant)) !important;
+    --color-gray-70: light-dark(var(--amend4-on-surface-variant), var(--amend4-surface-container-high)) !important;
+    --color-gray-80: light-dark(var(--amend4-on-surface), var(--amend4-surface-container)) !important;
+    --color-gray-90: light-dark(var(--amend4-on-surface), var(--amend4-surface-container-low)) !important;
+
+    accent-color: var(--amend4-primary) !important;
+    scrollbar-color: var(--amend4-outline-variant) transparent !important;
+  }
+
+  menupopup,
+  panel {
+    --panel-background-color: var(--amend4-surface-container-high) !important;
+    --panel-text-color: var(--amend4-on-surface) !important;
+    --panel-border-color: transparent !important;
+    --panel-border-radius: 14px !important;
+    --panel-separator-color: var(--amend4-outline-variant) !important;
+  }
+}
+
+@-moz-document regexp("chrome:.*") {
+  tree {
+    background-color: var(--amend4-surface-container-low) !important;
+    color: var(--amend4-on-surface) !important;
+  }
+
+  treechildren::-moz-tree-row(multicol, odd) {
+    background-color: var(--amend4-surface-container) !important;
+  }
+
+  treechildren::-moz-tree-row(selected) {
+    background-color: var(--amend4-secondary-container) !important;
+  }
+
+  treechildren::-moz-tree-cell-text(selected) {
+    color: var(--amend4-on-secondary-container) !important;
+  }
+
+  calendar-minimonth {
+    --mmMainBackground: var(--amend4-surface-container) !important;
+    --mmMainBorderColor: transparent !important;
+    --mmMainBorderRadius: 14px !important;
+    --mmBoxBackground: var(--amend4-surface-container-high) !important;
+    --mmBoxBorderColor: transparent !important;
+    --mmBoxItemColor: var(--amend4-on-surface-variant) !important;
+    --mmDayColor: var(--amend4-on-surface) !important;
+    --mmDayOtherColor: var(--amend4-outline) !important;
+    --mmDayTodayColor: var(--amend4-on-surface) !important;
+  }
+
+  #unifinder-search-field {
+    --input-background-color: var(--amend4-surface-container-high) !important;
+    background-color: var(--amend4-surface-container-high) !important;
+    color: var(--amend4-on-surface) !important;
+    border-radius: 14px !important;
+  }
+
+  .calendar-enable-button {
+    background-color: var(--amend4-secondary-container) !important;
+    color: var(--amend4-on-secondary-container) !important;
+  }
+}
+
+@-moz-document url-prefix("chrome://messenger/content/messengercompose/messengercompose.xhtml") {
+  :root,
+  #composeContentBox,
+  #MsgHeadersToolbar,
+  #FormatToolbox,
+  #status-bar {
+    background-color: var(--amend4-surface) !important;
+    color: var(--amend4-on-surface) !important;
+  }
+
+  #msgSubject,
+  .address-container,
+  .drag-address-container,
+  #msgIdentity:is(:hover, :focus, :focus-within) {
+    background-color: var(--amend4-surface-container-high) !important;
+    color: var(--amend4-on-surface) !important;
+  }
+
+  :is(#msgSubject, .address-container):not(:focus, [focused="true"]) {
+    border-color: transparent !important;
+  }
+}
+
+@-moz-document regexp("about:blank\\?compose") {
+  @media (prefers-color-scheme: dark) {
+    body {
+      background-color: var(--amend4-surface-container-low) !important;
+      color: var(--amend4-on-surface) !important;
+    }
+
+    span[_moz_quote="true"] {
+      color: var(--amend4-primary) !important;
+    }
+  }
+}
+
+@-moz-document url-prefix("chrome://messenger/content/messenger.xhtml") {
+  :root,
+  body,
+  #messengerBox,
+  #tabmail,
+  #status-bar,
+  #navigation-toolbox {
+    background-color: var(--amend4-surface) !important;
+  }
+
+  unified-toolbar {
+    border-block-end: none !important;
+  }
+
+  .search-bar,
+  global-search-bar {
+    --button-border-radius: 18px !important;
+  }
+
+  .tab-background {
+    border-radius: 12px !important;
+    margin-block: 3px !important;
+  }
+
+  .tab-background[selected] {
+    background-color: var(--amend4-secondary-container) !important;
+  }
+
+  .tabmail-tab[selected] {
+    box-shadow: none !important;
+    color: var(--amend4-on-secondary-container) !important;
+  }
+
+  .tab-line {
+    display: none !important;
+  }
+
+  .spaces-toolbar-button {
+    border-radius: 12px !important;
+  }
+}
+
+@-moz-document url-prefix("about:3pane") {
+  :root,
+  body {
+    background-color: var(--amend4-surface) !important;
+  }
+
+  #folderPane,
+  #threadPane,
+  #messagePane,
+  #accountCentralBrowser {
+    border-radius: 18px !important;
+    background-color: var(--amend4-surface-container-low) !important;
+  }
+
+  #folderTree li > .container {
+    border-radius: 14px !important;
+  }
+
+  #folderTree:not(:focus-within) li.selected > .container {
+    background-color: var(--amend4-secondary-container) !important;
+    color: var(--amend4-on-secondary-container) !important;
+    border-color: transparent !important;
+  }
+
+  body {
+    padding: 0 8px 8px 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  hr[is="pane-splitter"] {
+    border-color: transparent !important;
+  }
+
+  hr[is="pane-splitter"]:not(.splitter-collapsed) {
+    --splitter-content-size: 8px !important;
+    --splitter-occupy-size: 8px !important;
+  }
+}
+
+@-moz-document url-prefix("about:preferences"), url-prefix("about:addons") {
+  #categories > .category {
+    border-radius: 14px !important;
+  }
+
+  #categories > .category[selected] {
+    background-color: var(--amend4-secondary-container) !important;
+    color: var(--amend4-on-secondary-container) !important;
+  }
+}
+
+@-moz-document regexp("(imap|mailbox|s?news|(x-moz-)?ews)(-message)?:.*") {
+  @media screen and (prefers-color-scheme: dark) {
+    :root {
+      --color-gray-90: var(--amend4-surface-container-low) !important;
+      --color-text-base-dark: var(--amend4-on-surface) !important;
+    }
+  }
+
+  @media screen {
+    :root:has(> body > :is(.moz-text-plain, .moz-text-flowed)) {
+      background-color: var(--amend4-surface-container-low) !important;
+      color: var(--amend4-on-surface) !important;
+      scrollbar-color: var(--amend4-outline-variant) transparent !important;
+    }
+
+    :is(.moz-text-plain, .moz-text-flowed) a {
+      color: var(--amend4-primary) !important;
+    }
+
+    :is(.moz-text-plain, .moz-text-flowed) blockquote[type="cite"] {
+      color: var(--amend4-on-surface-variant) !important;
+      border-color: var(--amend4-primary) !important;
+    }
+
+    :is(.moz-text-plain, .moz-text-flowed) blockquote[type="cite"] blockquote {
+      border-color: var(--amend4-tertiary) !important;
+    }
+  }
+}

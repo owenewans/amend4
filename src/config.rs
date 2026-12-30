@@ -748,6 +748,7 @@ pub struct ThemeConfig {
     pub sync_apps: bool,
     pub dolphin: bool,
     pub prism: bool,
+    pub thunderbird: bool,
     /// Runs after the palette files are written.
     pub hook: String,
 }
@@ -1093,6 +1094,7 @@ impl Default for ThemeConfig {
             sync_apps: false,
             dolphin: true,
             prism: true,
+            thunderbird: true,
             hook: String::new(),
         }
     }

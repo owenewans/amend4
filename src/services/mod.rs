@@ -50,6 +50,7 @@ pub mod socket;
 pub mod sound;
 pub mod stats;
 pub mod strays;
+pub mod thunderbird;
 pub mod timers;
 pub mod todo;
 pub mod toggles;
