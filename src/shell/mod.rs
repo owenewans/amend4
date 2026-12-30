@@ -4,6 +4,7 @@ pub mod arrange;
 pub mod ask;
 pub mod background;
 pub mod bar;
+pub mod bubble;
 pub mod capture;
 pub mod corners;
 pub mod desktop;

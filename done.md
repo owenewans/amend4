@@ -21,6 +21,8 @@ What the branch `tv.gif` adds to amend4
 - **Dolphin in theme colors**<br>`amend4 files` opens it, and KDE settings stay as they are
 - **Gwenview and Haruna in theme colors**<br>Pictures and video look the same as the files
 - **Theme for Prism Launcher**<br>It is in the settings of Prism under the name Amend4
+- **Theme for Thunderbird**<br>Mail, letters, the calendar and its settings, new colors show after a restart of Thunderbird
+- **A page for app themes**<br>All of these switches are in one place in the settings
 - **Light or dark widgets**<br>Each widget on the desktop can be light or dark on its own, whatever the system is
 - **Flat app icons**<br>Without gradients, like on Android
 - **Colors for fish and Starship**<br>The shell keeps a theme for both next to the one for kitty
@@ -36,6 +38,7 @@ What the branch `tv.gif` adds to amend4
 - **What's new in the settings**<br>A button next to the version lists the last five releases
 - **Download instead of building**<br>The shell takes the ready program and builds only when there is none
 - **Tests before every release**<br>A build that fails them is not uploaded
+- **A count of installations**<br>The shell asks once, and only who agrees downloads one tiny file from GitHub, whose downloads are the count
 - **The version before is kept**<br>It lies in `~/.local/state/amend4/previous`
 - **Branch and commit in the version**<br>`amend4 --version` says what it was built from
 

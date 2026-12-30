@@ -9,6 +9,7 @@ pub mod casts;
 pub mod clipboard;
 pub mod clock;
 pub mod codes;
+pub mod counting;
 pub mod devices;
 pub mod dolphin;
 pub mod drives;

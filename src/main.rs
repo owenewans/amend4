@@ -33,7 +33,7 @@ use services::sound::Bell;
 use services::stats::Stats;
 use services::todo::Todo;
 use services::windows::Windows;
-use shell::{arrange, ask, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, pick, toasts, typing};
+use shell::{arrange, ask, background, bar, bubble, capture, corners, desktop, dock, frame, level, lock, overlay, pick, toasts, typing};
 
 fn main() -> ExitCode {
     let mut words = std::env::args().skip(1);
@@ -146,6 +146,7 @@ fn start() {
     services::portal::serve();
     services::updates::serve();
     services::drives::serve();
+    services::counting::serve();
 
     services::locking::prepare();
     services::locking::watch();
@@ -175,6 +176,7 @@ fn start() {
         scene::front,
         overlay::view,
         level::view,
+        bubble::view,
         arrange::view,
         capture::view,
         pick::view,

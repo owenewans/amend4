@@ -24,6 +24,7 @@ use crate::panels::wallpapers::{seeds, swatches, variant_name};
 use crate::plugins::{self, ChoiceKind, Plugins, State as Running};
 use crate::services::account::{self, About, Account};
 use crate::services::clipboard::Clips;
+use crate::services::counting::{self, Counting};
 use crate::services::held::shared;
 use crate::services::notify::Note;
 use crate::services::openers::{self, Opener, Openers};
@@ -72,6 +73,7 @@ pub enum Page {
     User,
     Wallpaper,
     Colors,
+    Apps,
     Interface,
     Bar,
     Dock,
@@ -85,10 +87,11 @@ pub enum Page {
     General,
 }
 
-const PAGES: [(Page, &str, &str, &str); 14] = [
+const PAGES: [(Page, &str, &str, &str); 15] = [
     (Page::User, icons::PERSON, "User", "Пользователь"),
     (Page::Wallpaper, icons::WALLPAPER, "Wallpaper", "Обои"),
     (Page::Colors, icons::PALETTE, "Colors", "Цвета"),
+    (Page::Apps, icons::IMAGESEARCH_ROLLER, "App themes", "Темы программ"),
     (Page::Interface, icons::ANIMATION, "Interface", "Интерфейс"),
     (Page::Bar, icons::TOOLBAR, "Bar and border", "Панель и обводка"),
     (Page::Dock, icons::DOCK_TO_BOTTOM, "Dock", "Док"),
@@ -103,7 +106,7 @@ const PAGES: [(Page, &str, &str, &str); 14] = [
 ];
 
 /// The user, how all of it looks, what is on the screen, what comes up on it, and the rest.
-const GROUPS: [usize; 5] = [1, 3, 5, 2, 3];
+const GROUPS: [usize; 5] = [1, 4, 5, 2, 3];
 
 pub struct Shown {
     page: Page,
@@ -184,6 +187,7 @@ pub fn open() {
     // something may have been installed or written by hand since
     std::thread::spawn(sharing::refresh);
     std::thread::spawn(openers::refresh);
+    std::thread::spawn(counting::refresh);
 
     open_window(NAME, view);
 }
@@ -351,6 +355,7 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
                 match known {
                     Page::Capture => drop(std::thread::spawn(sharing::refresh)),
                     Page::Openers => drop(std::thread::spawn(openers::refresh)),
+                    Page::General => drop(std::thread::spawn(counting::refresh)),
                     _ => {}
                 }
 
@@ -404,6 +409,7 @@ fn page(pen: Pen, page: Page) -> Vec<Section> {
         Page::User => user(pen),
         Page::Wallpaper => wallpaper(pen),
         Page::Colors => colors(pen),
+        Page::Apps => apps(pen),
         Page::Interface => interface(pen),
         Page::Bar => bar(pen),
         Page::Dock => dock(pen),
@@ -974,31 +980,61 @@ fn colors(pen: Pen) -> Vec<Section> {
     vec![
         section("", vec![modes(pen, theme.mode)]),
         section(t("Palette", "Палитра"), palette),
-        section(t("Other apps", "Другие программы"), vec![
+    ]
+}
+
+fn apps(pen: Pen) -> Vec<Section> {
+    let settings = Settings::read();
+    let config = &settings.config;
+    let theme = &config.theme;
+
+    let restart = if theme.thunderbird { t("New colors after its restart", "Новые цвета после его перезапуска") } else { "" };
+
+    vec![
+        section(t("All apps", "Все программы"), vec![
             pen.toggle("tint icons", icons::APPS, t("Tint app icons", "Перекрашивать иконки программ"), config.tint_icons, |config, on| {
                 config.tint_icons = on;
             }),
             pen.toggle("sync apps", icons::CONTRAST, t("Follow light and dark", "Следуют за темой"), theme.sync_apps, |config, on| {
                 config.theme.sync_apps = on;
             }),
+        ]),
+        section(t("Themes", "Темы"), vec![
             pen.toggle("dolphin", icons::FOLDER, t("KDE apps in these colors", "Программы KDE в этих цветах"), theme.dolphin, |config, on| {
                 config.theme.dolphin = on;
             }),
             pen.toggle("prism", icons::APPS, t("Theme for Prism Launcher", "Тема для Prism Launcher"), theme.prism, |config, on| {
                 config.theme.prism = on;
             }),
-            pen.toggle("thunderbird", icons::MAIL, t("Theme for Thunderbird", "Тема для Thunderbird"), theme.thunderbird, |config, on| {
-                config.theme.thunderbird = on;
+            pen.switched("thunderbird", icons::MAIL, t("Theme for Thunderbird", "Тема для Thunderbird"), restart, theme.thunderbird, |on| {
+                Settings::change(|config| {
+                    config.theme.thunderbird = on;
 
-                thunderbird::switch(on, config.theme.mode);
+                    thunderbird::switch(on, config.theme.mode);
+                });
             }),
-            pen.line(
-                icons::TERMINAL,
-                t("Theme hook", "Команда при смене"),
-                pen.input("settings hook", "pkill -USR1 kitty", pen.beside(), |hook| Settings::change(|config| config.theme.hook = hook)),
-            ),
         ]),
+        section(t("Your own", "Своё"), vec![pen.line(
+            icons::TERMINAL,
+            t("Theme hook", "Команда при смене"),
+            pen.input("settings hook", "pkill -USR1 kitty", pen.beside(), |hook| Settings::change(|config| config.theme.hook = hook)),
+        )]),
     ]
+}
+
+fn counted(pen: Pen) -> Vec<Part> {
+    let counting = Counting::read();
+
+    let agreed = counting.answer.agreed == Some(true);
+
+    let detail = match counting.total {
+        _ if !agreed => String::new(),
+        Some(total) if counting.answer.counted => format!("{} {total}", t("Counted so far:", "Всего посчитано:")),
+        _ if counting.answer.counted => String::from(t("Counted", "Посчитан")),
+        _ => String::from(t("Not counted yet", "Ещё не посчитан")),
+    };
+
+    vec![pen.switched("count me", icons::GROUP, t("Count this computer", "Считать этот компьютер"), &detail, agreed, counting::answer)]
 }
 
 /// What the wallpaper does in the overview, and what niri has to know about that.
@@ -3025,6 +3061,7 @@ fn general(pen: Pen) -> Vec<Section> {
 
     vec![
         section(t("Updates", "Обновления"), updating(pen, &config.updates)),
+        section(t("Statistics", "Статистика"), counted(pen)),
         section(t("Region", "Регион"), vec![
             pen.pick(
                 "language",
