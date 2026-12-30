@@ -79,7 +79,7 @@ pub fn key(key: Key) {
 
     match key {
         Key::Right | Key::Tab | Key::Down => Chosen::write().index = (index + 1) % count,
-        Key::Left | Key::Up => Chosen::write().index = (index + count - 1) % count,
+        Key::Left | Key::Up | Key::BackTab => Chosen::write().index = (index + count - 1) % count,
         Key::Enter | Key::Space => run(index),
         _ => {}
     }

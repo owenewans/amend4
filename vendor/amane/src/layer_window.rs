@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use crate::input::KeyHandler;
-use crate::{Full, Key, Widget};
+use crate::input::{HeldHandler, KeyHandler};
+use crate::{Full, Held, Key, Widget};
 
 pub struct LayerWindow {
     pub(crate) width: WindowSize,
@@ -26,6 +26,8 @@ pub struct LayerWindow {
     pub(crate) root: Option<Box<dyn Widget>>,
 
     pub(crate) on_key: Option<KeyHandler>,
+
+    pub(crate) on_held: Option<HeldHandler>,
 }
 
 pub struct LayerWindowNeedsWidth;
@@ -202,6 +204,13 @@ impl LayerWindow {
         self
     }
 
+    // told once when the window gets the keyboard, and then whenever shift, ctrl, alt or logo changes
+    pub fn on_held(mut self, handler: impl Fn(Held) + 'static) -> Self {
+        self.on_held = Some(Rc::new(handler));
+
+        self
+    }
+
     pub fn child(mut self, child: impl Widget + 'static) -> Self {
         self.root = Some(Box::new(child));
 
@@ -241,6 +250,8 @@ impl LayerWindowNeedsHeight {
             root: None,
 
             on_key: None,
+
+            on_held: None,
         }
     }
 }

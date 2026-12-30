@@ -4,10 +4,12 @@ use std::env;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use amane::Service;
 use serde_json::Value;
 
+use super::casts::Casts;
 use super::toplevels::{self, Toplevels};
 use super::{own_id, quote, session};
 use crate::services::held::shared;
@@ -25,7 +27,12 @@ pub struct Window {
 pub struct Windows {
     /// The most recently focused comes first.
     pub list: Vec<Window>,
+    /// When one last opened, closed, changed its workspace or got the focus.
+    moved: Option<Instant>,
 }
+
+/// Compositors slide windows into place, and say at once where they are going to be.
+const SLIDES: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Compositor {
@@ -79,6 +86,8 @@ impl Service for Windows {
                     if event.starts_with("{\"Window") {
                         Self::refresh();
                     }
+
+                    Casts::hear(&event);
                 }
             }
             Compositor::Sway => {
@@ -129,8 +138,25 @@ impl Windows {
         });
 
         if fresh != known {
-            Self::write().list = fresh;
+            let stands = |list: &[Window]| -> Vec<_> {
+                list.iter().map(|window| (window.id.clone(), window.workspace.clone(), window.focused)).collect()
+            };
+
+            let moved = stands(&fresh) != stands(&known);
+
+            let mut windows = Self::write();
+
+            windows.list = fresh;
+
+            if moved {
+                windows.moved = Some(Instant::now());
+            }
         }
+    }
+
+    /// Whether what was on the screen at that time is where the compositor says it is now.
+    pub fn stood_still(&self, then: Instant) -> bool {
+        self.moved.is_none_or(|moved| moved + SLIDES <= then)
     }
 }
 

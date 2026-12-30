@@ -12,7 +12,7 @@ use wayland_client::{
 };
 
 use crate::graphics::Gpu;
-use crate::input::{KeyHandler, Pointer};
+use crate::input::{HeldHandler, KeyHandler, Pointer};
 use crate::scale::ScaleFactor;
 use crate::{InputArea, LayerWindow, Monitor, Widget, Window};
 
@@ -53,6 +53,7 @@ pub struct OpenWindow {
     // both come from the last drawn view, so input matches what is on screen
     pub pointer: Pointer,
     pub on_key: Option<KeyHandler>,
+    pub on_held: Option<HeldHandler>,
 
     // the gpu draws into the surface, so it has to go first when both are dropped
     pub gpu: Gpu,
@@ -195,6 +196,13 @@ impl Content {
         match self {
             Content::Layer(window) => window.namespace,
             Content::Normal(_) => "normal",
+        }
+    }
+
+    pub fn on_held(&self) -> Option<HeldHandler> {
+        match self {
+            Content::Layer(window) => window.on_held.clone(),
+            Content::Normal(_) => None,
         }
     }
 

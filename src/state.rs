@@ -20,6 +20,8 @@ pub enum Panel {
     Resources,
     Power,
     Windows,
+    /// A program wants to show the screen. Only comes up by itself.
+    Share,
     Wallpapers,
     Clipboard,
     Todo,
@@ -164,7 +166,7 @@ impl Panels {
 
         panels.current = panel;
         panels.output = String::from(output);
-        panels.waiting = (panel == Panel::Windows && !panels.open) || panel.at_pointer();
+        panels.waiting = (matches!(panel, Panel::Windows | Panel::Share) && !panels.open) || panel.at_pointer();
         panels.point = None;
         panels.open = true;
         panels.opened = Some(Instant::now());

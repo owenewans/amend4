@@ -27,11 +27,15 @@ pub struct Snapshot {
     cut: bool,
 }
 
-/// By the id of the window.
 #[derive(Default)]
-pub struct Snapshots(pub HashMap<String, Snapshot>);
+pub struct Snapshots {
+    /// By the id of the window.
+    pub windows: HashMap<String, Snapshot>,
+    /// By the name of the monitor.
+    pub screens: HashMap<String, Snapshot>,
+}
 
-const SIZE: (usize, usize) = (640, 400);
+const SIZE: (usize, usize) = (960, 600);
 
 /// Pictures are not taken more often than this.
 const EVERY: Duration = Duration::from_secs(3);
@@ -64,16 +68,19 @@ impl Service for Snapshots {
             // the order they were used in, which changes with the focus and with every new window
             let now: Vec<String> = Windows::read().list.iter().map(|window| window.id.clone()).collect();
 
-            if now == seen || last.is_some_and(|last| last.elapsed() < EVERY) || busy() {
+            let taken = Instant::now();
+
+            if now == seen || last.is_some_and(|last| last.elapsed() < EVERY) || busy() || !Windows::read().stood_still(taken) {
                 continue;
             }
 
-            // a window that has just come up is still moving into its place
-            std::thread::sleep(Duration::from_millis(400));
+            let frames = grab();
 
-            if !busy() {
-                keep(&grab());
+            if busy() {
+                continue;
             }
+
+            keep(&frames, taken, false);
 
             seen = now;
             last = Some(Instant::now());
@@ -108,6 +115,7 @@ pub fn grab() -> Vec<(String, Frame, (f32, f32))> {
 pub fn renew(then: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
         let (sender, frames) = mpsc::channel();
+        let taken = Instant::now();
 
         std::thread::spawn(move || {
             let _ = sender.send(if has("grim") { grab() } else { Vec::new() });
@@ -119,15 +127,31 @@ pub fn renew(then: impl FnOnce() + Send + 'static) {
         then();
 
         if let Ok(frames) = ready.or_else(|_| frames.recv()) {
-            keep(&frames);
+            keep(&frames, taken, true);
         }
     });
 }
 
-fn keep(frames: &[(String, Frame, (f32, f32))]) {
+fn save(picture: &Frame, cut: bool) -> Option<Snapshot> {
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+    let path = folder().join(format!("{serial}.png"));
+
+    picture.save(&path, true).ok()?;
+
+    Some(Snapshot { path, shape: picture.width as f32 / picture.height.max(1) as f32, cut })
+}
+
+/// Keeps a picture of every window that can be seen, and of the monitors where they are wanted too.
+fn keep(frames: &[(String, Frame, (f32, f32))], taken: Instant, screens: bool) {
+    let still = || Windows::read().stood_still(taken);
+
     let mut fresh = Vec::new();
 
     for (output, frame, size) in frames {
+        if !still() {
+            break;
+        }
+
         let scale = frame.width as f32 / size.0;
 
         let found = places(output, frame, *size);
@@ -140,25 +164,37 @@ fn keep(frames: &[(String, Frame, (f32, f32))]) {
                 above.area.holds(x, y)
             });
 
-            // all of a window a while ago says more than the strip of it that is left on the screen
-            let known = Snapshots::read().0.get(&place.id).is_some_and(|known| !known.cut);
+            let cut = place.cut || found[index + 1..].iter().any(|above| above.area.meets(&place.area));
 
-            if covered || (place.cut && known) {
+            // all of a window a while ago says more than what is left of it on the screen
+            let known = Snapshots::read().windows.get(&place.id).is_some_and(|known| !known.cut);
+
+            if covered || place.unsure || (cut && known) {
                 continue;
             }
 
             let picture = frame.crop(place.area.times(scale)).shrunk(SIZE.0, SIZE.1);
 
-            let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-            let path = folder().join(format!("{serial}.png"));
-
-            if picture.save(&path, true).is_ok() {
-                fresh.push((place.id.clone(), Snapshot { path, shape: picture.width as f32 / picture.height.max(1) as f32, cut: place.cut }));
-            }
+            fresh.extend(save(&picture, cut).map(|snapshot| (place.id.clone(), snapshot)));
         }
     }
 
-    if fresh.is_empty() {
+    let mut shown = HashMap::new();
+
+    if screens {
+        for (output, frame, _) in frames {
+            shown.extend(save(&frame.shrunk(SIZE.0, SIZE.1), false).map(|snapshot| (output.clone(), snapshot)));
+        }
+    }
+
+    // the compositor was asked after the pictures were taken, and may have meant other places
+    if !still() {
+        for (_, snapshot) in fresh.drain(..) {
+            let _ = std::fs::remove_file(snapshot.path);
+        }
+    }
+
+    if fresh.is_empty() && shown.is_empty() {
         return;
     }
 
@@ -169,10 +205,16 @@ fn keep(frames: &[(String, Frame, (f32, f32))]) {
     let mut old: Vec<PathBuf> = Vec::new();
 
     for (id, snapshot) in fresh {
-        old.extend(snapshots.0.insert(id, snapshot).map(|before| before.path));
+        old.extend(snapshots.windows.insert(id, snapshot).map(|before| before.path));
     }
 
-    snapshots.0.retain(|id, snapshot| {
+    if screens {
+        let before = std::mem::replace(&mut snapshots.screens, shown);
+
+        old.extend(before.into_values().map(|before| before.path));
+    }
+
+    snapshots.windows.retain(|id, snapshot| {
         let stays = open.contains(id);
 
         if !stays {

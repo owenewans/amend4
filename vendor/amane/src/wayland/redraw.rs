@@ -34,6 +34,8 @@ impl OpenWindow {
             return;
         }
 
+        self.on_held = content.on_held();
+
         let (root, on_key) = content.into_parts();
 
         // a window without a child has nothing to show, which is a mistake but not a crash

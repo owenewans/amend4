@@ -557,7 +557,7 @@ pub fn key(key: Key) {
 
     launcher.selected = match key {
         Key::Down | Key::Tab | Key::Right => (launcher.selected + 1) % count,
-        Key::Up | Key::Left => (launcher.selected + count - 1) % count,
+        Key::Up | Key::Left | Key::BackTab => (launcher.selected + count - 1) % count,
         _ => return,
     };
 

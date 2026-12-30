@@ -47,11 +47,18 @@ a command to run.
 Open the control center, on one of their pages when it is named.
 .TP
 .BR windows " " next | previous | commit
-Step through the open windows.
-.B next
-opens the switcher first.
+Step through the open windows, the one used last first.
+The switcher opens for as long as Alt, Super or Ctrl is held, and letting go chooses.
 .B commit
-goes to the chosen window.
+does the same without a key.
+Opened with
+.B toggle windows
+it stays until Enter.
+.TP
+.B share
+Ask for a monitor or a window and print the answer, for a screen sharing portal that runs a command to ask.
+See
+.BR "SCREEN SHARING" .
 .TP
 .BR volume " [\fIlevel\fR|" mute ]
 Print or set the volume.
@@ -150,7 +157,8 @@ and runs its commands, for example:
 Super+Space	amend4 toggle launcher
 Super+V	amend4 toggle clipboard
 Print, Super+S	amend4 screenshot
-Super+Tab	amend4 windows next
+Alt+Tab	amend4 windows next
+Alt+Shift+Tab	amend4 windows previous
 Super+L	amend4 lock
 .fi
 .RE
@@ -214,6 +222,63 @@ Programs that are started from the shell do not get this trust.
 Jay does not tell which keyboard layout is in use, so the item
 .B layout
 stays empty on it.
+.SH SCREEN SHARING
+When a browser or a video call wants to show the screen, the shell asks what to show: a monitor or a window, as pictures.
+.B Set up
+in the settings, under Screenshots, writes the files that lead there. Without them another window comes up, or nothing at all.
+xdg\-desktop\-portal and PipeWire have to be installed.
+.PP
+On niri nothing else is needed: niri makes the pictures and the shell is the portal, in place of xdg\-desktop\-portal\-gnome.
+niri has to be built with
+.BR xdp\-gnome\-screencast ,
+which is what distributions do.
+While something is shown there is a red button in the bar, and a click on it ends that.
+The two files are
+.IR amend4.portal ,
+which is in
+.I assets/portal
+of the source and goes to
+.I ~/.local/share/xdg\-desktop\-portal/portals
+or
+.IR /usr/share/xdg\-desktop\-portal/portals ,
+and
+.I ~/.config/xdg\-desktop\-portal/niri\-portals.conf
+with
+.PP
+.RS
+.nf
+[preferred]
+org.freedesktop.impl.portal.ScreenCast=amend4
+.fi
+.RE
+.PP
+Sway and Mango use xdg\-desktop\-portal\-wlr, and
+.I ~/.config/xdg\-desktop\-portal\-wlr/config
+gets
+.PP
+.RS
+.nf
+[screencast]
+chooser_type=simple
+chooser_cmd=amend4 share
+.fi
+.RE
+.PP
+Windows can be shown there where the compositor names them, which Sway does since 1.12.
+.PP
+Hyprland uses xdg\-desktop\-portal\-hyprland, and
+.I ~/.config/hypr/xdph.conf
+gets
+.PP
+.RS
+.nf
+screencopy {
+    custom_picker_binary = /usr/local/bin/amend4
+}
+.fi
+.RE
+.PP
+Jay asks with a window of its own.
 .SH POWER
 Sleep, restart and shutdown go through logind or elogind when one of them runs.
 Without them the shell runs

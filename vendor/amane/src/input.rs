@@ -3,7 +3,7 @@ mod pointer;
 mod target;
 
 pub use pointer::Pointer;
-pub use target::{Handlers, KeyHandler, Target, clip};
+pub use target::{Handlers, HeldHandler, KeyHandler, Target, clip};
 
 // a key as a text input gets it, with what else is held down
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,9 @@ pub enum Key {
     Escape,
 
     Tab,
+
+    // tab with shift
+    BackTab,
 
     Backspace,
 
@@ -146,4 +149,16 @@ pub mod cursor_names {
     pub const ResizeBottomRight: Cursor = Cursor::ResizeBottomRight;
     pub const ResizeHorizontal: Cursor = Cursor::ResizeHorizontal;
     pub const ResizeVertical: Cursor = Cursor::ResizeVertical;
+}
+
+// the keys that change what others do, while they are down
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Held {
+    pub shift: bool,
+
+    pub ctrl: bool,
+
+    pub alt: bool,
+
+    pub logo: bool,
 }

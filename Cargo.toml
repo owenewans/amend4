@@ -37,6 +37,8 @@ ureq = { version = "3", features = ["json"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# what amane talks to the bus with. the portal needs types that amane does not pass on
+zbus = "5.19.0"
 zune-core = "0.5"
 zune-jpeg = "0.5"
 

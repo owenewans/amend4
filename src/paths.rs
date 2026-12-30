@@ -20,6 +20,22 @@ pub fn config_file() -> PathBuf {
     base("XDG_CONFIG_HOME", ".config").join(NAME).join("config.json")
 }
 
+/// The settings of other programs.
+pub fn settings(name: &str) -> PathBuf {
+    base("XDG_CONFIG_HOME", ".config").join(name)
+}
+
+pub fn data(name: &str) -> PathBuf {
+    base("XDG_DATA_HOME", ".local/share").join(name)
+}
+
+/// The folders in this variable, or the usual ones.
+pub fn folders(variable: &str, usual: &str) -> Vec<PathBuf> {
+    let set = env::var(variable).unwrap_or_default();
+
+    (if set.is_empty() { usual } else { &set }).split(':').map(PathBuf::from).collect()
+}
+
 pub fn state(name: &str) -> PathBuf {
     base("XDG_STATE_HOME", ".local/state").join(NAME).join(name)
 }

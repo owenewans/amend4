@@ -10,6 +10,7 @@ pub mod parts;
 pub mod scroll;
 pub mod shapes;
 pub mod sky;
+pub mod strip;
 pub mod surface;
 pub mod tint;
 

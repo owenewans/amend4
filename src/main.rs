@@ -36,7 +36,14 @@ use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, le
 fn main() -> ExitCode {
     let mut words = std::env::args().skip(1);
 
-    let Some(command) = words.next() else {
+    let command = words.next();
+
+    // the portal of Hyprland runs a program that asks, and has no words for it
+    if std::env::var_os("XDPH_WINDOW_SHARING_LIST").is_some() && command.as_deref().is_none_or(|word| word == "--allow-token") {
+        return share();
+    }
+
+    let Some(command) = command else {
         if UnixStream::connect(ipc_socket()).is_ok() {
             eprintln!("amend4: the shell is already running, \"amend4 quit\" stops it");
 
@@ -59,8 +66,14 @@ fn main() -> ExitCode {
 
             ExitCode::SUCCESS
         }
+        "share" => share(),
         _ => call(&command, &words.collect::<Vec<_>>()),
     }
+}
+
+/// Waits for the user, so it does not go over the socket, where the shell answers at once.
+fn share() -> ExitCode {
+    if services::portal::print_choice() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 fn call(command: &str, words: &[String]) -> ExitCode {
@@ -126,6 +139,7 @@ fn start() {
     drop(Bell::read());
 
     services::movie::serve();
+    services::portal::serve();
 
     if restart::was_locked() {
         Lock::start();

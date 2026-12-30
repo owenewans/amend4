@@ -7,7 +7,7 @@ use amane::{Color, Full, Keyboard, Layer, LayerWindow, Monitor, Parent, Rectangl
 
 use super::{bar, frame};
 use crate::config::{Edge, Settings};
-use crate::panels::{self, Spot};
+use crate::panels::{self, Spot, switcher};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme};
 use crate::ui::shapes::{Side, inner_corner};
@@ -142,7 +142,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .space(Zone::Ignore)
         .namespace("amend4-panel")
         .keyboard(if panels.listens() { Keyboard::Exclusive } else { Keyboard::None })
-        .on_key(move |key| panels::key(current, key));
+        .on_key(move |key| panels::key(current, key))
+        .on_held(switcher::let_go);
 
     if panels.waiting() {
         // the compositor says where the pointer is as soon as this can be reached by it
@@ -164,7 +165,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     // things in the middle of the screen take all the attention, things under the bar do not
     let veil = match current {
         Panel::Power => 0.55,
-        Panel::Windows => 0.35,
+        Panel::Windows | Panel::Share => 0.35,
         _ => 0.0,
     };
 

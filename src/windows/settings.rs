@@ -22,6 +22,7 @@ use crate::plugins::{self, ChoiceKind, Plugins, State as Running};
 use crate::services::clipboard::Clips;
 use crate::services::held::shared;
 use crate::services::notify::Note;
+use crate::services::sharing::{self, Sharing, Standing};
 use crate::services::wallpapers::random;
 use crate::services::windows::{self, Compositor, compositor};
 use crate::services::{emoji, niri, quote, scenery, sound, start};
@@ -147,6 +148,9 @@ pub fn open() {
     shown.trouble.clear();
 
     drop(shown);
+
+    // something may have been installed or written by hand since
+    std::thread::spawn(sharing::refresh);
 
     open_window(NAME, || crate::ui::motion::settled(NAME, view));
 }
@@ -299,6 +303,10 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
 
             tap(body, &id, move || {
                 TextInput::set_text("settings find", "");
+
+                if known == Page::Capture {
+                    std::thread::spawn(sharing::refresh);
+                }
 
                 let mut shown = Shown::write();
 
@@ -1958,7 +1966,9 @@ fn notifications(pen: Pen) -> Vec<Section> {
 fn capture(pen: Pen) -> Vec<Section> {
     let capture = Settings::read().config.capture.clone();
 
-    vec![section("", vec![
+    let sharing = sharing_rows(pen);
+
+    let mut sections = vec![section("", vec![
         pen.line(
             icons::PHOTO_LIBRARY,
             t("Pictures", "Снимки"),
@@ -1985,7 +1995,33 @@ fn capture(pen: Pen) -> Vec<Section> {
         pen.toggle("capture round", icons::IMAGE, t("Round corners in the picture", "Скруглять и сам снимок"), capture.round, |config, on| {
             config.capture.round = on;
         }),
-    ])]
+    ])];
+
+    if !sharing.is_empty() {
+        sections.push(section(t("Screen sharing", "Показ экрана"), sharing));
+    }
+
+    sections
+}
+
+/// Whether programs that want to show the screen ask with our window.
+fn sharing_rows(pen: Pen) -> Vec<Part> {
+    let sharing = Sharing::read();
+
+    let control = match &sharing.standing {
+        Standing::Elsewhere => return Vec::new(),
+        Standing::Done => ui::boxed(40.0, 40.0, icon(icons::CHECK_CIRCLE, 24.0, pen.c.primary)),
+        Standing::Missing(_) => ui::boxed(40.0, 40.0, icon(icons::ERROR, 24.0, pen.c.error)),
+        Standing::Ready(_) => {
+            ui::button(pen.c, "sharing set up", Some(icons::CONSTRUCTION), t("Set up", "Настроить"), Look::Tonal, || {
+                std::thread::spawn(sharing::set_up);
+            })
+        }
+    };
+
+    let detail = if sharing.trouble.is_empty() { sharing::detail(&sharing.standing) } else { sharing.trouble.clone() };
+
+    vec![pen.detailed(icons::SCREEN_SHARE, t("Choose in amend4", "Выбор в amend4"), &detail, control)]
 }
 
 /// The field of a text option of a plugin.

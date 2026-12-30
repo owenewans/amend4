@@ -93,6 +93,9 @@ Wi-Fi, Bluetooth and the volume of every program are in the control center
 Pull an area or click a window, then draw on it or hide a part<br>
 The same frame reads QR codes and records video
 
+When a browser asks for the screen, you choose a monitor or a window from pictures<br>
+On niri the shell is its own portal, so nothing of GNOME has to be installed
+
 <p><img src="docs/images/capture.webp" alt="Choosing a part of the screen" width="100%"></p>
 
 <h3><a name="settings"></a><img src="docs/images/head-settings.svg" alt="Settings without a restart" width="100%"></h3>
@@ -141,6 +144,7 @@ After every `git pull` the last two lines are needed again
 - `grim` and `wl-clipboard` for screenshots, window previews, the color picker and the clipboard
 - `ffmpeg` for video wallpapers
 - `wf-recorder` for recording the screen
+- `xdg-desktop-portal` and `pipewire` for sharing the screen, on Sway and Mango also `xdg-desktop-portal-wlr`, on Hyprland `xdg-desktop-portal-hyprland`
 - `iwd` or NetworkManager for Wi-Fi
 - `tlp` for the power mode
 - `pactl` and `parec` for choosing the sound device and for the visualizer

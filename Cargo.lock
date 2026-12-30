@@ -74,6 +74,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "yeslogic-fontconfig-sys",
+ "zbus",
  "zune-core",
  "zune-jpeg",
 ]

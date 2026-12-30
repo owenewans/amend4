@@ -121,7 +121,7 @@ pub const COMMANDS: &[Command] = &[
                 ("commit", false) => {}
                 ("previous", true) => switcher::step(-1),
                 (_, true) => switcher::step(1),
-                (_, false) => Panels::show(Panel::Windows, &focused_output()),
+                (_, false) => switcher::hold(),
             }
 
             ok()
@@ -452,8 +452,10 @@ pub fn help() -> String {
         COMMANDS.iter().map(|command| format!("  {:<44} {}", command.usage, command.does)).collect();
 
     format!(
-        "amend4 starts the shell. With a command it talks to the one that is running.\n\n{}\n  {:<44} {}\n  {:<44} {}",
+        "amend4 starts the shell. With a command it talks to the one that is running.\n\n{}\n  {:<44} {}\n  {:<44} {}\n  {:<44} {}",
         lines.join("\n"),
+        "share",
+        "asks for a monitor or a window and prints it, for a portal",
         "help",
         "this text",
         "--version",

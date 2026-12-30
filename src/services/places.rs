@@ -18,6 +18,8 @@ pub struct Place {
     pub area: Area,
     /// A part of it is past the side of the screen.
     pub cut: bool,
+    /// Another window could be there just as well.
+    pub unsure: bool,
 }
 
 /// The windows on a monitor. `frame` is what it shows and `size` how large it is for widgets.
@@ -94,6 +96,7 @@ fn sway(node: &Value, output: &str, origin: (f32, f32), found: &mut Vec<Place>) 
                 number(&inside["height"]),
             ),
             cut: false,
+            unsure: false,
         });
     }
 
@@ -125,6 +128,7 @@ fn jay(toplevels: &Toplevels, output: &str) -> Vec<Place> {
             title: window.title.clone(),
             area: Area::new(known.at.0 - *x as f32, known.at.1 - *y as f32, known.size.0, known.size.1),
             cut: false,
+            unsure: false,
         })
         .collect()
 }
@@ -160,6 +164,7 @@ fn hyprland(clients: &Value, monitors: &Value, output: &str) -> Vec<Place> {
                 number(&client["size"][1]),
             ),
             cut: false,
+            unsure: false,
         })
         .collect()
 }
@@ -202,6 +207,7 @@ fn niri(windows: &Value, workspaces: &Value, output: &str, frame: &Frame, (width
                 number(&layout["window_size"][1]),
             ),
             cut: false,
+            unsure: false,
         }
     };
 
@@ -262,14 +268,14 @@ fn niri(windows: &Value, workspaces: &Value, output: &str, frame: &Frame, (width
 
         let top = reserved.0 + gap;
 
-        let start = lined_up(frame, frame.width as f32 / width, &offsets, &wide, (top, height - reserved.1 - gap), width, focused);
+        let start = lined_up(frame, frame.width as f32 / width, &offsets, &wide, (top, height - reserved.1 - gap), width, gap, focused);
 
-        if let Some(start) = start {
+        if let Some((start, unsure)) = start {
             for ((_, tiles), offset) in columns.iter().zip(&offsets) {
                 let mut y = top;
 
                 for tile in tiles {
-                    found.push(place(tile.window, start + offset, y));
+                    found.push(Place { unsure, ..place(tile.window, start + offset, y) });
 
                     y += tile.size.1 + gap;
                 }
@@ -282,8 +288,19 @@ fn niri(windows: &Value, workspaces: &Value, output: &str, frame: &Frame, (width
     found
 }
 
-/// Where the focused column begins: the place at which the sides of all columns fall on edges.
-fn lined_up(frame: &Frame, scale: f32, offsets: &[f32], wide: &[f32], (top, bottom): (f32, f32), width: f32, focused: usize) -> Option<f32> {
+/// Where the focused column begins: the place at which the sides of all columns fall on edges. Also
+/// says whether there is another place that is as good.
+#[allow(clippy::too_many_arguments)]
+fn lined_up(
+    frame: &Frame,
+    scale: f32,
+    offsets: &[f32],
+    wide: &[f32],
+    (top, bottom): (f32, f32),
+    width: f32,
+    gap: f32,
+    focused: usize,
+) -> Option<(f32, bool)> {
     let rows: Vec<usize> = ((top * scale) as usize..(bottom * scale) as usize).step_by(7).filter(|row| *row < frame.height).collect();
 
     if rows.is_empty() {
@@ -314,21 +331,43 @@ fn lined_up(frame: &Frame, scale: f32, offsets: &[f32], wide: &[f32], (top, bott
         (at > 0.0 && (at as usize) < frame.width).then(|| edges[at as usize])
     };
 
+    // of columns that are equally wide any could be the focused one. That has a ring around it, so
+    // there is one more edge close by on both sides
+    let ringed = |start: f32| {
+        const SEEN: f32 = 0.6;
+
+        let near = 1..=((gap * scale / 2.0) as usize).max(2);
+
+        let (left, right) = ((start * scale).round() as usize, ((start + wide[focused]) * scale).round() as usize);
+
+        let before = near.clone().filter_map(|step| edges.get(left.checked_sub(step)?)).any(|edge| *edge > SEEN);
+        let after = near.filter_map(|step| edges.get(right + step)).any(|edge| *edge > SEEN);
+
+        before && after
+    };
+
     // an edge where a side should be speaks for a place, a side without one against it. Counted
     // together, so of two places that both fit the one that explains more windows is taken
     let score = |start: f32| {
         let sides = offsets.iter().zip(wide).flat_map(|(offset, wide)| [start + offset, start + offset + wide]);
 
-        sides.filter_map(edge).map(|edge| edge - 0.35).sum::<f32>()
+        let sides = sides.filter_map(edge).map(|edge| edge - 0.35).sum::<f32>();
+
+        sides + if ringed(start) { 1.0 } else { 0.0 }
     };
 
     let last = (width - wide[focused]).max(0.0);
 
     let steps = (last * scale) as usize;
 
-    let best = (0..=steps).map(|step| step as f32 / scale).map(|start| (start, score(start))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let scores: Vec<(f32, f32)> = (0..=steps).map(|step| step as f32 / scale).map(|start| (start, score(start))).collect();
 
-    (best.1 > 0.0).then_some(best.0)
+    let (start, most) = scores.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1))?;
+
+    // the places right beside it are the same one
+    let close = scores.iter().any(|(other, score)| (other - start).abs() > 24.0 && *score > most - 0.5);
+
+    (most > 0.0).then_some((start, close))
 }
 
 #[cfg(test)]
@@ -390,6 +429,29 @@ mod tests {
         let found = niri(&windows, &workspaces, "A", &frame, (400.0, 200.0), (20.0, 0.0));
 
         assert_eq!(found.iter().find(|place| place.id == "2").unwrap().area.x, 160.0);
+
+        // three of them, and two on the screen: the one in front can be on either side
+        let windows = json!([window(1, 1, 120.0), window(2, 2, 120.0), window(3, 3, 120.0)]);
+
+        let found = niri(&windows, &workspaces, "A", &frame, (400.0, 200.0), (20.0, 0.0));
+
+        assert!(found.iter().all(|place| place.unsure));
+
+        // until a ring around it tells
+        for (from, to) in [(26, 30), (150, 154)] {
+            for y in 26..194 {
+                for x in from..to {
+                    let at = (y * width + x) * 3;
+
+                    frame.pixels[at..at + 3].fill(230);
+                }
+            }
+        }
+
+        let found = niri(&windows, &workspaces, "A", &frame, (400.0, 200.0), (20.0, 0.0));
+
+        assert!(found.iter().all(|place| !place.unsure));
+        assert_eq!(found.iter().find(|place| place.id == "2").unwrap().area.x, 30.0);
 
         // nothing to go by
         let blank = Frame { width, height, pixels: vec![20; width * height * 3] };

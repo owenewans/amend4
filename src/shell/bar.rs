@@ -18,6 +18,7 @@ use super::{arrange, frame};
 use crate::config::{Bar, BarItem, BarStyle, Config, Edge, FrameColor, LayoutSign, Numerals, Settings};
 use crate::i18n::t;
 use crate::services::capture::{self, Recording, Shot};
+use crate::services::casts::Casts;
 use crate::services::clock::Clock;
 use crate::services::held::held;
 use crate::services::layout::{self, Layout};
@@ -857,7 +858,7 @@ fn fitting(c: &Scheme, monitor: &Monitor, parts: [&[BarItem]; 3], width: f32, m:
     let output = monitor.name.as_str();
 
     // nobody should be recorded without seeing it, so then the button is there in any case
-    let recording = Recording::read().active();
+    let recording = Recording::read().active() || !Casts::read().list.is_empty();
     let missing = recording && !parts.iter().any(|items| items.contains(&Record));
 
     let build = |spare: &[BarItem], room: &Room| {
@@ -1632,6 +1633,21 @@ fn record(c: &Scheme, output: &str) -> Segment {
     let recording = Recording::read();
 
     let id = format!("{output} record");
+
+    let casts = !Casts::read().list.is_empty();
+
+    if !recording.active() && casts {
+        let ink = c.on_error_container;
+
+        let mut segment = Segment::new(c, id, icon(icons::SCREEN_SHARE, sign(), ink))
+            .label(t("Stop sharing the screen", "Прекратить показ экрана"))
+            .colored((c.error_container, ink))
+            .press(|_| Casts::stop());
+
+        segment.round = true;
+
+        return segment;
+    }
 
     if !recording.active() {
         return Segment::new(c, id, icon(icons::VIDEOCAM, sign(), c.on_surface))

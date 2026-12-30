@@ -31,6 +31,13 @@ impl Area {
         x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
     }
 
+    /// Whether two of them lie on each other. Windows side by side may share a pixel.
+    pub fn meets(&self, other: &Self) -> bool {
+        let inside = |from: f32, size: f32, start: f32, length: f32| from + size > start + 2.0 && start + length > from + 2.0;
+
+        inside(self.x, self.width, other.x, other.width) && inside(self.y, self.height, other.y, other.height)
+    }
+
     /// The part of it that is on a screen this large.
     pub fn within(&self, width: f32, height: f32) -> Self {
         let (left, top) = (self.x.clamp(0.0, width), self.y.clamp(0.0, height));

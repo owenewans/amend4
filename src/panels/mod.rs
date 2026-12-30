@@ -10,6 +10,7 @@ pub mod note;
 pub mod notifications;
 pub mod power;
 pub mod resources;
+pub mod share;
 pub mod switcher;
 pub mod todo;
 pub mod wallpapers;
@@ -105,6 +106,7 @@ fn draw(c: &Scheme, monitor: &Monitor, panel: Panel) -> (Rectangle, Spot) {
         Panel::Resources => (resources::view(c), Spot::Bar(1.0)),
         Panel::Power => (power::view(c), Spot::Middle),
         Panel::Windows => (switcher::view(c, (width, height)), Spot::Middle),
+        Panel::Share => (share::view(c, (width, height)), Spot::Middle),
         Panel::Wallpapers => (wallpapers::view(c, width, room), Spot::Bar(0.5)),
         Panel::Clipboard => (clipboard::view(c, room.min(height * 0.7)), Spot::High),
         Panel::Todo => (todo::view(c, room), Spot::Bar(1.0)),
@@ -244,6 +246,7 @@ pub fn key(panel: Panel, key: Key) {
     match panel {
         Panel::Launcher => launcher::key(key),
         Panel::Windows => switcher::key(key),
+        Panel::Share => share::key(key),
         Panel::Power => power::key(key),
         Panel::Wallpapers => wallpapers::key(key),
         Panel::Clipboard => clipboard::key(key),

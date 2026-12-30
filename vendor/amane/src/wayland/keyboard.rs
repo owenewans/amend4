@@ -6,7 +6,7 @@ use wayland_client::{
     protocol::{wl_keyboard::WlKeyboard, wl_surface::WlSurface},
 };
 
-use crate::Key;
+use crate::{Held, Key};
 use crate::input::{KeyPress, focus};
 
 use super::WaylandState;
@@ -88,6 +88,23 @@ impl KeyboardHandler for WaylandState {
         _: u32,
     ) {
         self.modifiers = modifiers;
+
+        let Some(surface) = self.keyboard_focus.clone() else {
+            return;
+        };
+
+        let Some(on_held) = self.window(&surface).and_then(|window| window.on_held.clone()) else {
+            return;
+        };
+
+        on_held(Held {
+            shift: modifiers.shift,
+            ctrl: modifiers.ctrl,
+            alt: modifiers.alt,
+            logo: modifiers.logo,
+        });
+
+        self.request_frame_on(&surface);
     }
 }
 
@@ -119,7 +136,7 @@ impl WaylandState {
         // a window only goes on moving through what it shows, anything else is not meant twice
         let moves = matches!(
             press.key,
-            Key::Up | Key::Down | Key::Left | Key::Right | Key::Tab
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Tab | Key::BackTab
         );
 
         if repeated && !moves {
@@ -204,6 +221,7 @@ fn to_key(event: &KeyEvent) -> Key {
         Keysym::Return | Keysym::KP_Enter => Key::Enter,
         Keysym::Escape => Key::Escape,
         Keysym::Tab => Key::Tab,
+        Keysym::ISO_Left_Tab => Key::BackTab,
         Keysym::BackSpace => Key::Backspace,
         Keysym::Delete | Keysym::KP_Delete => Key::Delete,
         Keysym::space => Key::Space,

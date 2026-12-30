@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::graphics::{Area, Transform};
-use crate::{Button, Cursor, Key, Point, Scroll};
+use crate::{Button, Cursor, Held, Key, Point, Scroll};
 
 /*
  * shared, so the hit areas kept after a redraw
@@ -12,6 +12,8 @@ pub type ClickHandler = Rc<dyn Fn(Button)>;
 pub type HoverHandler = Rc<dyn Fn(bool)>;
 pub type ScrollHandler = Rc<dyn Fn(Scroll)>;
 pub type KeyHandler = Rc<dyn Fn(Key)>;
+
+pub type HeldHandler = Rc<dyn Fn(Held)>;
 pub type PointHandler = Rc<dyn Fn(Point)>;
 pub type ReleaseHandler = Rc<dyn Fn()>;
 pub type DropHandler = Rc<dyn Fn(Vec<PathBuf>)>;

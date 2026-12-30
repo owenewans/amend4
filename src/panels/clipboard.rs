@@ -773,7 +773,7 @@ pub fn key(key: Key) {
 
     shown.selected = match key {
         Key::Down | Key::Tab => (shown.selected + 1).min(last),
-        Key::Up => shown.selected.min(last).saturating_sub(1),
+        Key::Up | Key::BackTab => shown.selected.min(last).saturating_sub(1),
         _ => return,
     };
 

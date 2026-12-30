@@ -61,7 +61,7 @@ pub fn take_asked() -> Option<Exchange> {
 // returns whether a text input took the key
 pub fn send(press: KeyPress) -> bool {
     // a text input has no use for these, so they go on to the window's on_key
-    if matches!(press.key, Key::Up | Key::Down | Key::Tab) {
+    if matches!(press.key, Key::Up | Key::Down | Key::Tab | Key::BackTab) {
         return false;
     }
 

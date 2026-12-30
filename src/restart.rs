@@ -29,7 +29,7 @@ pub fn lock_is_drawn() {
 }
 
 /// The program as it is on the disk now, which after an update is a newer one.
-fn program() -> PathBuf {
+pub fn program() -> PathBuf {
     let path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("amend4"));
 
     let name = path.to_string_lossy();
