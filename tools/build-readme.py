@@ -9,7 +9,7 @@ from pathlib import Path
 LISTS = {
     "": (
         "To do",
-        ["Everything here in main", "Builds uploaded to GitHub"],
+        ["Everything here in main"],
         "Done",
         [
             "Root password asked by the shell",
@@ -17,12 +17,12 @@ LISTS = {
             "Dolphin and Prism in theme colors",
             "Flat app icons",
             "Default apps in the settings",
-            "Updates from any branch",
+            "Updates from any branch", "Builds uploaded to GitHub",
         ],
     ),
     "-ru": (
         "В планах",
-        ["Всё это в main", "Загрузка билдов на GitHub"],
+        ["Всё это в main"],
         "Готово",
         [
             "Пароль root спрашивает shell",
@@ -30,7 +30,7 @@ LISTS = {
             "Dolphin и Prism в цветах темы",
             "Плоские иконки программ",
             "Программы по умолчанию",
-            "Обновления из любой ветки",
+            "Обновления из любой ветки", "Загрузка билдов на GitHub",
         ],
     ),
 }

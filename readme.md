@@ -1,6 +1,6 @@
 <p><picture>
   <source media="(max-width: 600px)" srcset="docs/images/todo-narrow.svg">
-  <img src="docs/images/todo.svg" alt="To do: Everything here in main, Builds uploaded to GitHub. Done: Root password asked by the shell, Passwords from KeePassXC, Dolphin and Prism in theme colors, Flat app icons, Default apps in the settings, Updates from any branch" width="100%">
+  <img src="docs/images/todo.svg" alt="To do: Everything here in main. Done: Root password asked by the shell, Passwords from KeePassXC, Dolphin and Prism in theme colors, Flat app icons, Default apps in the settings, Updates from any branch, Builds uploaded to GitHub" width="100%">
 </picture></p>
 
 <p align="center"><a href="readme.ru.md"><img src="docs/images/nav-russian.svg" alt="На русском"></a></p>

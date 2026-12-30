@@ -1,6 +1,6 @@
 <p><picture>
   <source media="(max-width: 600px)" srcset="docs/images/todo-narrow-ru.svg">
-  <img src="docs/images/todo-ru.svg" alt="В планах: Всё это в main, Загрузка билдов на GitHub. Готово: Пароль root спрашивает shell, Пароли из KeePassXC, Dolphin и Prism в цветах темы, Плоские иконки программ, Программы по умолчанию, Обновления из любой ветки" width="100%">
+  <img src="docs/images/todo-ru.svg" alt="В планах: Всё это в main. Готово: Пароль root спрашивает shell, Пароли из KeePassXC, Dolphin и Prism в цветах темы, Плоские иконки программ, Программы по умолчанию, Обновления из любой ветки, Загрузка билдов на GitHub" width="100%">
 </picture></p>
 
 <p align="center"><a href="readme.md"><img src="docs/images/nav-english.svg" alt="In English"></a></p>
