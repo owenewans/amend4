@@ -26,7 +26,7 @@ const ROOM: u32 = 256;
 const SIGN: f32 = 0.6;
 
 /// Goes up when icons are redrawn in another way, so that the old ones are left behind.
-const KIND: u32 = 3;
+const KIND: u32 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Way {
@@ -144,10 +144,60 @@ fn make(wanted: &Wanted) -> Option<PathBuf> {
     Some(target)
 }
 
+enum Known {
+    Whole,
+    Drawn(&'static str),
+}
+
+const DOLPHIN: Known = Known::Drawn(include_str!("../../assets/signs/dolphin.svg"));
+const VIM: Known = Known::Drawn(include_str!("../../assets/signs/vim.svg"));
+
+const KNOWN: [(&str, Known); 22] = [
+    ("applications-system", Known::Whole),
+    ("btop", Known::Drawn(include_str!("../../assets/signs/btop.svg"))),
+    ("dolphin", DOLPHIN),
+    ("donutbrowser", Known::Drawn(include_str!("../../assets/signs/donutbrowser.svg"))),
+    ("gvim", VIM),
+    ("gwenview", Known::Drawn(include_str!("../../assets/signs/gwenview.svg"))),
+    ("hwloc", Known::Drawn(include_str!("../../assets/signs/hwloc.svg"))),
+    ("krita", Known::Drawn(include_str!("../../assets/signs/krita.svg"))),
+    ("org.kde.dolphin", DOLPHIN),
+    ("org.kde.gwenview", Known::Drawn(include_str!("../../assets/signs/gwenview.svg"))),
+    ("org.prismlauncher.prismlauncher", Known::Drawn(include_str!("../../assets/signs/prismlauncher.svg"))),
+    ("org.vinegarhq.sober", Known::Drawn(include_str!("../../assets/signs/sober.svg"))),
+    ("preferences-system-network", Known::Drawn(include_str!("../../assets/signs/network.svg"))),
+    ("prismlauncher", Known::Drawn(include_str!("../../assets/signs/prismlauncher.svg"))),
+    ("qv4l2", Known::Drawn(include_str!("../../assets/signs/qv4l2.svg"))),
+    ("qvidcap", Known::Drawn(include_str!("../../assets/signs/qvidcap.svg"))),
+    ("scrcpy", Known::Drawn(include_str!("../../assets/signs/scrcpy.svg"))),
+    ("org.mozilla.thunderbird", Known::Drawn(include_str!("../../assets/signs/thunderbird.svg"))),
+    ("throne", Known::Drawn(include_str!("../../assets/signs/throne.svg"))),
+    ("thunderbird", Known::Drawn(include_str!("../../assets/signs/thunderbird.svg"))),
+    ("tuxblox", Known::Drawn(include_str!("../../assets/signs/tuxblox.svg"))),
+    ("vim", VIM),
+];
+
+fn known(name: &str) -> Option<&'static Known> {
+    let name = name.to_lowercase();
+
+    KNOWN.iter().find(|(known, _)| *known == name).map(|(_, known)| known)
+}
+
 fn sign(path: &Path) -> Option<Vec<f32>> {
     let shape = |icon: &tiny_skia::Pixmap| icon.pixels().iter().map(|pixel| f32::from(pixel.alpha()) / 255.0).collect::<Vec<_>>();
 
     let is_there = |sign: &Vec<f32>| bounds(sign, ROOM as usize).is_some();
+
+    let name = path.file_stem().and_then(|name| name.to_str()).unwrap_or("");
+
+    let ready = known(name).and_then(|known| match known {
+        Known::Whole => load(path, ROOM),
+        Known::Drawn(drawing) => render(drawing.as_bytes(), ROOM),
+    });
+
+    if let Some(sign) = ready.map(|icon| shape(&icon)).filter(is_there) {
+        return Some(sign);
+    }
 
     if let Some(sign) = symbolic(path).and_then(|path| load(&path, ROOM)).map(|icon| shape(&icon)).filter(is_there) {
         return Some(sign);
@@ -322,8 +372,10 @@ fn on_disc(sign: &[f32], disc: [u8; 3], ink: [u8; 3]) -> Option<tiny_skia::Pixma
 }
 
 fn load(path: &Path, side: u32) -> Option<tiny_skia::Pixmap> {
-    let bytes = fs::read(path).ok()?;
+    render(&fs::read(path).ok()?, side)
+}
 
+fn render(bytes: &[u8], side: u32) -> Option<tiny_skia::Pixmap> {
     let mut icon = tiny_skia::Pixmap::new(side, side)?;
 
     let fit = |width: f32, height: f32| {
@@ -334,13 +386,13 @@ fn load(path: &Path, side: u32) -> Option<tiny_skia::Pixmap> {
     };
 
     if bytes.starts_with(b"\x89PNG") {
-        let source = tiny_skia::Pixmap::decode_png(&bytes).ok()?;
+        let source = tiny_skia::Pixmap::decode_png(bytes).ok()?;
 
         let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
 
         icon.draw_pixmap(0, 0, source.as_ref(), &paint, fit(source.width() as f32, source.height() as f32), None);
     } else {
-        let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
+        let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
 
         let size = tree.size();
 
@@ -473,5 +525,18 @@ mod tests {
         recolor(&mut icon, [10, 0, 0], [200, 100, 100]);
 
         assert_eq!(icon[0].red(), 200);
+    }
+
+    #[test]
+    fn every_known_sign_can_be_drawn() {
+        for (name, known) in &KNOWN {
+            assert_eq!(*name, name.to_lowercase());
+
+            if let Known::Drawn(drawing) = known {
+                let sign: Vec<f32> = render(drawing.as_bytes(), ROOM).unwrap().pixels().iter().map(|pixel| f32::from(pixel.alpha()) / 255.0).collect();
+
+                assert!(bounds(&sign, ROOM as usize).is_some(), "{name}");
+            }
+        }
     }
 }
