@@ -91,6 +91,23 @@ impl Renderer {
             area,
             radius,
             transform: self.transform,
+            erases: false,
+        });
+    }
+
+    // erases as much of what came before as the shader's alpha says
+    pub fn erasing_shader(&mut self, area: Area, shader: &Path, values: &[[f32; 4]]) {
+        if area.width <= 0.0 || area.height <= 0.0 {
+            return;
+        }
+
+        self.commands.push(Command::Shader {
+            shader: shader.to_path_buf(),
+            values: values.to_vec(),
+            area,
+            radius: 0.0.into(),
+            transform: self.transform,
+            erases: true,
         });
     }
 }

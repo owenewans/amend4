@@ -70,6 +70,11 @@ impl Backdrop {
         &self.current.still
     }
 
+    /// The picture as it is made for a monitor.
+    pub fn picture_on(&self, monitor: &str) -> &PathBuf {
+        self.current.on(monitor).map_or(&self.current.still, |(copy, _)| &copy.path)
+    }
+
     /// Whether the picture is what is seen, and not a scene.
     pub fn is_picture(&self) -> bool {
         seen(&self.options)
@@ -442,9 +447,9 @@ fn scene(c: &Scheme, options: &Wallpaper, (width, height): (f32, f32), seconds: 
     Rectangle::new().width(width).height(height).fill(tones(c)[0]).shader(scenery::scenes()).shader_values(values)
 }
 
-/// A scene as it looks in small, standing still.
-pub fn sample(c: &Scheme, kind: Scene, size: (f32, f32)) -> Rectangle {
-    scene(c, &Wallpaper { scene: kind, ..Default::default() }, size, 40.0, 0.0, 1.0)
+/// A scene that stands still, so many seconds after it began.
+pub fn sample(c: &Scheme, kind: Scene, size: (f32, f32), seconds: f32) -> Rectangle {
+    scene(c, &Wallpaper { scene: kind, ..Default::default() }, size, 40.0 + seconds, 0.0, 1.0)
 }
 
 /// How the picture is looked at.
@@ -609,7 +614,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
 /// A picture as blurred as this, in percent. It is stretched back from a small one, which is all
 /// that can be seen of it by then.
-fn softened(picture: Image, blur: u8) -> Image {
+pub fn softened(picture: Image, blur: u8) -> Image {
     /// The most, on a screen as wide as the large thumbnail.
     const MOST: f32 = 56.0;
 
@@ -663,9 +668,9 @@ pub fn behind(monitor: &Monitor) -> LayerWindow {
     let size = (monitor.width as f32, monitor.height as f32);
 
     let copy = if options.scene == Scene::Picture {
-        let path = backdrop.current.on(&monitor.name).map_or(&backdrop.current.still, |(copy, _)| &copy.path);
+        let picture = Image::cover(backdrop.picture_on(&monitor.name));
 
-        Rectangle::new().width(size.0).height(size.1).fill(softened(Image::cover(path), options.blur))
+        Rectangle::new().width(size.0).height(size.1).fill(softened(picture, options.blur))
     } else {
         scene(&c, options, size, 0.0, 0.0, 1.0)
     };

@@ -18,17 +18,26 @@ use std::{io, ptr};
 
 use amane::Lock;
 
+use super::locking;
 use super::notify::Note;
 use crate::i18n::t;
 use crate::ui::icons;
 
 /// Locks the screen, unless nobody could unlock it again.
 pub fn lock() {
-    std::thread::spawn(|| lock_now());
+    std::thread::spawn(|| lock_now(true));
 }
 
-/// The same for what has to wait for it. Whether it is being locked.
-pub fn lock_now() -> bool {
+/// The same for what has to wait for it. Whether it is being locked. Without `moves` it is there at
+/// once, for what does not leave it the time.
+pub fn lock_now(moves: bool) -> bool {
+    if Lock::active() {
+        return true;
+    }
+
+    // taken while `su` starts, as both take a moment
+    let stills = moves.then(|| (locking::take_stills(), Instant::now()));
+
     let text = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
 
     let problem = match find() {
@@ -39,7 +48,7 @@ pub fn lock_now() -> bool {
         }
         Some(su) => match ask(&mut checking(&su, &name()), None) {
             Answer::Asked => {
-                Lock::start();
+                locking::start(stills);
 
                 return true;
             }

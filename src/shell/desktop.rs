@@ -14,7 +14,7 @@ use amane::{
 
 use chrono::Timelike;
 
-use crate::config::{Anchor, ClockLook, Config, LoadStyle, Placement, Settings, WidgetKind, default_widgets, keep};
+use crate::config::{Anchor, ClockFace, ClockLook, Config, LoadStyle, Placement, Settings, WidgetKind, default_widgets, keep};
 use crate::i18n::t;
 use crate::panels::{calendar, media, resources, todo, weather as weather_panel};
 use crate::plugins::scene::{self, Ledge};
@@ -1197,50 +1197,7 @@ fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
 
     let tall = height - if face.date { DATE } else { 0.0 };
 
-    let time = clock.time();
-
-    let two = two_colors(&face.gradient, if accent == c.primary { (c.primary, c.tertiary) } else { (c.primary_container, c.tertiary_container) });
-
-    let digits = |ink: Color| -> Rectangle { match face.look {
-        ClockLook::Font => {
-            let digits = text(time.as_str(), 134.0, if two.is_some() { ink } else { alpha(ink, 0.9) }).font("Amend4 Clock");
-
-            // the digits have a little air of their own, but for a one, whose flag stands out
-            let left = if time.starts_with('1') { 3.0 } else { -5.0 };
-
-            Rectangle::new().width(ui::width_of(&digits)).height(134.0).translate(left, -22.0).child(digits)
-        }
-        ClockLook::Stretch => digits::row("clock", &time, (width, tall), face.weight, ink),
-        ClockLook::Stacked => {
-            let (hours, minutes) = time.split_once(':').unwrap_or((&time, ""));
-
-            const APART: f32 = 16.0;
-
-            let row = (tall - APART) / 2.0;
-
-            let second = if two.is_some() { ink } else { mix(ink, accent, 0.75) };
-
-            Rectangle::new().width(width).height(tall).child(Stack::new(children![
-                digits::row("clock hours", &format!("{hours:0>2}"), (width, row), face.weight, ink),
-                digits::row("clock minutes", minutes, (width, row), face.weight, second).translate(0.0, row + APART),
-            ]))
-        }
-        ClockLook::Hands => {
-            let c = Scheme { primary_container: if two.is_some() { ink } else { c.primary_container }, ..c.clone() };
-
-            hands(&c, &clock, width.min(tall))
-        }
-    } };
-
-    let digits = match two {
-        Some(colors) => {
-            // the digits of the font end a little below their place
-            let below = if face.look == ClockLook::Font { 8.0 } else { 0.0 };
-
-            blended((width, tall + below), colors, face.across, digits)
-        }
-        None => digits(ink),
-    };
+    let digits = dial(c, "clock", &face, (width, tall), (ink, accent), 1.0);
 
     if !face.date {
         return Rectangle::new().width(width).height(height).child(Stack::new(children![digits]));
@@ -1266,6 +1223,75 @@ fn clock(c: &Scheme, area: Area, scale: f32, screen: (f32, f32)) -> Rectangle {
     ]))
 }
 
+/// The height the digits of the font are drawn for.
+pub const FONT: f32 = 106.0;
+
+/// The time in one of its looks, without the date. `id` tells the clocks of different windows apart.
+///
+/// `shrunk` is how small all of it is made afterwards, 1 for not at all.
+pub fn dial(
+    c: &Scheme,
+    id: &str,
+    face: &ClockFace,
+    (width, tall): (f32, f32),
+    (ink, accent): (Color, Color),
+    shrunk: f32,
+) -> Rectangle {
+    let clock = Clock::read();
+
+    let time = clock.time();
+
+    let two = two_colors(&face.gradient, if accent == c.primary { (c.primary, c.tertiary) } else { (c.primary_container, c.tertiary_container) });
+
+    let zoom = tall / FONT;
+
+    let digits = |ink: Color| -> Rectangle { match face.look {
+        ClockLook::Font => {
+            let digits = text(time.as_str(), 134.0 * zoom, if two.is_some() { ink } else { alpha(ink, 0.9) }).font("Amend4 Clock");
+
+            // the digits have a little air of their own, but for a one, whose flag stands out
+            let left = if time.starts_with('1') { 3.0 } else { -5.0 };
+
+            Rectangle::new().width(ui::width_of(&digits)).height(134.0 * zoom).translate(left * zoom, -22.0 * zoom).child(digits)
+        }
+        ClockLook::Stretch => digits::row(id, &time, (width, tall), face.weight, ink),
+        ClockLook::Stacked => {
+            let (hours, minutes) = time.split_once(':').unwrap_or((&time, ""));
+
+            const APART: f32 = 16.0;
+
+            let row = (tall - APART) / 2.0;
+
+            let second = if two.is_some() { ink } else { mix(ink, accent, 0.75) };
+
+            Rectangle::new().width(width).height(tall).child(Stack::new(children![
+                digits::row(&format!("{id} hours"), &format!("{hours:0>2}"), (width, row), face.weight, ink),
+                digits::row(&format!("{id} minutes"), minutes, (width, row), face.weight, second).translate(0.0, row + APART),
+            ]))
+        }
+        ClockLook::Hands => {
+            let c = Scheme { primary_container: if two.is_some() { ink } else { c.primary_container }, ..c.clone() };
+
+            hands(&c, &clock, width.min(tall))
+        }
+    } };
+
+    match two {
+        Some(colors) => {
+            // the digits of the font end a little below their place
+            let below = if face.look == ClockLook::Font { 8.0 * zoom } else { 0.0 };
+
+            blended((width, tall + below), colors, face.across, (1.0 / shrunk).ceil(), digits)
+        }
+        None => digits(ink),
+    }
+}
+
+/// How wide the digits of the font are at this height.
+pub fn dial_width(time: &str, tall: f32) -> f32 {
+    ui::width_of(&text(time, 134.0 * tall / FONT, Color::BLACK).font("Amend4 Clock"))
+}
+
 /// The two colours of a gradient as the settings have them.
 pub fn two_colors(gradient: &str, theme: (Color, Color)) -> Option<(Color, Color)> {
     if gradient == "theme" {
@@ -1279,7 +1305,16 @@ pub fn two_colors(gradient: &str, theme: (Color, Color)) -> Option<(Color, Color
 
 /// Draws something in two colours that run into each other. Letters and lines take one colour
 /// only, so it is drawn in strips that are too narrow to be seen as such.
-fn blended((width, height): (f32, f32), (first, second): (Color, Color), across: bool, draw: impl Fn(Color) -> Rectangle) -> Rectangle {
+///
+/// The strips lie `over` each other a little, at least a pixel of the screen. A line of what is behind
+/// them would shine through otherwise.
+fn blended(
+    (width, height): (f32, f32),
+    (first, second): (Color, Color),
+    across: bool,
+    over: f32,
+    draw: impl Fn(Color) -> Rectangle,
+) -> Rectangle {
     const MOST: f32 = 64.0;
 
     let long = if across { width } else { height };
@@ -1291,8 +1326,7 @@ fn blended((width, height): (f32, f32), (first, second): (Color, Color), across:
     let strips = (0..count as u32).map(|index| {
         let index = index as f32;
 
-        // they lie a little over each other, or a line of what is behind would shine through
-        let (from, to) = (edge(index), (edge(index + 1.0) + 1.0).min(long));
+        let (from, to) = (edge(index), (edge(index + 1.0) + over).min(long));
 
         let ink = mix(first, second, index / (count - 1.0));
 

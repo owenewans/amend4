@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -388,6 +390,97 @@ pub struct ClockFace {
     pub date: bool,
 }
 
+/// What the lock screen stands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LockBack {
+    /// The same as the desktop.
+    #[default]
+    Wallpaper,
+    /// A picture of its own.
+    Picture,
+    Waves,
+    Shapes,
+    Contours,
+}
+
+/// Where things are on the lock screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LockPlace {
+    /// All of it in the middle, below each other.
+    #[default]
+    Middle,
+    /// The clock at the top and the password at the bottom.
+    Edges,
+    /// All of it in the lower left.
+    Corner,
+}
+
+/// What stands for the letters of a password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LockSigns {
+    #[default]
+    Shapes,
+    Dots,
+    /// Nothing, so nobody sees how many there are.
+    Hidden,
+}
+
+/// How the lock screen comes and goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LockMove {
+    /// Opens in the shape that the lock lies on.
+    #[default]
+    Bloom,
+    /// Goes up like a curtain.
+    Curtain,
+    /// Parts in the middle.
+    Doors,
+    Fade,
+    None,
+}
+
+/// The shape the lock lies on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LockForm {
+    #[default]
+    Cookie,
+    Clover,
+    Sun,
+    Circle,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LockScreen {
+    pub back: LockBack,
+    /// The picture of its own.
+    pub picture: String,
+    /// How blurred the picture is, and how much darker, in percent.
+    pub blur: u8,
+    pub dim: u8,
+    pub place: LockPlace,
+    pub clock: ClockFace,
+    /// How large the clock is, in percent of the usual.
+    pub size: u8,
+    pub signs: LockSigns,
+    pub form: LockForm,
+    pub movement: LockMove,
+    pub weather: bool,
+    pub player: bool,
+    pub battery: bool,
+    /// Which programs have sent something since it was locked.
+    pub notifications: bool,
+    /// Sleep, restart and shutdown without the password.
+    pub power: bool,
+    /// Minutes without any input until it locks by itself, 0 for never.
+    pub after: u32,
+}
+
 /// How the level of the volume and the brightness shows up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -434,11 +527,19 @@ pub enum Wall {
     Bottom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Level {
     pub look: LevelLook,
     pub wall: Wall,
+    /// Whether the level is also written beside it.
+    pub number: bool,
+}
+
+impl Default for Level {
+    fn default() -> Self {
+        Self { look: LevelLook::default(), wall: Wall::default(), number: true }
+    }
 }
 
 /// What moves behind the windows.
@@ -699,6 +800,7 @@ pub struct Config {
     pub waves_covered: bool,
     pub load_style: LoadStyle,
     pub clock: ClockFace,
+    pub lock: LockScreen,
     pub level: Level,
     pub launcher: LauncherLook,
     pub launcher_place: LauncherPlace,
@@ -834,6 +936,29 @@ impl Default for ClockFace {
     }
 }
 
+impl Default for LockScreen {
+    fn default() -> Self {
+        Self {
+            back: LockBack::Wallpaper,
+            picture: String::new(),
+            blur: 45,
+            dim: 45,
+            place: LockPlace::Middle,
+            clock: ClockFace::default(),
+            size: 100,
+            signs: LockSigns::Shapes,
+            form: LockForm::Cookie,
+            movement: LockMove::Bloom,
+            weather: true,
+            player: true,
+            battery: true,
+            notifications: true,
+            power: true,
+            after: 0,
+        }
+    }
+}
+
 impl Default for Surface {
     fn default() -> Self {
         Self { opacity: 100, blur: true, gradients: Gradients::Weather, shadows: true }
@@ -912,6 +1037,7 @@ impl Default for Config {
             waves_covered: false,
             load_style: LoadStyle::Rings,
             clock: ClockFace::default(),
+            lock: LockScreen::default(),
             level: Level::default(),
             launcher: LauncherLook::Card,
             launcher_place: LauncherPlace::default(),
@@ -1203,13 +1329,25 @@ fn parse(text: &str, path: &Path) -> Option<Config> {
 }
 
 pub fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+    write_as(path, text, 0o666)
+}
+
+/// The same for what nobody else on this computer should read.
+pub fn write_privately(path: &Path, text: &str) -> std::io::Result<()> {
+    write_as(path, text, 0o600)
+}
+
+fn write_as(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
 
     let temporary = path.with_extension("tmp");
 
-    fs::write(&temporary, text)?;
+    // one that was left behind would keep the mode it has
+    let _ = fs::remove_file(&temporary);
+
+    fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?.write_all(text.as_bytes())?;
 
     fs::rename(&temporary, path)
 }
@@ -1240,6 +1378,17 @@ mod tests {
         let config = parse(r#"{"widgets":[{"kind":"clock","shown":true,"anchor":"top-left","x":1,"y":2}]}"#, Path::new("test"));
 
         assert_eq!(config.unwrap().widgets[0].scale, 1.0);
+    }
+
+    #[test]
+    fn the_lock_screen_keeps_what_is_not_named() {
+        let config = parse(r#"{"lock":{"back":"waves","clock":{"look":"hands"}}}"#, Path::new("test")).unwrap();
+
+        assert_eq!((config.lock.back, config.lock.clock.look), (LockBack::Waves, ClockLook::Hands));
+        assert_eq!(LockScreen { back: LockBack::Wallpaper, clock: ClockFace::default(), ..config.lock }, LockScreen::default());
+
+        // and a file from before it had settings has none of them
+        assert_eq!(parse("{}", Path::new("test")).unwrap().lock, LockScreen::default());
     }
 
     #[test]

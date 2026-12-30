@@ -1,5 +1,7 @@
 //! Settings. Every change shows and is saved at once.
 
+mod locked;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -11,7 +13,7 @@ use amane::{
 use serde_json::json;
 
 use crate::config::{
-    BarStyle, Behind, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, LauncherLook, LayoutSign, LevelLook, LoadStyle, Mode,
+    BarStyle, Behind, ClockFace, ClockLook, Config, Corner, Corners, Edge, FrameColor, Gradients, Language, LauncherLook, LayoutSign, LevelLook, LoadStyle, Mode,
     Numerals, Pace, SCALES, Scene, Settings, Side, Sound, Transition, Wall, Wallpaper, Way, keep, scale, set_scale,
 };
 use crate::fonts::EmojiFont;
@@ -47,6 +49,11 @@ const WIDEST: f32 = 720.0;
 
 const EDGE: f32 = 20.0;
 
+/// The fields for two colours of one's own, and for the picture behind the lock.
+const DESK_GRADIENT: &str = "settings gradient";
+const LOCK_GRADIENT: &str = "settings lock gradient";
+const LOCK_PICTURE: &str = "settings lock picture";
+
 /// The height of a row, and the room at its ends.
 const ROW: f32 = 60.0;
 const PAD: f32 = 16.0;
@@ -61,18 +68,20 @@ pub enum Page {
     Bar,
     Desktop,
     Dock,
+    Lock,
     Notifications,
     Capture,
     Plugins,
     General,
 }
 
-const PAGES: [(Page, &str, &str, &str); 9] = [
+const PAGES: [(Page, &str, &str, &str); 10] = [
     (Page::Style, icons::PALETTE, "Wallpaper and colors", "Обои и цвета"),
     (Page::Surfaces, icons::ANIMATION, "Surfaces and motion", "Поверхности и движение"),
     (Page::Bar, icons::TOOLBAR, "Bar and border", "Панель и обводка"),
     (Page::Desktop, icons::WIDGETS, "Desktop", "Рабочий стол"),
     (Page::Dock, icons::DOCK_TO_BOTTOM, "Dock", "Док"),
+    (Page::Lock, icons::LOCK, "Lock screen", "Экран блокировки"),
     (Page::Notifications, icons::NOTIFICATIONS, "Notifications", "Уведомления"),
     (Page::Capture, icons::SCREENSHOT_REGION, "Screenshots", "Снимки экрана"),
     (Page::Plugins, icons::EXTENSION, "Plugins", "Плагины"),
@@ -80,7 +89,7 @@ const PAGES: [(Page, &str, &str, &str); 9] = [
 ];
 
 /// Pages that are about the same thing stand together in the list.
-const GROUPS: [usize; 4] = [2, 3, 2, 2];
+const GROUPS: [usize; 4] = [2, 4, 2, 2];
 
 pub struct Shown {
     page: Page,
@@ -121,6 +130,9 @@ pub fn open() {
     let settings = Settings::read();
     let config = &settings.config;
 
+    // the ready-made ones have buttons
+    let own = |colors: &str| if colors.contains('#') { String::from(colors) } else { String::new() };
+
     let fields = [
         ("settings accent", config.theme.accent.clone()),
         ("settings folder", config.wallpaper.folder.clone()),
@@ -129,7 +141,9 @@ pub fn open() {
         ("settings hook", config.theme.hook.clone()),
         ("settings shots", config.capture.folder.clone()),
         ("settings videos", config.capture.videos.clone()),
-        ("settings gradient", Some(&config.clock.gradient).filter(|colors| colors.contains('#')).cloned().unwrap_or_default()),
+        (DESK_GRADIENT, own(&config.clock.gradient)),
+        (LOCK_GRADIENT, own(&config.lock.clock.gradient)),
+        (LOCK_PICTURE, config.lock.picture.clone()),
         ("settings find", String::new()),
     ];
 
@@ -355,6 +369,7 @@ fn page(pen: Pen, page: Page) -> Vec<Section> {
         Page::Bar => bar(pen),
         Page::Desktop => desk(pen),
         Page::Dock => dock(pen),
+        Page::Lock => locked::page(pen),
         Page::Notifications => notifications(pen),
         Page::Capture => capture(pen),
         Page::Plugins => plugged(pen),
@@ -1074,6 +1089,11 @@ fn surfaces(pen: Pen) -> Vec<Section> {
                     level::show();
                 },
             ),
+            pen.toggle("level number", icons::PIN, t("Number", "Число"), config.level.number, |config, on| {
+                config.level.number = on;
+
+                level::show();
+            }),
         ]),
         section(t("Motion", "Движение"), vec![
             pen.toggle("motion", icons::ANIMATION, t("Animations", "Анимации"), config.motion, |config, on| config.motion = on),
@@ -1138,7 +1158,8 @@ fn drawn<T: Copy + PartialEq + std::fmt::Debug + 'static>(
 ) -> Part {
     const APART: f32 = 10.0;
 
-    let across = if pen.width >= 620.0 { most } else { most.div_ceil(2) };
+    // three have room for their names in a narrow window as well, and one of them would be left alone
+    let across = if pen.width >= 620.0 || (most == 3 && pen.width >= 480.0) { most } else { most.div_ceil(2) };
     let width = ((pen.width - PAD * 2.0 - (across - 1) as f32 * APART) / across as f32).floor();
 
     let lines: Items = list
@@ -1424,7 +1445,7 @@ fn scene_drawing(c: &Scheme, scene: Scene, path: &str, width: f32) -> Items {
     let sample = match scene {
         Scene::Picture if path.is_empty() => whole.fill(c.surface_container_high),
         Scene::Picture => whole.fill(Image::cover(scenery::still(&crate::paths::expand(path))).thumbnail(300, 130)),
-        scene => background::sample(c, scene, (width, DRAWING)),
+        scene => background::sample(c, scene, (width, DRAWING), 0.0),
     };
 
     vec![Box::new(sample.radius(14.0))]
@@ -1780,54 +1801,7 @@ fn desk(pen: Pen) -> Vec<Section> {
         |config, style| config.load_style = style,
     ));
 
-    let mut clock = vec![drawn(
-        pen,
-        t("Clock", "Часы"),
-        4,
-        &[
-            (ClockLook::Font, t("Font", "Шрифт")),
-            (ClockLook::Stretch, t("Stretch", "Растяжимые")),
-            (ClockLook::Stacked, t("Stacked", "Столбиком")),
-            (ClockLook::Hands, t("Hands", "Стрелки")),
-        ],
-        config.clock.look,
-        |look, width| clock_drawing(pen.c, look, config.clock.weight, width),
-        desktop::set_clock,
-    )];
-
-    // the font and the hands bring their own
-    if matches!(config.clock.look, ClockLook::Stretch | ClockLook::Stacked) {
-        clock.push(pen.line(
-            icons::LINE_WEIGHT,
-            t("Weight", "Толщина"),
-            stepper(pen.c, "clock weight", u32::from(config.clock.weight), (1, 9), |config, weight| config.clock.weight = weight as u8),
-        ));
-    }
-
-    clock.push(gradients(pen, &config.clock.gradient));
-
-    if !config.clock.gradient.is_empty() {
-        clock.push(pen.line(
-            icons::EDIT,
-            t("Own colors", "Свои цвета"),
-            pen.input("settings gradient", "#ffd166 #ef476f", 190.0, |colors| {
-                if desktop::two_colors(&colors, (Color::BLACK, Color::BLACK)).is_some() {
-                    Settings::change(|config| config.clock.gradient = String::from(colors.trim()));
-                }
-            }),
-        ));
-
-        clock.push(pen.pick(
-            "gradient way",
-            icons::SWAP_VERT,
-            t("Direction", "Направление"),
-            &[(false, t("Down", "Вниз")), (true, t("Across", "Вбок"))],
-            config.clock.across,
-            |config, across| config.clock.across = across,
-        ));
-    }
-
-    clock.push(pen.toggle("clock date", icons::EVENT, t("Date", "Дата"), config.clock.date, |config, on| config.clock.date = on));
+    let clock = dials::<DeskDial>(pen, &config.clock);
 
     let music = vec![
         pen.toggle("cover colors", icons::PALETTE, t("Colors of the cover", "Цвета обложки"), config.cover_colors, |config, on| {
@@ -1846,15 +1820,96 @@ fn desk(pen: Pen) -> Vec<Section> {
     ]
 }
 
+/// A clock with settings of its own.
+trait Dial: 'static {
+    const ID: &'static str;
+    /// The field its own two colours are typed into.
+    const FIELD: &'static str;
+
+    fn face(config: &mut Config) -> &mut ClockFace;
+
+    fn look(look: ClockLook);
+}
+
+/// The clock on the desktop.
+struct DeskDial;
+
+impl Dial for DeskDial {
+    const ID: &'static str = "clock";
+    const FIELD: &'static str = DESK_GRADIENT;
+
+    fn face(config: &mut Config) -> &mut ClockFace {
+        &mut config.clock
+    }
+
+    fn look(look: ClockLook) {
+        desktop::set_clock(look);
+    }
+}
+
+/// How a clock looks.
+fn dials<D: Dial>(pen: Pen, face: &ClockFace) -> Vec<Part> {
+    let mut rows = vec![drawn(
+        pen,
+        t("Clock", "Часы"),
+        4,
+        &[
+            (ClockLook::Font, t("Font", "Шрифт")),
+            (ClockLook::Stretch, t("Stretch", "Растяжимые")),
+            (ClockLook::Stacked, t("Stacked", "Столбиком")),
+            (ClockLook::Hands, t("Hands", "Стрелки")),
+        ],
+        face.look,
+        |look, width| clock_drawing(pen.c, look, face.weight, width),
+        D::look,
+    )];
+
+    // the font and the hands bring their own
+    if matches!(face.look, ClockLook::Stretch | ClockLook::Stacked) {
+        rows.push(pen.line(
+            icons::LINE_WEIGHT,
+            t("Weight", "Толщина"),
+            stepper(pen.c, &format!("{} weight", D::ID), u32::from(face.weight), (1, 9), |config, weight| D::face(config).weight = weight as u8),
+        ));
+    }
+
+    rows.push(gradients::<D>(pen, &face.gradient));
+
+    if !face.gradient.is_empty() {
+        rows.push(pen.line(
+            icons::EDIT,
+            t("Own colors", "Свои цвета"),
+            pen.input(D::FIELD, "#ffd166 #ef476f", 190.0, |colors| {
+                if desktop::two_colors(&colors, (Color::BLACK, Color::BLACK)).is_some() {
+                    Settings::change(|config| D::face(config).gradient = String::from(colors.trim()));
+                }
+            }),
+        ));
+
+        rows.push(pen.pick(
+            &format!("{} gradient way", D::ID),
+            icons::SWAP_VERT,
+            t("Direction", "Направление"),
+            &[(false, t("Down", "Вниз")), (true, t("Across", "Вбок"))],
+            face.across,
+            |config, across| D::face(config).across = across,
+        ));
+    }
+
+    rows.push(pen.toggle(&format!("{} date", D::ID), icons::EVENT, t("Date", "Дата"), face.date, |config, on| D::face(config).date = on));
+
+    rows
+}
+
 /// Pairs of colours for the clock, the first of which is one alone.
-fn gradients(pen: Pen, chosen: &str) -> Part {
+fn gradients<D: Dial>(pen: Pen, chosen: &str) -> Part {
     const READY: [&str; 7] = ["", "theme", "#ffd166 #ef476f", "#ff9a76 #8f5bd6", "#9be7ff #3f6ae0", "#c6f68d #17a398", "#ffffff #8a94a6"];
     const DOT: f32 = 34.0;
 
     let c = pen.c;
 
     let dots = READY.iter().map(|ready| {
-        let id = format!("gradient {ready}");
+        let id = format!("{} gradient {ready}", D::ID);
         let on = *ready == chosen;
 
         let part = glide(format!("{id} on"), if on { 1.0 } else { 0.0 }, QUICK);
@@ -1868,7 +1923,7 @@ fn gradients(pen: Pen, chosen: &str) -> Part {
 
         let ring = Rectangle::new().width(DOT).height(DOT).radius(Full).border(2.0, alpha(c.primary, part)).align_child(Center, Center).child(dot);
 
-        Box::new(tap(ring, &id, move || Settings::change(|config| config.clock.gradient = String::from(*ready)))) as Box<dyn Widget>
+        Box::new(tap(ring, &id, move || Settings::change(|config| D::face(config).gradient = String::from(*ready)))) as Box<dyn Widget>
     });
 
     let row = Row::new(dots.collect()).gap(6.0);

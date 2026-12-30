@@ -107,8 +107,8 @@ pub struct Painter {
     // how many windows show each image
     shown: HashMap<usize, forget::Shown>,
 
-    // custom shaders, compiled once for the kind of texture they are drawn onto
-    shaders: HashMap<(PathBuf, TextureFormat), Shader>,
+    // custom shaders, compiled once for the kind of texture they are drawn onto, and to draw or to erase
+    shaders: HashMap<(PathBuf, TextureFormat, bool), Shader>,
 
     // finished textures waiting to be reused
     spare: Vec<pool::Spare>,

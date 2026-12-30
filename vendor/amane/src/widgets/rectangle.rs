@@ -35,6 +35,9 @@ pub struct Rectangle {
     pub(crate) shader: Option<PathBuf>,
     pub(crate) shader_values: Vec<[f32; 4]>,
 
+    // the shader takes away from what was drawn before it, instead of drawing over it
+    pub(crate) shader_erases: bool,
+
     // what sits inside it, and where
     pub(crate) child: Option<Box<dyn Widget>>,
     pub(crate) padding: Padding,
@@ -80,6 +83,7 @@ impl Rectangle {
             opacity: 1.0,
             shader: None,
             shader_values: Vec::new(),
+            shader_erases: false,
 
             child: None,
             padding: Padding::default(),
@@ -150,6 +154,16 @@ impl Rectangle {
         );
 
         self.shader_values = values;
+
+        self
+    }
+
+    /*
+     * makes the shader a mask: the alpha it returns is how much it erases of what the
+     * rectangle holding this one drew before, its color and round corners do not count
+     */
+    pub fn shader_erases(mut self) -> Self {
+        self.shader_erases = true;
 
         self
     }

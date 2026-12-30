@@ -88,6 +88,16 @@ Wi-Fi, Bluetooth and the volume of every program are in the control center
 
 <p><img src="docs/images/panels.webp" alt="The calendar, the to-do list, the clipboard and the control center" width="100%"></p>
 
+<h3><a name="lock"></a><img src="docs/images/head-lock.svg" alt="A lock that blooms open" width="100%"></h3>
+
+The shape under the lock grows over the screen, and your desktop comes through the middle of it<br>
+Every letter you type becomes a shape of its own
+
+It has its own clock, background and layout, four more ways to open, and can lock by itself when nobody is there<br>
+Pause the music or put the computer to sleep without unlocking
+
+<p><img src="docs/images/lock.webp" alt="A password is typed, the lock opens and its shape grows until only the desktop is left" width="100%"></p>
+
 <h3><a name="screenshots"></a><img src="docs/images/head-screenshots.svg" alt="Screenshots you can draw on" width="100%"></h3>
 
 Pull an area or click a window, then draw on it or hide a part<br>

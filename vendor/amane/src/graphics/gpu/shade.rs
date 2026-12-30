@@ -29,6 +29,16 @@ pub(super) fn read_time(commands: &[Command]) -> bool {
     })
 }
 
+// a shader with what it is given
+#[derive(Clone, Copy)]
+pub(super) struct Program<'a> {
+    pub shader: &'a Path,
+    pub values: &'a [[f32; 4]],
+
+    // its alpha is taken away from the canvas
+    pub erases: bool,
+}
+
 impl Painter {
     /*
      * with rounded corners the shader draws on a canvas of its own, which is
@@ -38,14 +48,13 @@ impl Painter {
     pub(super) fn shade(
         &mut self,
         canvas: &Canvas,
-        shader: &Path,
-        values: &[[f32; 4]],
+        program: Program,
         area: Area,
         radius: Corners,
         transform: Transform,
     ) {
         if radius.largest() <= 0.0 {
-            self.draw_shader(canvas, shader, values, area, transform);
+            self.draw_shader(canvas, program, area, transform);
 
             return;
         }
@@ -56,7 +65,7 @@ impl Painter {
 
         let layer = self.take_canvas(region);
 
-        self.draw_shader(&layer, shader, values, area, transform);
+        self.draw_shader(&layer, program, area, transform);
 
         let clip = device_mask(area, radius, transform);
 
@@ -78,20 +87,21 @@ impl Painter {
     fn draw_shader(
         &mut self,
         layer: &Canvas,
-        shader: &Path,
-        values: &[[f32; 4]],
+        program: Program,
         area: Area,
         transform: Transform,
     ) {
         let mut encoder = self.take_encoder();
 
-        let key = (PathBuf::from(shader), layer.format());
+        let key = (PathBuf::from(program.shader), layer.format(), program.erases);
 
         // compiled the first time a path is drawn, then kept
         let shader = self
             .shaders
             .entry(key)
-            .or_insert_with_key(|(path, format)| Shader::load(&self.device, path, *format));
+            .or_insert_with_key(|(path, format, erases)| {
+                Shader::load(&self.device, path, *format, *erases)
+            });
 
         let time = START.elapsed().as_secs_f32();
 
@@ -112,7 +122,7 @@ impl Painter {
         // the shader always reads every row, so the ones left out are 0
         let mut rows = [[0.0; 4]; VALUE_ROWS];
 
-        for (row, value) in rows.iter_mut().zip(values) {
+        for (row, value) in rows.iter_mut().zip(program.values) {
             *row = *value;
         }
 

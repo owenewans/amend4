@@ -43,7 +43,7 @@ const CHOICES: [Choice; 6] = [
         name: ("Sleep", "Сон"),
         act: || {
             std::thread::spawn(|| {
-                if password::lock_now() {
+                if password::lock_now(false) {
                     // the lock screen has to be there before the picture freezes
                     std::thread::sleep(Duration::from_secs(1));
                 }

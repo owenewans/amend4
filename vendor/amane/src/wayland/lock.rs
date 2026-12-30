@@ -17,11 +17,6 @@ impl WaylandState {
             return;
         };
 
-        // monitors described before the lock is granted get their screens in locked()
-        if !session_lock.is_locked() {
-            return;
-        }
-
         let already_open = self.windows.iter().any(|window| {
             matches!(window.role, Role::Lock(_)) && window.output.as_ref() == Some(&output)
         });
@@ -62,15 +57,32 @@ impl WaylandState {
 
         Lock::reset();
 
+        Lock::set_active(true);
+
         // a compositor without ext-session-lock cannot lock, which must not take the shell down
         let Ok(session_lock) = lock_state.lock(&self.qh) else {
+            Lock::set_active(false);
+
             eprintln!("amane: the compositor does not support ext-session-lock");
 
             return;
         };
 
-        // the lock screens open once the compositor answers that the session is locked
         self.session_lock = Some(session_lock);
+
+        /*
+         * a compositor may wait for the lock screens before it locks, so nobody sees
+         * a monitor without one. niri gives them a second
+         */
+        self.open_locks();
+    }
+
+    fn open_locks(&mut self) {
+        let outputs: Vec<WlOutput> = self.output.outputs().collect();
+
+        for output in outputs {
+            self.open_lock(output);
+        }
     }
 
     // runs on every wake, since that is when a finished pam check shows up
@@ -79,13 +91,16 @@ impl WaylandState {
             return;
         };
 
-        if !Lock::read().unlocked() {
+        // it cannot be ended before the compositor has granted it
+        if !session_lock.is_locked() || !Lock::read().unlocked() {
             return;
         }
 
         session_lock.unlock();
 
         self.session_lock = None;
+
+        Lock::set_active(false);
 
         self.close_lock_screens();
 
@@ -110,11 +125,9 @@ impl WaylandState {
 
 impl SessionLockHandler for WaylandState {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
-        let outputs: Vec<WlOutput> = self.output.outputs().collect();
+        self.open_locks();
 
-        for output in outputs {
-            self.open_lock(output);
-        }
+        self.end_lock_if_unlocked();
     }
 
     // the compositor refused, most likely because another locker already holds the session
@@ -122,6 +135,8 @@ impl SessionLockHandler for WaylandState {
         eprintln!("amane: the compositor refused or ended the session lock");
 
         self.session_lock = None;
+
+        Lock::set_active(false);
 
         self.close_lock_screens();
     }

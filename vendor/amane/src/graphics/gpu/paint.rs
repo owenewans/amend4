@@ -13,6 +13,7 @@ use super::canvas::Canvas;
 use super::convert::bezier;
 use super::flush::Look;
 use super::quads::{Clip, Clips};
+use super::shade::Program;
 
 /*
  * shapes that are apart are still drawn together when that costs at most so many empty
@@ -154,7 +155,16 @@ impl Painter {
                 area,
                 radius,
                 transform,
-            } => self.shade(canvas, shader, values, *area, *radius, *transform),
+                erases,
+            } => {
+                let program = Program {
+                    shader,
+                    values,
+                    erases: *erases,
+                };
+
+                self.shade(canvas, program, *area, *radius, *transform);
+            }
 
             _ => unreachable!("only blurs, cuts and shaders change the canvas"),
         }

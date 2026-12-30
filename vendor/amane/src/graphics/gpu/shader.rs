@@ -10,6 +10,8 @@ use vello::wgpu::{
     ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat, VertexState,
 };
 
+use super::cut::erase_blend;
+
 // amane's vertex half, which also gives wgsl shaders their inputs
 const VERTEX: &str = include_str!("shader.wgsl");
 
@@ -39,7 +41,7 @@ pub struct Shader {
 
 impl Shader {
     // .glsl and .frag files are glsl, anything else is wgsl
-    pub fn load(device: &Device, path: &Path, format: TextureFormat) -> Self {
+    pub fn load(device: &Device, path: &Path, format: TextureFormat, erases: bool) -> Self {
         let source = fs::read_to_string(path).expect("failed to read shader");
 
         let extension = path.extension().and_then(|extension| extension.to_str());
@@ -76,7 +78,7 @@ impl Shader {
             ],
         });
 
-        let pipeline = pipeline(device, &inputs, &vertex, &fragment, format);
+        let pipeline = pipeline(device, &inputs, &vertex, &fragment, format, erases);
 
         Self { pipeline, inputs }
     }
@@ -95,6 +97,7 @@ fn pipeline(
     vertex: &ShaderModule,
     fragment: &ShaderModule,
     format: TextureFormat,
+    erases: bool,
 ) -> RenderPipeline {
     let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
         label: None,
@@ -103,9 +106,15 @@ fn pipeline(
     });
 
     // drawn onto a clear texture, so blending turns the plain color into a premultiplied one
+    let blend = if erases {
+        erase_blend()
+    } else {
+        BlendState::ALPHA_BLENDING
+    };
+
     let target = ColorTargetState {
         format,
-        blend: Some(BlendState::ALPHA_BLENDING),
+        blend: Some(blend),
         write_mask: ColorWrites::ALL,
     };
 

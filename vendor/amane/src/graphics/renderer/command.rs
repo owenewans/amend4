@@ -104,6 +104,9 @@ pub enum Command {
         area: Area,
         radius: Corners,
         transform: Transform,
+
+        // its alpha is taken away from what came before
+        erases: bool,
     },
 
     // blurs what the commands before it drew inside the path, amount is in logical pixels

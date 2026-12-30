@@ -22,7 +22,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 
-use amane::{App, IpcCall, Lock, ipc_socket};
+use amane::{App, IpcCall, ipc_socket};
 
 use config::Settings;
 use plugins::scene;
@@ -141,8 +141,11 @@ fn start() {
     services::movie::serve();
     services::portal::serve();
 
+    services::locking::prepare();
+    services::locking::watch();
+
     if restart::was_locked() {
-        Lock::start();
+        services::locking::start(None);
     }
 
     let app = App::new().font("Amend4 Sans").scale_factor(config::scale()).lock(lock::view);
@@ -174,6 +177,8 @@ fn start() {
         corners::top_right,
         corners::bottom_left,
         corners::bottom_right,
+        // over all of it, as the lock itself was
+        lock::over,
     );
 
     commands::register(app).run();

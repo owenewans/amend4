@@ -161,4 +161,7 @@ pub struct Held {
     pub alt: bool,
 
     pub logo: bool,
+
+    // locked rather than held, so it stays after the key is let go
+    pub caps: bool,
 }

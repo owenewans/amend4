@@ -135,11 +135,17 @@ List the plugins, load them again, or run a command of one of them.
 Open the settings, the tools or the task manager.
 A window that is open already gets the focus.
 .TP
-.B lock
+.BR lock " [" now | try ]
 Lock the screen.
 .BR su (1)
 of the system checks the password.
 Where it cannot, the screen is not locked and a notification says why, since nothing could unlock it again.
+With
+.B now
+the lock does not close over the desktop first but is there at once.
+The command does not wait for it, so whatever puts the computer to sleep after it should wait a second.
+.B try
+only shows what the lock screen looks like, until a key is pressed.
 .TP
 .B restart
 Start the shell again in its place, also to begin using a newly installed version.

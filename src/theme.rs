@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::config::{Mode, Settings, Variant, write_atomically};
 use crate::paths;
-use crate::picture::{COLUMNS, Picture, ROWS};
+use crate::picture::{Picture, brightness_in};
 use crate::services::held::shared;
 
 macro_rules! scheme {
@@ -251,17 +251,7 @@ impl Theme {
     /// How bright the wallpaper is in a part of the screen, given in fractions of it. None
     /// without a wallpaper.
     pub fn brightness_in(&self, x: (f32, f32), y: (f32, f32)) -> Option<f32> {
-        let cell = |at: f32, count: usize| ((at.clamp(0.0, 1.0) * count as f32) as usize).min(count - 1);
-
-        let mut cells = Vec::new();
-
-        for row in cell(y.0, ROWS)..=cell(y.1, ROWS) {
-            for column in cell(x.0, COLUMNS)..=cell(x.1, COLUMNS) {
-                cells.push(*self.brightness.get(row * COLUMNS + column)?);
-            }
-        }
-
-        Some(cells.iter().sum::<f32>() / cells.len() as f32)
+        brightness_in(&self.brightness, x, y)
     }
 }
 

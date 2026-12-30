@@ -3,8 +3,9 @@
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use amane::Lock;
 
 use crate::config::Settings;
 
@@ -17,15 +18,8 @@ const LOCKED: &str = "AMEND4_LOCKED";
 const TIMES: usize = 3;
 const WITHIN: u64 = 60;
 
-/// When the lock screen was drawn last, which it is at least once a minute.
-static LOCK_SEEN: AtomicU64 = AtomicU64::new(0);
-
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
-}
-
-pub fn lock_is_drawn() {
-    LOCK_SEEN.store(now(), Ordering::Relaxed);
 }
 
 /// The program as it is on the disk now, which after an update is a newer one.
@@ -46,10 +40,11 @@ fn replace(broke: &[u64]) -> std::io::Error {
         let times: Vec<String> = broke.iter().map(u64::to_string).collect();
 
         command.env(BROKE, times.join(","));
+    }
 
-        if now().saturating_sub(LOCK_SEEN.load(Ordering::Relaxed)) < 90 {
-            command.env(LOCKED, "1");
-        }
+    // nobody but the one that has locked the session can unlock it, and its end does not
+    if Lock::active() {
+        command.env(LOCKED, "1");
     }
 
     command.exec()
@@ -106,7 +101,7 @@ pub fn on_break_down() {
     }));
 }
 
-/// Whether the one before broke down behind the lock screen.
+/// Whether the one before ended behind the lock screen.
 pub fn was_locked() -> bool {
     std::env::var_os(LOCKED).is_some()
 }

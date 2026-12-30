@@ -8,6 +8,7 @@ use crate::plugins;
 use crate::restart;
 use crate::services::capture::{self, Shot};
 use crate::services::held::held;
+use crate::services::locking::Locking;
 use crate::services::player::Media;
 use crate::services::timers::{Timers, parse};
 use crate::services::todo::{Task, Todo};
@@ -402,12 +403,25 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "lock",
-        usage: "lock",
-        does: "lock the screen",
-        run: |_| {
-            password::lock();
+        usage: "lock [now|try]",
+        does: "lock the screen, without moving anything, or only show what that looks like",
+        run: |words| match words.first().map(String::as_str) {
+            None => {
+                password::lock();
 
-            ok()
+                ok()
+            }
+            Some("now") => {
+                std::thread::spawn(|| password::lock_now(false));
+
+                ok()
+            }
+            Some("try") => {
+                Locking::try_out();
+
+                ok()
+            }
+            Some(other) => format!("usage: lock [now|try], not \"{other}\""),
         },
     },
     Command {

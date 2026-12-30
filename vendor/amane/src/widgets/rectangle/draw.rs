@@ -37,6 +37,11 @@ fn draw_in_place(rectangle: &Rectangle, renderer: &mut Renderer, area: Area) {
         renderer.cut(area, radius, rectangle.opacity);
     }
 
+    // the same for a shader that is a mask
+    if let Some(shader) = rectangle.shader.as_ref().filter(|_| rectangle.shader_erases) {
+        renderer.erasing_shader(area, shader, &rectangle.shader_values);
+    }
+
     // collected apart, so a mask inside this rectangle cuts no further than its edge
     let mut group = renderer.group();
 
@@ -57,7 +62,7 @@ fn paint(rectangle: &Rectangle, renderer: &mut Renderer, area: Area, radius: Cor
         Fill::Mask => {}
     }
 
-    if let Some(shader) = &rectangle.shader {
+    if let Some(shader) = rectangle.shader.as_ref().filter(|_| !rectangle.shader_erases) {
         renderer.shader(area, shader, radius, &rectangle.shader_values);
 
         // the shader's time moves on, so the window keeps drawing new frames
