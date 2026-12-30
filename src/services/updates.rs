@@ -120,7 +120,7 @@ pub fn version() -> String {
     format!("{number} ({} {short}{mark})", own_branch())
 }
 
-fn own_branch() -> &'static str {
+pub fn own_branch() -> &'static str {
     if BRANCH.is_empty() { MAIN } else { BRANCH }
 }
 

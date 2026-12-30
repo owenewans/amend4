@@ -1037,10 +1037,16 @@ fn counted(pen: Pen) -> Vec<Part> {
 
     let agreed = counting.answer.agreed == Some(true);
 
+    let branch = updates::own_branch();
+
+    let is_counted = counting.answer.is_counted(branch);
+
     let detail = match counting.total {
         _ if !agreed => String::new(),
-        Some(total) if counting.answer.counted => format!("{} {total}", t("Counted so far:", "Всего посчитано:")),
-        _ if counting.answer.counted => String::from(t("Counted", "Посчитан")),
+        Some(total) if is_counted => {
+            format!("{} {branch}: {}, {} {}", t("Branch", "Ветка"), total.branch, t("all of them:", "все вместе:"), total.all)
+        }
+        _ if is_counted => String::from(t("Counted", "Посчитан")),
         _ => String::from(t("Not counted yet", "Ещё не посчитан")),
     };
 

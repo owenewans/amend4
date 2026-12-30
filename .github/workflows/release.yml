@@ -67,5 +67,7 @@ jobs:
           chmod 755 ready/amend4
           mv ready/amend4 amend4-x86_64
           sha256sum amend4-x86_64 > amend4-x86_64.sha256
-          echo amend4 > installed
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --latest amend4-x86_64 amend4-x86_64.sha256 installed
+          for branch in $(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin | grep -vx HEAD); do
+            echo amend4 > "installed-$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '.')"
+          done
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --latest amend4-x86_64 amend4-x86_64.sha256 installed-*

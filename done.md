@@ -39,7 +39,7 @@ What the branch `tv.gif` adds to amend4
 - **Download instead of building**<br>The shell takes the ready program and builds only when there is none
 - **Tests before every release**<br>A build that fails them is not uploaded
 - **A welcome**<br>After the first start and after every new release, with a button for what is new
-- **A count of installations**<br>The welcome asks once, and only who agrees downloads one tiny file from GitHub, whose downloads are the count
+- **A count of installations**<br>The welcome asks once, and only who agrees downloads one tiny file from GitHub, whose downloads are the count. Every branch has its own
 - **The version before is kept**<br>It lies in `~/.local/state/amend4/previous`
 - **Branch and commit in the version**<br>`amend4 --version` says what it was built from
 
