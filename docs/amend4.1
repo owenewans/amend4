@@ -478,6 +478,14 @@ A copy of that file is of no use elsewhere, but every program of this user could
 Only one of them can run, so with gnome-keyring nothing is filled in from KeePassXC, and
 .B amend4 passwords
 does not see its entries. Bitwarden and pass work together with both.
+.PP
+Some programs look for a saved login at every start, Zed for one, and KeePassXC then asks for its password each time.
+The switch
+.B KeePassXC
+in the settings, under General, ends that: the shell closes KeePassXC, nothing starts it any more but the user, and a sealed master password is deleted.
+Programs that kept the login there need gnome-keyring instead, or ask for it again.
+While nobody is chosen, no other keyring is started either: a program that looks for one gets a refusal at once, by
+.IR ~/.local/share/dbus\-1/services/org.freedesktop.secrets.service .
 .SH FINGERPRINT
 With the package fprintd and a reader it knows, fingers are added in the settings, on the page of the user.
 A finger then opens the lock screen, and the password works at any time. After five wrong fingers only the password does.

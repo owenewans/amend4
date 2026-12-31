@@ -11,12 +11,13 @@ use super::chooser::{self, Filter, Wish};
 use super::held::shared;
 use super::latch::{self, Latch};
 use super::{find, ini, keepass, quote, root, vaults};
-use crate::config::{write_atomically, write_privately};
+use crate::config::{Settings, write_atomically, write_privately};
 use crate::i18n::t;
 use crate::paths;
 
 const SERVICE: &str = "dbus-1/services/org.freedesktop.secrets.service";
 const MARK: &str = "# written by amend4";
+const SHUT: &str = "# turned off by amend4";
 
 const RULES: [(&str, &[&str]); 3] = [
     ("login", &["-auth      optional     pam_gnome_keyring.so", "-session   optional     pam_gnome_keyring.so auto_start"]),
@@ -225,6 +226,22 @@ pub fn set(wanted: Keeper) {
     });
 }
 
+pub fn use_keepass(on: bool) {
+    let keeper = {
+        let keyring = Keyring::read();
+
+        if keyring.busy {
+            return;
+        }
+
+        keyring.keeper
+    };
+
+    Settings::change(|config| config.polkit.keepass = on);
+
+    if !on && keeper == Keeper::Keepass { set(Keeper::Nobody) } else { vaults::refresh() }
+}
+
 fn hand_over(wanted: Keeper) -> Result<(), String> {
     if wanted != Keeper::Keepass {
         latch::forget();
@@ -245,7 +262,7 @@ fn hand_over(wanted: Keeper) -> Result<(), String> {
                 root::ask(&["keyring", "off"])?;
             }
 
-            if wanted == Keeper::Keepass { turn_on() } else { Ok(()) }
+            if wanted == Keeper::Keepass { turn_on() } else { shut() }
         }
     }
 }
@@ -357,9 +374,13 @@ fn turn_on() -> Result<(), String> {
 }
 
 fn turn_off() -> Result<(), String> {
-    if is_on() {
+    if fs::read_to_string(service()).is_ok_and(|text| [MARK, SHUT].iter().any(|mark| text.starts_with(mark))) {
         fs::remove_file(service()).map_err(|error| error.to_string())?;
+
+        reload_bus();
     }
+
+    let is_gone = !keepass::is_ours() || keepass::leave();
 
     let file = paths::settings("keepassxc/keepassxc.ini");
     let known = fs::read_to_string(&file).unwrap_or_default();
@@ -368,7 +389,23 @@ fn turn_off() -> Result<(), String> {
         write_privately(&file, &ini::with(&known, "FdoSecrets", "Enabled", Some("false"))).map_err(|error| error.to_string())?;
     }
 
+    if is_gone { Ok(()) } else { Err(String::from(t("Close KeePassXC, it still asks", "Закройте KeePassXC, он ещё спрашивает"))) }
+}
+
+fn shut() -> Result<(), String> {
+    if service().exists() {
+        return Ok(());
+    }
+
+    write_atomically(&service(), &refusal()).map_err(|error| error.to_string())?;
+
+    reload_bus();
+
     Ok(())
+}
+
+fn refusal() -> String {
+    format!("{SHUT}\n[D-BUS Service]\nName=org.freedesktop.secrets\nExec=/usr/bin/false\n")
 }
 
 fn enabled(text: &str) -> String {
@@ -456,6 +493,12 @@ mod tests {
 
         assert!(unit.starts_with(MARK));
         assert!(unit.ends_with("gtk3 /usr/bin/keepassxc --minimized '/home/me/My passwords.kdbx'\n"));
+    }
+
+    #[test]
+    fn a_refusal_is_not_taken_for_keepassxc() {
+        assert!(!refusal().starts_with(MARK));
+        assert_eq!(base_of(&refusal()), None);
     }
 
     #[test]

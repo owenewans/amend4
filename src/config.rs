@@ -847,6 +847,7 @@ pub struct Polkit {
     pub fill: bool,
     pub entry: String,
     pub source: Source,
+    pub keepass: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1146,7 +1147,7 @@ impl Default for ThemeConfig {
 
 impl Default for Polkit {
     fn default() -> Self {
-        Self { agent: true, fill: true, entry: String::from("amend4"), source: Source::default() }
+        Self { agent: true, fill: true, entry: String::from("amend4"), source: Source::default(), keepass: true }
     }
 }
 

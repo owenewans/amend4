@@ -71,7 +71,15 @@ pub fn source() -> Source {
     Settings::read().config.polkit.source
 }
 
+pub fn is_off(source: Source) -> bool {
+    source == Source::Keepass && !Settings::read().config.polkit.keepass
+}
+
 pub fn entries(source: Source, aside: &dyn Fn()) -> Result<Vec<Entry>, Trouble> {
+    if is_off(source) {
+        return Err(Trouble::Off);
+    }
+
     let mut entries = match source {
         Source::Keepass => keepass::entries(aside),
         Source::Bitwarden => bitwarden::entries(true, aside),
@@ -101,6 +109,10 @@ pub fn secret_of(entry: &Entry, aside: &dyn Fn()) -> Result<Secret, Trouble> {
 }
 
 pub fn password(source: Source, title: &str, user: &str, wanted: bool, aside: &dyn Fn()) -> Result<String, Trouble> {
+    if is_off(source) {
+        return Err(Trouble::Off);
+    }
+
     match source {
         Source::Keepass => keepass::password(title, user, wanted, aside),
         Source::Bitwarden => {
@@ -215,6 +227,7 @@ fn look() {
     let source = source();
 
     let standing = match source {
+        _ if is_off(source) => Standing::Not(Trouble::Off),
         Source::Keepass => match keepass::standing() {
             keepass::Standing::Open => Standing::Open,
             keepass::Standing::Locked => Standing::Not(Trouble::Locked),

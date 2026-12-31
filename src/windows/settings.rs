@@ -3244,14 +3244,23 @@ fn bitwarden_account(pen: Pen, vault: &Vault) -> Vec<Part> {
 }
 
 fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
-    let mut parts = vec![pen.switched(
-        "polkit agent",
-        icons::LOCK,
-        t("Ask for the root password", "Спрашивать пароль администратора"),
-        Asking::read().trouble,
-        polkit.agent,
-        |on| Settings::change(|config| config.polkit.agent = on),
-    )];
+    let about = if polkit.keepass {
+        t("Programs start it when they look for a saved login", "Программы запускают его, когда ищут сохранённый вход")
+    } else {
+        t("Nobody starts it but you", "Никто, кроме вас, его не запускает")
+    };
+
+    let mut parts = vec![
+        pen.switched("keepass", icons::KEY, "KeePassXC", about, polkit.keepass, keyring::use_keepass),
+        pen.switched(
+            "polkit agent",
+            icons::LOCK,
+            t("Ask for the root password", "Спрашивать пароль администратора"),
+            Asking::read().trouble,
+            polkit.agent,
+            |on| Settings::change(|config| config.polkit.agent = on),
+        ),
+    ];
 
     let keyring = Keyring::read();
 
@@ -3275,11 +3284,16 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
     let vault = Vault::read();
 
     let about = match polkit.source {
+        Source::Keepass if !polkit.keepass => String::from(t("Not chosen", "Не выбран")),
         Source::Keepass if keyring.keeper == Keeper::Login => String::from(t("Does not work together with gnome-keyring", "Не работает вместе с gnome-keyring")),
         source => vault.about(source),
     };
 
-    let sources = [Source::Keepass, Source::Bitwarden, Source::Pass].map(|source| (source, String::from(source.name())));
+    let mut sources = [Source::Keepass, Source::Bitwarden, Source::Pass].map(|source| (source, String::from(source.name()))).to_vec();
+
+    if !polkit.keepass {
+        sources.retain(|(source, _)| *source != Source::Keepass);
+    }
 
     parts.push(pen.detailed(
         icons::PASSWORD,
@@ -3292,11 +3306,15 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
         parts.extend(bitwarden_account(pen, &vault));
     }
 
-    let keepers = [
+    let mut keepers = vec![
         (Keeper::Login, String::from("gnome-keyring")),
         (Keeper::Keepass, String::from("KeePassXC")),
         (Keeper::Nobody, String::from(t("Nowhere", "Нигде"))),
     ];
+
+    if !polkit.keepass {
+        keepers.retain(|(keeper, _)| *keeper != Keeper::Keepass);
+    }
 
     parts.push(pen.detailed(
         icons::VPN_KEY,

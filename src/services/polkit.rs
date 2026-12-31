@@ -183,7 +183,9 @@ impl Request {
     }
 
     fn can_be_filled(&self) -> bool {
-        self.action != KEEPASS || vaults::source() != Source::Keepass
+        let source = vaults::source();
+
+        (self.action != KEEPASS || source != Source::Keepass) && !vaults::is_off(source)
     }
 }
 
