@@ -29,6 +29,7 @@ use crate::services::counting::{self, Counting};
 use crate::services::finger::{self, Adding, Finger};
 use crate::services::held::shared;
 use crate::services::keyring::{self, Keeper, Keyring, State};
+use crate::services::latch;
 use crate::services::looks::{self, Looks};
 use crate::services::memory::{self, Memory};
 use crate::services::notify::Note;
@@ -3011,8 +3012,11 @@ fn opening(pen: Pen) -> Vec<Section> {
 
 const PASSWORDS: [&str; 3] = ["settings old password", "settings new password", "settings same password"];
 
+const MASTER: &str = "settings master password";
+
 thread_local! {
     static TYPED: RefCell<[String; 3]> = RefCell::default();
+    static MASTERED: RefCell<String> = RefCell::default();
 }
 
 fn forget_passwords() {
@@ -3021,6 +3025,12 @@ fn forget_passwords() {
     for field in PASSWORDS {
         TextInput::set_text(field, "");
     }
+}
+
+fn forget_master() {
+    MASTERED.take();
+
+    TextInput::set_text(MASTER, "");
 }
 
 fn send_passwords() {
@@ -3308,6 +3318,28 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
             &about,
             ui::button(pen.c, "keyring base", None, t("Choose", "Выбрать"), Look::Tonal, keyring::choose_base),
         ));
+
+        let latch = keyring.latch;
+
+        if keyring.base.is_some() {
+            let name = t("Open it without the master password", "Открывать без мастер-пароля");
+
+            parts.push(pen.switched("keyring latch", icons::LOCK_OPEN_RIGHT, name, latch.about(), latch.is_on(), |on| {
+                forget_master();
+                latch::set(on);
+            }));
+        }
+
+        if latch.asks() {
+            let input = TextInput::new(MASTER).password().on_change(|text| MASTERED.set(text)).on_submit(|_| {
+                let password = MASTERED.take();
+
+                forget_master();
+                latch::keep(password);
+            });
+
+            parts.push(pen.line(icons::KEY, t("Master password", "Мастер-пароль"), ui::field(pen.c, None, pen.beside(), 40.0, input)));
+        }
     }
 
     if keyring.state == State::Hidden {

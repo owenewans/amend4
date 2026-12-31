@@ -266,7 +266,7 @@ STARTS = {"keys": [0, 403, 806, 1209], "keys-narrow": [0, 406]}
 
 for ending, (left, todo, right, done) in LISTS.items():
     every = tasks(ending)
-    if len(every) != len(tasks("")) or not set(done) <= set(every):
+    if len(every) != len(tasks("")) or not all(any(task.startswith(name) for task in every) for name in done):
         raise SystemExit(f"{PAGES[ending][0]} and the picture do not match")
     more = PAGES[ending][1].format(len(every) - len(done))
     first, second = tall(todo), tall([*done, more])

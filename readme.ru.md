@@ -1,6 +1,6 @@
 <p><a href="done.ru.md"><picture>
   <source media="(max-width: 600px)" srcset="docs/images/todo-narrow-ru.svg">
-  <img src="docs/images/todo-ru.svg" alt="В планах: Всё это в main. Готово: Пароль root спрашивает shell, Пароли из KeePassXC, Плоские иконки программ, Программы по умолчанию, Обновления из любой ветки, Загрузка билдов на GitHub и ещё 38" width="100%">
+  <img src="docs/images/todo-ru.svg" alt="В планах: Всё это в main. Готово: Пароль root спрашивает shell, Пароли из KeePassXC, Плоские иконки программ, Программы по умолчанию, Обновления из любой ветки, Загрузка билдов на GitHub и ещё 42" width="100%">
 </picture></a></p>
 
 <p align="center">

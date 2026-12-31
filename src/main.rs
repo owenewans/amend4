@@ -182,6 +182,7 @@ fn start() {
     services::greet::serve();
     services::finger::serve();
     services::screensaver::serve();
+    services::latch::serve();
     services::looks::serve();
     services::qt::serve();
     services::iconset::serve();

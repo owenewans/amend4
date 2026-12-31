@@ -29,6 +29,7 @@ pub mod ini;
 pub mod kdl;
 pub mod keepass;
 pub mod keyring;
+pub mod latch;
 pub mod layout;
 pub mod locking;
 pub mod looks;

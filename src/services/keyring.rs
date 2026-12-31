@@ -9,6 +9,7 @@ use amane::Service;
 
 use super::chooser::{self, Filter, Wish};
 use super::held::shared;
+use super::latch::{self, Latch};
 use super::{find, ini, keepass, quote, root, vaults};
 use crate::config::{write_atomically, write_privately};
 use crate::i18n::t;
@@ -57,6 +58,7 @@ pub struct Keyring {
     pub state: State,
     pub keeper: Keeper,
     pub base: Option<PathBuf>,
+    pub latch: Latch,
     pub busy: bool,
     pub told: String,
 }
@@ -65,7 +67,7 @@ shared!(Keyring);
 
 impl Service for Keyring {
     fn new() -> Self {
-        Self { keeper: keeper(), ..Self::default() }
+        Self { keeper: keeper(), latch: latch::now(), ..Self::default() }
     }
 
     fn listen() {
@@ -225,6 +227,7 @@ pub fn set(wanted: Keeper) {
 
 fn hand_over(wanted: Keeper) -> Result<(), String> {
     if wanted != Keeper::Keepass {
+        latch::forget();
         turn_off()?;
     }
 
@@ -273,6 +276,10 @@ pub fn choose_base() {
             return;
         };
 
+        if led_base().as_ref() != Some(&base) {
+            latch::forget();
+        }
+
         let done = lead_to(&base);
 
         Keyring::write().told = done.err().unwrap_or_default();
@@ -298,7 +305,7 @@ fn lead_to(base: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn led_base() -> Option<PathBuf> {
+pub fn led_base() -> Option<PathBuf> {
     base_of(&fs::read_to_string(service()).ok()?)
 }
 

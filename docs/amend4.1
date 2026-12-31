@@ -466,6 +466,15 @@ KeePassXC waits 25 seconds for the answer, and the window closes with it.
 A finger works there once it may confirm instead of the root password, see
 .BR FINGERPRINT .
 .PP
+The switch
+.B Open it without the master password
+in the settings, under General, asks for the master password once. From then on the shell opens the database after the login, after the lock screen and when its disk is connected, and one that was locked by hand stays locked.
+The password is sealed by
+.BR systemd\-creds (1)
+for this user on this computer, with its TPM where there is one, in
+.IR ~/.local/state/amend4/keepassxc.sealed .
+A copy of that file is of no use elsewhere, but every program of this user could have it opened here. Turning the switch off deletes it. It takes systemd 256.
+.PP
 Only one of them can run, so with gnome-keyring nothing is filled in from KeePassXC, and
 .B amend4 passwords
 does not see its entries. Bitwarden and pass work together with both.

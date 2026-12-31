@@ -11,7 +11,7 @@ What the branch `tv.gif` adds to amend4
 
 - **Root password asked by the shell**<br>Its own polkit agent, so no other one has to run
 - **Another user in one click**<br>A click on the name takes the next one who may allow it
-- **Passwords from KeePassXC, Bitwarden and pass**<br>The root password is put into the field and never sent by itself. The KeePassXC database locks with the screen and opens again with a finger or your password
+- **Passwords from KeePassXC, Bitwarden and pass**<br>The root password is put into the field and never sent by itself. The KeePassXC database locks with the screen and opens again with a finger, your password or by itself
 - **Password picker**<br>`amend4 passwords` types any entry into the window in front: the name, the password or both
 - **Guard against the wrong window**<br>Nothing is typed when another window has come to the front
 - **Your user in the settings**<br>Name, picture and password are changed there, and the lock screen shows the name and the picture

@@ -144,6 +144,34 @@ pub fn show_base(base: &Path) {
     }
 }
 
+pub fn open_base(base: &Path, password: &str) {
+    if let Some(bus) = BUS.as_ref() {
+        let _ = bus.call_method(Some(WINDOW), "/keepassxc", Some(WINDOW), "openDatabase", &(base.to_string_lossy().as_ref(), password));
+    }
+}
+
+pub fn window() -> Option<String> {
+    owner(BUS.as_ref()?, WINDOW)
+}
+
+pub fn follow_window(changed: impl Fn()) {
+    let changes = || {
+        let rule = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender("org.freedesktop.DBus")?
+            .interface("org.freedesktop.DBus")?
+            .member("NameOwnerChanged")?
+            .add_arg(WINDOW)?
+            .build();
+
+        MessageIterator::for_match_rule(rule, BUS.as_ref().ok_or(zbus::Error::InvalidReply)?, None)
+    };
+
+    if let Ok(changes) = changes() {
+        changes.flatten().for_each(|_| changed());
+    }
+}
+
 pub fn leave() -> bool {
     const TRIES: u32 = 150;
     const STEP: Duration = Duration::from_millis(100);
