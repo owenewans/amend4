@@ -251,7 +251,7 @@ impl Service for Theme {
             let same = last.as_ref().is_some_and(|last: &Recipe| Recipe { widgets: recipe.widgets.clone(), ..last.clone() } == recipe);
 
             if !same {
-                export(&scheme, recipe.mode);
+                export(&scheme, recipe.mode, &in_mode(Mode::Dark));
             }
 
             save_widgets(&widgets);
@@ -549,7 +549,7 @@ fn save(name: &str, text: &str) {
 }
 
 /// Writes the palette for terminals, GTK and scripts. Nothing outside our own folder is touched.
-fn export(scheme: &Scheme, mode: Mode) {
+fn export(scheme: &Scheme, mode: Mode, night: &Scheme) {
     let css: String =
         Scheme::ROLES.iter().zip(scheme.values()).map(|(role, color)| format!("@define-color {role} {};\n", color.hex())).collect();
 
@@ -615,7 +615,7 @@ fn export(scheme: &Scheme, mode: Mode) {
         crate::services::thunderbird::export(scheme, mode);
     }
 
-    crate::services::looks::export(scheme, mode);
+    crate::services::looks::export(scheme, mode, night);
 
     if theme.sync_apps {
         let preference = if mode == Mode::Dark { "prefer-dark" } else { "prefer-light" };

@@ -32,7 +32,7 @@ A theme of the user with the same `<id>` replaces the one that comes with amend4
 - Do not overwrite a settings file of the user. Add a file of your own and one line that includes it, or change single keys.
 - Never print, copy or send what else is in a settings file. Tokens, histories and addresses live there.
 - Do not write into a file while its program is running and saves the file on exit. Name the program in `busy`, and amend4 waits until it is closed.
-- Do not patch, inject into or repack a program. If it only takes colors through a modified client, say that it cannot be themed. Discord, for example, forbids modified clients.
+- Do not patch, inject into or repack a program. If it only takes colors through a modified client, say that it cannot be themed. Discord, for example, forbids modified clients. Steam does too, and the look that comes with amend4 is the only exception, made in `src/services/steam.rs` at the wish of the project: it is off, and warns. Do not take it as an example.
 - Do not switch off a check of a program, like signatures of extensions, for the sake of colors.
 - Do not download themes or scripts from somewhere to put them into a look.
 - `after` only tells a program to read its settings again. No installs, no root, no network.
@@ -118,6 +118,7 @@ If the program knows light and dark themes, say which one this is with `@mode@` 
 | `icon` | the name of an icon, usually the id of the desktop file |
 | `about` | one short sentence in `en` and `ru`, only if the user has to know or do something |
 | `hidden` | `true` for a look that is not reliable: only the search of the settings finds it, and it warns twice |
+| `warns` | `title`, `text` and `change`, each in `en` and `ru`: the look stays off until the user has read them in two windows |
 | `programs` | commands, paths or Flatpak ids. The look is offered if one of them is there. An empty list means always |
 | `homes` | folders the paths of the look start from. `$CONFIG`, `$DATA`, `$DOCUMENTS`, `$THEME` (the exported palette of amend4) or `~`, and `*` for each folder there, like the profiles of a browser |
 | `has` | a home only counts if this file is in it |
@@ -155,6 +156,7 @@ Take the first that works:
 | Qt without one | nothing to do, the switch for Qt 6 apps brings the colors, at most a key that chooses the plain style | `keepassxc` |
 | KDE | a color scheme `.colors`, chosen in the settings of the program | `krita` |
 | Firefox and its relatives | `userChrome.css`, `userContent.css` and a line in `user.js` | `firefox` |
+| Flutter | a key that chooses the system color, which it takes from GTK as `theme_selected_bg_color` | `localsend` |
 | Electron and Tauri | only if it has themes of its own: a key in its JSON | `donut`, `zed` |
 | Terminals | sixteen colors, an include or a color scheme by name | `foot`, `wezterm` |
 | Programs in a terminal | names of the sixteen colors first, their own theme only if that is not enough | `btop`, `vim`, `nano` |

@@ -6,7 +6,7 @@ use super::ask::{WIDTH, dialog, inside};
 use super::toasts::is_here;
 use crate::i18n::t;
 use crate::services::held::shared;
-use crate::services::looks::{self, Look as Theming};
+use crate::services::looks::{self, Look as Theming, Warning, Words};
 use crate::theme::{Scheme, Theme};
 use crate::ui::card::{self, Press, Tone};
 use crate::ui::{self, Look, icons, motion};
@@ -19,6 +19,7 @@ struct Asked {
     name: String,
     icon: String,
     about: String,
+    warns: Warning,
     again: bool,
     since: Instant,
 }
@@ -40,6 +41,7 @@ impl Service for Doubt {
 
 pub fn ask(look: &Theming) -> impl Fn() + Clone + use<> {
     let (id, name, icon, about) = (look.id.clone(), look.name.clone(), look.icon.clone(), String::from(look.about.text()));
+    let warns = look.warns.clone();
 
     move || {
         let mut doubt = Doubt::write();
@@ -47,7 +49,7 @@ pub fn ask(look: &Theming) -> impl Fn() + Clone + use<> {
         doubt.shown = motion::animation(260);
         doubt.shown.to(1.0);
 
-        doubt.asked = Some(Asked { id: id.clone(), name: name.clone(), icon: icon.clone(), about: about.clone(), again: false, since: Instant::now() });
+        doubt.asked = Some(Asked { id: id.clone(), name: name.clone(), icon: icon.clone(), about: about.clone(), warns: warns.clone(), again: false, since: Instant::now() });
     }
 }
 
@@ -91,17 +93,22 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 fn content(c: &Scheme, asked: &Asked) -> Column {
     let inside = inside();
 
+    let said = |words: &Words, usual: String| if words.text().is_empty() { usual } else { String::from(words.text()) };
+
     let (title, detail, label, symbol) = if asked.again {
         (
-            t("Turn it on anyway?", "Всё равно включить?"),
-            format!("{} {}", t("The shell will change the settings file of", "Шелл изменит файл настроек программы"), asked.name),
+            String::from(t("Turn it on anyway?", "Всё равно включить?")),
+            said(&asked.warns.change, format!("{} {}", t("The shell will change the settings file of", "Шелл изменит файл настроек программы"), asked.name)),
             t("Turn on", "Включить"),
             icons::CHECK,
         )
     } else {
         (
-            t("Does not work as it should", "Работает не так, как нужно"),
-            String::from(t("Colors and the background may come in part or not at all", "Цвета и фон могут примениться частично или совсем не примениться")),
+            said(&asked.warns.title, String::from(t("Does not work as it should", "Работает не так, как нужно"))),
+            said(
+                &asked.warns.text,
+                String::from(t("Colors and the background may come in part or not at all", "Цвета и фон могут примениться частично или совсем не примениться")),
+            ),
             t("Go on", "Дальше"),
             icons::CHEVRON_RIGHT,
         )
@@ -115,7 +122,7 @@ fn content(c: &Scheme, asked: &Asked) -> Column {
     ];
 
     Column::new(children![
-        card::hero(c, Tone::Error, icons::ERROR, inside, title, &[&detail]),
+        card::hero(c, Tone::Error, icons::ERROR, inside, &title, &[&detail]),
         Rectangle::new().width(inside).height(ui::height_of(&program)).child(ui::rows(vec![program])),
         card::presses(c, inside, buttons),
     ])

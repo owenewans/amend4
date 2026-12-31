@@ -1,0 +1,34 @@
+{
+  "name": "LocalSend",
+  "icon": "localsend",
+  "about": {
+    "en": "Takes the accent from GTK, seen after its restart",
+    "ru": "Берёт цвет из темы GTK, видно после перезапуска"
+  },
+  "programs": [
+    "localsend",
+    "localsend_app",
+    "org.localsend.localsend_app"
+  ],
+  "homes": [
+    "$DATA/org.localsend.localsend_app",
+    "~/.var/app/org.localsend.localsend_app/data/org.localsend.localsend_app"
+  ],
+  "has": "shared_preferences.json",
+  "json": [
+    {
+      "file": "shared_preferences.json",
+      "key": "flutter.ls_color",
+      "value": "system"
+    },
+    {
+      "file": "shared_preferences.json",
+      "key": "flutter.ls_theme",
+      "value": "@mode@"
+    }
+  ],
+  "busy": [
+    "localsend",
+    "localsend_app"
+  ]
+}

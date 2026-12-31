@@ -1047,6 +1047,7 @@ fn programs(pen: Pen, own: Vec<Part>, on: bool, without: &[String], opened: &[St
     let looks = Looks::read();
 
     let is_secret = |look: &looks::Look| look.hidden && !opened.contains(&look.id);
+    let asks_first = |look: &looks::Look| look.asks_first() && !opened.contains(&look.id);
     let list = || looks.list.iter().filter(|look| look.id != looks::GTK && !is_secret(look));
 
     let count = format!("{} {}", t("Programs found:", "Найдено программ:"), list().count());
@@ -1056,6 +1057,12 @@ fn programs(pen: Pen, own: Vec<Part>, on: bool, without: &[String], opened: &[St
     parts.push(pen.switched("programs", icons::STYLE, t("Color other programs too", "Красить и другие программы"), &count, on, looks::switch_all));
 
     for look in list().filter(|_| on) {
+        if asks_first(look) {
+            parts.push(secret(pen, look));
+
+            continue;
+        }
+
         let trouble = looks.broken.iter().find(|(id, _)| *id == look.id).map(|(_, trouble)| trouble.as_str());
 
         let detail = match trouble {

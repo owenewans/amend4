@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::held::shared;
-use super::{find, greet, ini, qt, telegram, zip};
+use super::{find, greet, ini, qt, steam, telegram, zip};
 use crate::config::{Mode, Settings, write_as, write_atomically};
 use crate::i18n::{self, t};
 use crate::paths;
@@ -42,11 +42,13 @@ const READY: &[Ready] = ready! {
     "gtk": "gtk3.css", "gtk4.css";
     "keepassxc": ;
     "krita": "krita.colors";
+    "localsend": ;
     "mpv": "mpv.conf";
     "nano": "nanorc";
     "obs": "obs.ovt";
     "qbittorrent": "config.json", "../qt/qt.qss";
     "qt": "qt.qss";
+    "steam": ;
     "telegram": "telegram.tdesktop-theme";
     "vim": "colors.vim", "plugin.vim";
     "wezterm": "wezterm.toml", "wezterm.lua";
@@ -68,6 +70,7 @@ pub struct Look {
     pub icon: String,
     pub about: Words,
     pub hidden: bool,
+    pub warns: Warning,
     programs: Vec<String>,
     homes: Vec<String>,
     has: String,
@@ -87,6 +90,14 @@ pub struct Look {
 pub struct Words {
     en: String,
     ru: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Warning {
+    pub title: Words,
+    pub text: Words,
+    pub change: Words,
 }
 
 impl Words {
@@ -147,7 +158,7 @@ struct Done {
 
 type Kept = BTreeMap<String, Option<Value>>;
 
-static WORK: Mutex<Option<(Scheme, Mode)>> = Mutex::new(None);
+static WORK: Mutex<Option<(Scheme, Mode, Scheme)>> = Mutex::new(None);
 
 fn all() -> (Vec<Look>, Vec<(String, String)>) {
     let ready = READY.iter().map(|(id, about, files)| {
@@ -206,6 +217,10 @@ fn read(id: &str, about: &str, templates: BTreeMap<String, String>, own: bool) -
 }
 
 impl Look {
+    pub fn asks_first(&self) -> bool {
+        self.hidden || self.warns != Warning::default()
+    }
+
     fn is_here(&self) -> bool {
         let flatpak = |id: &str| paths::flatpaks().iter().any(|folder| folder.join(format!("applications/{id}.desktop")).is_file());
 
@@ -304,6 +319,12 @@ impl Look {
 
         if self.id == telegram::LOOK {
             waits |= self.choose_in_telegram(paint.mode == Mode::Dark, kept)?;
+        }
+
+        if self.id == steam::LOOK {
+            let standing = steam::put_on(&self.places(), &steam_copies(), paint.night, &|| self.is_busy())?;
+
+            (waits, changed) = (waits | standing.waits, changed | standing.changed);
         }
 
         Ok(Done { waits, changed })
@@ -439,18 +460,24 @@ impl Look {
             }
         }
 
-        let waits = self.id == telegram::LOOK && self.put_telegram_back(kept)?;
+        let mut waits = self.id == telegram::LOOK && self.put_telegram_back(kept)?;
+
+        if self.id == steam::LOOK {
+            let standing = steam::take_off(&steam_copies(), &|| self.is_busy())?;
+
+            (waits, changed) = (waits | standing.waits, changed | standing.changed);
+        }
 
         Ok(Done { waits, changed })
     }
 }
 
-pub fn export(scheme: &Scheme, mode: Mode) {
+pub fn export(scheme: &Scheme, mode: Mode, night: &Scheme) {
     if greet::active() {
         return;
     }
 
-    let colors = (*scheme, mode);
+    let colors = (*scheme, mode, *night);
 
     thread::spawn(move || apply(Some(colors)));
 }
@@ -547,20 +574,20 @@ pub fn switch_all(on: bool) {
     Settings::change(move |config| config.theme.programs = on);
 }
 
-fn apply(colors: Option<(Scheme, Mode)>) {
+fn apply(colors: Option<(Scheme, Mode, Scheme)>) {
     let mut known = WORK.lock().unwrap_or_else(PoisonError::into_inner);
 
     if colors.is_some() {
         *known = colors;
     }
 
-    let Some((scheme, mode)) = known.as_ref() else {
+    let Some((scheme, mode, night)) = known.as_ref() else {
         return;
     };
 
     let (gtk, programs, without, opened) = wanted();
 
-    let paint = Paint { scheme, mode: *mode, home: Path::new("") };
+    let paint = Paint { scheme, night, mode: *mode, home: Path::new("") };
 
     let (list, mut broken) = all();
 
@@ -574,7 +601,7 @@ fn apply(colors: Option<(Scheme, Mode)>) {
     let mut here = Vec::new();
 
     for look in list {
-        let is_opened = !look.hidden || opened.contains(&look.id);
+        let is_opened = !look.asks_first() || opened.contains(&look.id);
 
         if !is_opened && look.is_worn() {
             open(&look.id);
@@ -632,6 +659,7 @@ fn is_hollow(text: &str) -> bool {
 #[derive(Clone, Copy)]
 struct Paint<'a> {
     scheme: &'a Scheme,
+    night: &'a Scheme,
     mode: Mode,
     home: &'a Path,
 }
@@ -787,6 +815,10 @@ fn load(file: &Path) -> io::Result<String> {
 
 fn telegram_places() -> (PathBuf, PathBuf, PathBuf) {
     (paths::data("TelegramDesktop/tdata"), documents().join("amend4.tdesktop-theme"), paths::state("theme").join(telegram::LOOK))
+}
+
+fn steam_copies() -> PathBuf {
+    paths::state("theme").join(steam::LOOK)
 }
 
 fn is_picture(name: &str) -> bool {
@@ -1039,7 +1071,7 @@ mod tests {
     fn colors_are_filled_in() {
         let (scheme, _) = crate::theme::of_picture(Path::new("/nowhere"));
 
-        let paint = Paint { scheme: &scheme, mode: Mode::Dark, home: Path::new("/h") };
+        let paint = Paint { scheme: &scheme, night: &scheme, mode: Mode::Dark, home: Path::new("/h") };
 
         let primary = scheme.primary.hex();
 
@@ -1060,7 +1092,7 @@ mod tests {
         let (_, template) = files[0];
 
         for (name, mode, scheme) in crate::theme::every_palette() {
-            let filled = Paint { scheme: &scheme, mode, home: Path::new("/h") }.fill(template);
+            let filled = Paint { scheme: &scheme, night: &scheme, mode, home: Path::new("/h") }.fill(template);
 
             let color = |wanted: &str| {
                 let line = filled.lines().find_map(|line| line.strip_prefix(wanted)?.strip_prefix(": ")).unwrap();
@@ -1090,7 +1122,7 @@ mod tests {
     fn every_ready_look_can_be_read() {
         let (scheme, _) = crate::theme::of_picture(Path::new("/nowhere"));
 
-        let paint = Paint { scheme: &scheme, mode: Mode::Light, home: Path::new("/h") };
+        let paint = Paint { scheme: &scheme, night: &scheme, mode: Mode::Light, home: Path::new("/h") };
 
         for (id, about, files) in READY {
             let templates: BTreeMap<_, _> = files.iter().map(|(name, text)| (String::from(*name), String::from(*text))).collect();
@@ -1142,7 +1174,7 @@ mod tests {
         let look = read("x", &about.to_string(), BTreeMap::from([(String::from("x"), String::from("@primary@"))]), true).unwrap();
 
         let (scheme, _) = crate::theme::of_picture(Path::new("/nowhere"));
-        let paint = Paint { scheme: &scheme, mode: Mode::Dark, home: Path::new("") };
+        let paint = Paint { scheme: &scheme, night: &scheme, mode: Mode::Dark, home: Path::new("") };
 
         let mut kept = Kept::new();
 

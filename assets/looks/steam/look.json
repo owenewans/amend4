@@ -1,0 +1,35 @@
+{
+  "name": "Steam",
+  "icon": "steam",
+  "about": {
+    "en": "The library, the chat and the settings, always dark. The shop keeps its colors",
+    "ru": "Библиотека, чат и настройки, всегда тёмные. Магазин остаётся в своих цветах"
+  },
+  "warns": {
+    "title": {
+      "en": "Steam does not allow this",
+      "ru": "Steam этого не разрешает"
+    },
+    "text": {
+      "en": "Its agreement forbids changing the client. What that can mean for the account is not known",
+      "ru": "Его соглашение запрещает менять клиент. Чем это грозит аккаунту, неизвестно"
+    },
+    "change": {
+      "en": "The shell repaints the style files of Steam and puts the old ones back when you turn it off",
+      "ru": "Шелл перекрасит файлы стилей Steam и вернёт прежние, когда вы это выключите"
+    }
+  },
+  "programs": [
+    "steam",
+    "com.valvesoftware.Steam"
+  ],
+  "homes": [
+    "$DATA/Steam",
+    "~/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+  ],
+  "has": "steamui/library.js",
+  "busy": [
+    "steam",
+    "steamwebhelper"
+  ]
+}

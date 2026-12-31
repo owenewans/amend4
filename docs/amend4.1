@@ -537,6 +537,17 @@ GTK and the programs in the list are off at first, because it changes their sett
 Turning it off, for all or for one of them, takes that out and puts the old values back.
 A program that saves its settings when it ends is changed once it is closed.
 .PP
+LocalSend mixes its palette from the accent of GTK, so it follows only while the GTK theme is on too.
+.PP
+Steam has no themes. Its switch stays off until two warnings were answered, because the agreement of Steam forbids changing the client.
+The shell then repaints the style files in
+.I ~/.local/share/Steam
+in place, one color for another, and keeps the old ones in
+.IR ~/.local/state/amend4/theme/steam ,
+from where they come back when it is turned off.
+This happens while Steam is closed. An update of Steam brings new files, which are painted at the next change of colors or start of the shell.
+The shop and other pages from the network, green and red signs, and pictures keep their colors. In the light mode Steam stays dark.
+.PP
 A theme of your own is a folder in
 .I ~/.config/amend4/looks
 with a

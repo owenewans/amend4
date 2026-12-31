@@ -64,6 +64,7 @@ pub mod socket;
 pub mod sound;
 pub mod stats;
 pub mod strays;
+pub mod steam;
 pub mod telegram;
 pub mod thunderbird;
 pub mod timers;
