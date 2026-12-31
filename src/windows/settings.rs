@@ -3295,6 +3295,21 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
         segmented(pen.c, "keyring", &keepers, keyring.keeper, keyring::set),
     ));
 
+    if keyring.keeper == Keeper::Keepass {
+        let about = match &keyring.base {
+            Some(base) if base.is_file() => base.to_string_lossy().into_owned(),
+            Some(base) => format!("{}: {}", t("Not there, is the disk connected?", "Не найдена, подключён ли диск?"), base.display()),
+            None => String::from(t("Not chosen", "Не выбрана")),
+        };
+
+        parts.push(pen.detailed(
+            icons::FOLDER_OPEN,
+            t("Database of KeePassXC", "База KeePassXC"),
+            &about,
+            ui::button(pen.c, "keyring base", None, t("Choose", "Выбрать"), Look::Tonal, keyring::choose_base),
+        ));
+    }
+
     if keyring.state == State::Hidden {
         let steps = t(
             "Database, Database settings, Secret Service Integration, choose a group there",

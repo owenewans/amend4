@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use amane::Service;
 
+use super::chooser::{self, Filter, Wish};
 use super::held::shared;
 use super::{find, ini, keepass, quote, root, vaults};
 use crate::config::{write_atomically, write_privately};
@@ -55,6 +56,7 @@ pub enum State {
 pub struct Keyring {
     pub state: State,
     pub keeper: Keeper,
+    pub base: Option<PathBuf>,
     pub busy: bool,
     pub told: String,
 }
@@ -159,9 +161,11 @@ pub fn refresh() {
         let keeper = keeper();
         let state = state(keeper);
 
+        let base = led_base();
+
         let mut keyring = Keyring::write();
 
-        (keyring.state, keyring.keeper) = (state, keeper);
+        (keyring.state, keyring.keeper, keyring.base) = (state, keeper, base);
     });
 }
 
@@ -208,7 +212,7 @@ pub fn set(wanted: Keeper) {
 
             keyring.busy = false;
             keyring.told = done.err().unwrap_or_default();
-            (keyring.state, keyring.keeper) = (state, keeper);
+            (keyring.state, keyring.keeper, keyring.base) = (state, keeper, led_base());
         }
 
         vaults::refresh();
@@ -245,12 +249,70 @@ fn hand_over(wanted: Keeper) -> Result<(), String> {
 
 pub fn show() {
     thread::spawn(|| {
-        let base = database().map_or_else(String::new, |file| quote(&file.to_string_lossy()));
+        let base = led_base().or_else(database).map_or_else(String::new, |file| quote(&file.to_string_lossy()));
 
         super::start(&format!("keepassxc {base}"));
 
         watch();
     });
+}
+
+pub fn choose_base() {
+    thread::spawn(|| {
+        let folder = led_base().and_then(|base| base.parent().map(Path::to_path_buf)).filter(|folder| folder.is_dir());
+
+        let wish = Wish {
+            app: String::from("KeePassXC"),
+            title: String::from(t("Database of passwords", "База паролей")),
+            folder,
+            filters: vec![Filter { name: String::from(t("Databases of KeePassXC", "Базы KeePassXC")), rules: vec![(0, String::from("*.kdbx"))] }],
+            ..Wish::default()
+        };
+
+        let Some(base) = chooser::ask(wish, || false).and_then(|answer| answer.paths.into_iter().next()) else {
+            return;
+        };
+
+        let done = lead_to(&base);
+
+        Keyring::write().told = done.err().unwrap_or_default();
+
+        refresh();
+        watch();
+    });
+}
+
+fn lead_to(base: &Path) -> Result<(), String> {
+    let program = find("keepassxc").ok_or_else(|| String::from(t("It takes the package keepassxc", "Нужен пакет keepassxc")))?;
+
+    write_atomically(&service(), &unit(&program, Some(base))).map_err(|error| error.to_string())?;
+
+    reload_bus();
+
+    if keepass::is_running() {
+        keepass::show_base(base);
+    } else {
+        keepass::wake();
+    }
+
+    Ok(())
+}
+
+fn led_base() -> Option<PathBuf> {
+    base_of(&fs::read_to_string(service()).ok()?)
+}
+
+fn base_of(unit: &str) -> Option<PathBuf> {
+    let (_, base) = unit.strip_prefix(MARK)?.lines().find(|line| line.starts_with("Exec="))?.split_once(" --minimized '")?;
+
+    Some(PathBuf::from(base.strip_suffix('\'')?.replace(r"'\''", "'")))
+}
+
+fn reload_bus() {
+    let _ = Command::new("busctl")
+        .args(["--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReloadConfig"])
+        .stdout(Stdio::null())
+        .status();
 }
 
 fn turn_on() -> Result<(), String> {
@@ -264,10 +326,7 @@ fn turn_on() -> Result<(), String> {
     write_privately(&file, &enabled(&known)).map_err(say)?;
     write_atomically(&service(), &unit(&program, database().as_deref())).map_err(say)?;
 
-    let _ = Command::new("busctl")
-        .args(["--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReloadConfig"])
-        .stdout(Stdio::null())
-        .status();
+    reload_bus();
 
     keepass::end_login_keyring();
 
@@ -318,18 +377,20 @@ fn unit(program: &Path, database: Option<&Path>) -> String {
 }
 
 fn database() -> Option<PathBuf> {
-    let known = fs::read_to_string(paths::cache("").parent()?.join("keepassxc/keepassxc.ini")).unwrap_or_default();
+    let places = [paths::stated("keepassxc/keepassxc.ini"), paths::cached("keepassxc/keepassxc.ini")];
 
-    let last = ["LastActiveDatabase", "LastOpenedDatabases", "LastDatabases"]
-        .iter()
-        .filter_map(|key| ini::get(&known, "General", key))
-        .find_map(|value| value.split(", ").map(|path| PathBuf::from(path.trim_matches('"'))).find(|path| path.is_file()));
-
-    last.or_else(|| {
+    places.iter().filter_map(|place| fs::read_to_string(place).ok()).find_map(|known| last_base(&known)).or_else(|| {
         let mut found = bases(&[paths::home(), paths::home().join("Documents")]);
 
         if found.len() == 1 { found.pop() } else { None }
     })
+}
+
+fn last_base(known: &str) -> Option<PathBuf> {
+    ["LastActiveDatabase", "LastOpenedDatabases", "LastDatabases"]
+        .iter()
+        .filter_map(|key| ini::get(known, "General", key))
+        .find_map(|value| value.split(", ").map(|path| PathBuf::from(path.trim_matches('"'))).find(|path| path.is_file()))
 }
 
 fn bases(folders: &[PathBuf]) -> Vec<PathBuf> {
@@ -388,6 +449,36 @@ mod tests {
 
         assert!(unit.starts_with(MARK));
         assert!(unit.ends_with("gtk3 /usr/bin/keepassxc --minimized '/home/me/My passwords.kdbx'\n"));
+    }
+
+    #[test]
+    fn the_chosen_base_is_read_back() {
+        for base in ["/home/me/My passwords.kdbx", "/run/media/me/Новый том/моя база.kdbx", "/home/me/it's mine.kdbx"] {
+            assert_eq!(base_of(&unit(Path::new("/usr/bin/keepassxc"), Some(Path::new(base)))).as_deref(), Some(Path::new(base)));
+        }
+
+        assert_eq!(base_of(&unit(Path::new("/usr/bin/keepassxc"), None)), None);
+        assert_eq!(base_of("[D-BUS Service]\nExec=/usr/bin/keepassxc --minimized '/a.kdbx'\n"), None);
+    }
+
+    #[test]
+    fn the_last_base_comes_first() {
+        let folder = std::env::temp_dir().join(format!("amend4-bases-{}", std::process::id()));
+
+        fs::create_dir_all(&folder).unwrap();
+
+        let (first, second) = (folder.join("Первая.kdbx"), folder.join("Вторая база.kdbx"));
+
+        fs::write(&first, "").unwrap();
+        fs::write(&second, "").unwrap();
+
+        let all = format!("LastDatabases={}, {}", first.display(), second.display());
+
+        assert_eq!(last_base(&format!("[General]\nLastActiveDatabase={}\n{all}\n", second.display())), Some(second));
+        assert_eq!(last_base(&format!("[General]\nLastActiveDatabase=/gone.kdbx\n{all}\n")), Some(first));
+        assert_eq!(last_base("[General]\n"), None);
+
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

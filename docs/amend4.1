@@ -451,6 +451,8 @@ which takes the root password once. It works from the next login on. A login wit
 .PP
 .B KeePassXC
 keeps them in its database: the shell turns on its Secret Service, and the bus starts it when a password is asked for.
+The database is the one that was open last in KeePassXC, another one is chosen in the settings, under General.
+When its disk is not connected at the start, KeePassXC starts without it.
 Which group programs may see is chosen once in KeePassXC, in the settings of the database.
 KeePassXC asks before it gives an entry to a program for the first time.
 When gnome\-keyring holds the passwords at that moment, the shell ends it, and starts KeePassXC again if it was open.

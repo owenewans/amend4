@@ -44,6 +44,10 @@ pub fn cache(name: &str) -> PathBuf {
     base("XDG_CACHE_HOME", ".cache").join(NAME).join(name)
 }
 
+pub fn stated(name: &str) -> PathBuf {
+    base("XDG_STATE_HOME", ".local/state").join(name)
+}
+
 pub fn cached(name: &str) -> PathBuf {
     base("XDG_CACHE_HOME", ".cache").join(name)
 }

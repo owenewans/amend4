@@ -2,7 +2,7 @@ use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
 };
 use wayland_client::{
-    Connection, QueueHandle,
+    Connection, Proxy, QueueHandle,
     protocol::{wl_keyboard::WlKeyboard, wl_surface::WlSurface},
 };
 
@@ -37,7 +37,7 @@ impl KeyboardHandler for WaylandState {
         self.keyboard_focus = None;
 
         // keys stop arriving, so no text input can stay focused
-        focus::clear();
+        focus::leave(surface.id().protocol_id());
 
         self.request_frame_on(surface);
     }

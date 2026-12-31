@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
+use std::path::Path;
 use std::sync::mpsc::channel;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -137,6 +138,12 @@ pub fn is_ours() -> bool {
     Keepass::find().is_ok()
 }
 
+pub fn show_base(base: &Path) {
+    if let Some(bus) = BUS.as_ref() {
+        let _ = bus.call_method(Some(WINDOW), "/keepassxc", Some(WINDOW), "openDatabase", &base.to_string_lossy().as_ref());
+    }
+}
+
 pub fn leave() -> bool {
     const TRIES: u32 = 150;
     const STEP: Duration = Duration::from_millis(100);
@@ -256,7 +263,16 @@ impl Keepass {
 
         aside();
 
-        self.unlock(&self.collections()?)
+        match self.main() {
+            Some(main) => self.unlock(&[main]),
+            None => self.unlock(&self.collections()?),
+        }
+    }
+
+    fn main(&self) -> Option<OwnedObjectPath> {
+        let reply = self.call(PATH, SERVICE, "ReadAlias", &"default").ok()?;
+
+        reply.body().deserialize::<OwnedObjectPath>().ok().filter(|path| path.as_str() != "/")
     }
 
     fn take(&self, item: &OwnedObjectPath, aside: &dyn Fn()) -> Result<String, Trouble> {
