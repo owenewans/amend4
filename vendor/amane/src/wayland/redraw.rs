@@ -37,6 +37,7 @@ impl OpenWindow {
         }
 
         self.on_held = content.on_held();
+        self.on_shortcut = content.on_shortcut();
 
         let (root, on_key) = content.into_parts();
 

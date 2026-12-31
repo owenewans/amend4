@@ -13,6 +13,7 @@ pub mod clock;
 pub mod codes;
 pub mod counting;
 pub mod devices;
+pub mod discord;
 pub mod dolphin;
 pub mod drives;
 pub mod emoji;

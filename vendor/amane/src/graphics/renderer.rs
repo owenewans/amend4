@@ -117,4 +117,26 @@ mod tests {
         assert_eq!(area, Area::new(0.0, 0.0, 200.0, 100.0));
         assert_eq!(transform.map(area.width, area.height), (375.0, 187.5));
     }
+
+    #[test]
+    fn a_small_picture_starts_on_a_whole_pixel() {
+        let picture = std::sync::Arc::new(crate::graphics::image::Picture::new(crate::graphics::image::Bitmap::empty()));
+
+        let drawn = |scale: f32, area: Area| {
+            let mut renderer = Renderer::new(scale);
+
+            renderer.image(area, Corners::default(), picture.clone(), area, (false, false));
+
+            let Some(Command::Image { area, .. }) = renderer.finish().pop() else {
+                panic!("expected a picture");
+            };
+
+            area
+        };
+
+        assert_eq!(drawn(1.0, Area::new(6.5, 3.0, 22.0, 22.0)), Area::new(7.0, 3.0, 22.0, 22.0));
+        assert_eq!(drawn(2.0, Area::new(6.5, 3.25, 22.0, 22.0)), Area::new(6.5, 3.5, 22.0, 22.0));
+        assert_eq!(drawn(1.0, Area::new(6.5, 3.0, 22.4, 22.0)), Area::new(6.5, 3.0, 22.4, 22.0));
+        assert_eq!(drawn(1.0, Area::new(6.5, 3.5, 200.0, 200.0)), Area::new(6.5, 3.5, 200.0, 200.0));
+    }
 }

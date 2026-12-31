@@ -11,6 +11,7 @@ use amane::{Argument, Bus, Service, Value, arguments};
 use crate::paths;
 use crate::services::held::shared;
 
+use super::discord;
 use super::track::hash;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -216,7 +217,13 @@ fn read_item(service: String, path: String, answer: &Value) -> Item {
 
     let icon = |kind: &str| {
         find_icon(&text(&format!("{kind}Name")), &text("IconThemePath"))
-            .or_else(|| save_pixels(answer.get(&format!("{kind}Pixmap"))))
+            .or_else(|| {
+                let (width, height, colors) = largest_pixels(answer.get(&format!("{kind}Pixmap")))?;
+
+                let known = if discord::is_it(answer.get("Id").text()) { discord::sign(width, height, &colors) } else { None };
+
+                known.or_else(|| save_pixels((width, height, colors)))
+            })
     };
 
     let attention = if wants_attention { icon("AttentionIcon") } else { None };
@@ -246,15 +253,17 @@ fn find_icon(name: &str, extra: &str) -> Option<PathBuf> {
     }
 
     if name.starts_with('/') {
-        return Some(PathBuf::from(name)).filter(|path| path.is_file());
+        return Some(PathBuf::from(name)).filter(|path| path.is_file()).map(larger);
     }
 
-    let named = |folder: &Path| ["svg", "png"].map(|kind| folder.join(format!("{name}.{kind}"))).into_iter().find(|path| path.is_file());
+    let file = |folder: &Path, kind: &str| Some(folder.join(format!("{name}.{kind}"))).filter(|path| path.is_file());
+
+    let named = |folder: &Path| file(folder, "svg").or_else(|| file(folder, "png"));
 
     if !extra.is_empty()
         && let Some(found) = named(Path::new(extra)).or_else(|| search(Path::new(extra), &named))
     {
-        return Some(found);
+        return Some(larger(found));
     }
 
     let data = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| String::from("/usr/local/share:/usr/share"));
@@ -263,25 +272,70 @@ fn find_icon(name: &str, extra: &str) -> Option<PathBuf> {
 
     roots.extend(data.split(':').map(|folder| Path::new(folder).join("icons")));
 
-    for root in &roots {
-        for theme in ["Papirus-Dark", "Papirus", "breeze-dark", "Adwaita", "hicolor"] {
-            let theme = root.join(theme);
+    const DRAWN: &[&str] = &["22x22", "24x24", "scalable", "32x32", "48x48", "symbolic", "128x128", "256x256"];
+    const PAINTED: &[&str] = &["128x128", "64x64", "256x256", "512x512", "48x48", "32x32", "24x24", "22x22", "16x16"];
 
-            for size in ["22x22", "24x24", "scalable", "32x32", "48x48", "symbolic", "128x128", "256x256"] {
-                for kind in ["status", "panel", "apps", "devices"] {
-                    if let Some(found) = named(&theme.join(size).join(kind)) {
-                        return Some(found);
+    for (ending, sizes) in [("svg", DRAWN), ("png", PAINTED)] {
+        for root in &roots {
+            for theme in ["Papirus-Dark", "Papirus", "breeze-dark", "Adwaita", "hicolor"] {
+                let theme = root.join(theme);
+
+                for size in sizes {
+                    for kind in ["status", "panel", "apps", "devices"] {
+                        if let Some(found) = file(&theme.join(size).join(kind), ending) {
+                            return Some(found);
+                        }
                     }
                 }
             }
         }
     }
 
-    named(Path::new("/usr/share/pixmaps"))
+    named(Path::new("/usr/share/pixmaps")).map(larger)
+}
+
+fn larger(path: PathBuf) -> PathBuf {
+    const MOST: u32 = 512;
+
+    let is_png = |path: &Path| path.extension().is_some_and(|ending| ending == "png");
+
+    let parts = path.file_stem().and_then(|name| name.to_str()).and_then(|name| {
+        let end = name.rfind(|letter: char| letter.is_ascii_digit())? + 1;
+        let start = name[..end].rfind(|letter: char| !letter.is_ascii_digit()).map_or(0, |last| last + 1);
+
+        let side: u32 = name[start..end].parse().ok()?;
+
+        (16..MOST).contains(&side).then(|| (String::from(&name[..start]), side, String::from(&name[end..])))
+    });
+
+    let (Some((before, side, after)), true, Some(folder)) = (parts, is_png(&path), path.parent()) else {
+        return path;
+    };
+
+    let others = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|other| is_png(other));
+
+    let best = others
+        .filter_map(|other| {
+            let size: u32 = other.file_stem()?.to_str()?.strip_prefix(before.as_str())?.strip_suffix(after.as_str())?.parse().ok()?;
+
+            (side + 1..=MOST).contains(&size).then_some((size, other))
+        })
+        .max_by_key(|(size, _)| *size);
+
+    best.map_or(path, |(_, other)| other)
+}
+
+fn width_of(path: &Path) -> u32 {
+    if path.extension().is_some_and(|ending| ending == "svg") {
+        return u32::MAX;
+    }
+
+    File::open(path).ok().and_then(|file| Some(png::Decoder::new(std::io::BufReader::new(file)).read_info().ok()?.info().width)).unwrap_or(0)
 }
 
 // an icon theme of the program's own is only a few folders deep
 fn search(folder: &Path, named: &impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
+    let mut all = Vec::new();
     let mut folders = vec![(folder.to_path_buf(), 0)];
 
     while let Some((folder, depth)) = folders.pop() {
@@ -289,20 +343,19 @@ fn search(folder: &Path, named: &impl Fn(&Path) -> Option<PathBuf>) -> Option<Pa
             let path = entry.path();
 
             if depth < 4 && path.is_dir() {
-                if let Some(found) = named(&path) {
-                    return Some(found);
-                }
+                all.extend(named(&path));
 
                 folders.push((path, depth + 1));
             }
         }
     }
 
-    None
+    all.into_iter().max_by_key(|path| width_of(path))
 }
 
-/// Turns the largest of the item's raw ARGB pictures into a PNG that can be drawn.
-fn save_pixels(pictures: &Value) -> Option<PathBuf> {
+type Pixels = (u32, u32, Vec<u8>);
+
+fn largest_pixels(pictures: &Value) -> Option<Pixels> {
     let (width, height, pixels) = pictures
         .list()
         .iter()
@@ -319,12 +372,12 @@ fn save_pixels(pictures: &Value) -> Option<PathBuf> {
         })
         .max_by_key(|(width, _, _)| *width)?;
 
-    let mut colors = Vec::with_capacity(pixels.len());
+    let colors = pixels.chunks_exact(4).flat_map(|pixel| [1, 2, 3, 0].map(|channel: usize| pixel[channel].number() as u8)).collect();
 
-    for pixel in pixels.chunks_exact(4) {
-        colors.extend([1, 2, 3, 0].map(|channel: usize| pixel[channel].number() as u8));
-    }
+    Some((width, height, colors))
+}
 
+fn save_pixels((width, height, colors): Pixels) -> Option<PathBuf> {
     // named after its contents, because a changed picture needs a new path to be drawn
     let name = colors.iter().fold(hash(&format!("{width}x{height}")), |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
@@ -429,6 +482,28 @@ mod tests {
         assert_eq!(address("/org/ayatana/item", ":1.5"), pair(":1.5", "/org/ayatana/item"));
         assert_eq!(address("org.app", ":1.5"), pair("org.app", "/StatusNotifierItem"));
         assert_eq!(address(":1.9/Item", ":1.5"), pair(":1.9", "/Item"));
+    }
+
+    #[test]
+    fn a_small_picture_gives_way_to_the_largest_of_its_kind() {
+        let folder = std::env::temp_dir().join(format!("amend4-tray-{}", std::process::id()));
+
+        std::fs::create_dir_all(&folder).unwrap();
+
+        for name in ["logo-32.png", "logo-32-white.png", "logo-128-white.png", "logo-512-white.png", "logo-1024-white.png", "logo-256.png", "tray4.png", "tray64.png"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+
+        let found = |name: &str| larger(folder.join(name)).file_name().unwrap().to_string_lossy().into_owned();
+
+        assert_eq!(found("logo-32-white.png"), "logo-512-white.png");
+        assert_eq!(found("logo-32.png"), "logo-256.png");
+        assert_eq!(found("logo-512-white.png"), "logo-512-white.png");
+        assert_eq!(found("tray4.png"), "tray4.png");
+        assert_eq!(found("logo-32.svg"), "logo-32.svg");
+        assert_eq!(found("logo.png"), "logo.png");
+
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

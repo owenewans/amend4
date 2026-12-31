@@ -21,9 +21,15 @@ enum Known {
 const DOLPHIN: Known = Known::Drawn(include_str!("../../../assets/signs/dolphin.svg"));
 const VIM: Known = Known::Drawn(include_str!("../../../assets/signs/vim.svg"));
 
-const KNOWN: [(&str, Known); 27] = [
+const KNOWN: [(&str, Known); 33] = [
     ("applications-system", Known::Whole),
     ("btop", Known::Drawn(include_str!("../../../assets/signs/btop.svg"))),
+    ("discord", Known::Drawn(include_str!("../../../assets/signs/discord.svg"))),
+    ("discord-call", Known::Drawn(include_str!("../../../assets/signs/discord-call.svg"))),
+    ("discord-deafened", Known::Drawn(include_str!("../../../assets/signs/discord-deafened.svg"))),
+    ("discord-muted", Known::Drawn(include_str!("../../../assets/signs/discord-muted.svg"))),
+    ("discord-speaking", Known::Drawn(include_str!("../../../assets/signs/discord-speaking.svg"))),
+    ("discord-unread", Known::Drawn(include_str!("../../../assets/signs/discord-unread.svg"))),
     ("dolphin", DOLPHIN),
     ("donutbrowser", Known::Drawn(include_str!("../../../assets/signs/donutbrowser.svg"))),
     ("gtk", Known::Drawn(include_str!("../../../assets/signs/gtk.svg"))),

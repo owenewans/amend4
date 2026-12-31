@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use crate::input::{HeldHandler, KeyHandler};
+use crate::input::{HeldHandler, KeyHandler, ShortcutHandler};
 use crate::{Full, Held, Key, Widget};
 
 pub struct LayerWindow {
@@ -28,6 +28,8 @@ pub struct LayerWindow {
     pub(crate) on_key: Option<KeyHandler>,
 
     pub(crate) on_held: Option<HeldHandler>,
+
+    pub(crate) on_shortcut: Option<ShortcutHandler>,
 }
 
 pub struct LayerWindowNeedsWidth;
@@ -211,6 +213,12 @@ impl LayerWindow {
         self
     }
 
+    pub fn on_shortcut(mut self, handler: impl Fn(char) + 'static) -> Self {
+        self.on_shortcut = Some(Rc::new(handler));
+
+        self
+    }
+
     pub fn child(mut self, child: impl Widget + 'static) -> Self {
         self.root = Some(Box::new(child));
 
@@ -252,6 +260,8 @@ impl LayerWindowNeedsHeight {
             on_key: None,
 
             on_held: None,
+
+            on_shortcut: None,
         }
     }
 }

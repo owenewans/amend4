@@ -148,11 +148,11 @@ impl WaylandState {
             return;
         };
 
-        let Some(on_key) = &window.on_key else {
-            return;
-        };
-
-        on_key(press.key);
+        match (press.shortcut, &window.on_shortcut, &window.on_key) {
+            (Some(letter), Some(on_shortcut), _) => on_shortcut(letter),
+            (_, _, Some(on_key)) => on_key(press.key),
+            _ => return,
+        }
 
         // a service the handler changed wakes its own readers, this window redraws for the rest
         self.request_frame_on(&surface);

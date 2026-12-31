@@ -25,7 +25,7 @@ pub fn set_on(on: bool) {
 }
 
 /// Goes up when icons are redrawn in another way, so that the old ones are left behind.
-const KIND: u32 = 5;
+const KIND: u32 = 6;
 
 #[derive(Clone)]
 enum State {
@@ -55,7 +55,7 @@ fn tone(color: Color) -> Tone {
 }
 
 pub fn boxed(size: f32, picture: &Path) -> Rectangle {
-    let detail = (size * 2.0).max(48.0) as u32;
+    let detail = (size * 2.0).round() as u32;
 
     Rectangle::new().width(size).height(size).fill(Image::contain(picture.to_path_buf()).thumbnail(detail, detail))
 }

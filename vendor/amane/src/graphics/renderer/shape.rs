@@ -73,6 +73,8 @@ impl Renderer {
             return;
         }
 
+        let (area, placement) = self.on_whole_pixels(area, placement);
+
         // a flipped side is drawn from its other end backwards
         let along = |start: f32, long: f32, pixels: u32, flipped: bool| {
             let scale = long / pixels as f32;
@@ -108,6 +110,30 @@ impl Renderer {
             radius,
             clip_transform: self.transform,
         });
+    }
+
+    fn on_whole_pixels(&self, area: Area, placement: Area) -> (Area, Area) {
+        const SMALL: f32 = 64.0;
+
+        let Some(scale) = self.transform.even_scale() else {
+            return (area, placement);
+        };
+
+        let off = |start: f32, long: f32| {
+            let pixels = long * scale;
+
+            let is_whole = pixels <= SMALL && (pixels - pixels.round()).abs() < 0.02;
+
+            if is_whole { (start.round() - start) / scale } else { 0.0 }
+        };
+
+        let (x, y) = self.transform.map(placement.x, placement.y);
+
+        let (right, down) = (off(x, placement.width), off(y, placement.height));
+
+        let moved = |area: Area| Area::new(area.x + right, area.y + down, area.width, area.height);
+
+        (moved(area), moved(placement))
     }
 
     // the path is in the area's own coordinates, with 0,0 at its top left corner

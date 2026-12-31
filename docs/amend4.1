@@ -42,6 +42,13 @@ actions of the shell,
 the web,
 .B $
 a command to run.
+The same is reached by a name:
+.BR @apps ", " @shell ", " @emoji ", " @files ", " @browser ", " @clipboard ", " @actions ", " @calc " and " @todo ,
+with a space after it, as in
+.BR "@shell htop" .
+A lone
+.B @
+lists them, Tab or Enter takes the chosen one, and the names work in Russian and in the wrong keyboard layout too.
 .TP
 .BR control " [" wifi | bluetooth | sound ]
 Open the control center, on one of their pages when it is named.
@@ -79,7 +86,7 @@ also pauses.
 .BR screenshot " [" region | screen | edit | code ]
 Freeze the screen and choose what to take: pull an area, or click a window.
 The area can be moved and drawn on, then copied, saved, read as a QR code, or recorded.
-Return copies it, the arrow keys move it and Escape goes back.
+Return or Ctrl+C copies it, the arrow keys move it and Escape goes back.
 .B screen
 takes the whole screen right away.
 .B edit

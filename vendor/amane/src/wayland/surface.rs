@@ -12,7 +12,7 @@ use wayland_client::{
 };
 
 use crate::graphics::Gpu;
-use crate::input::{HeldHandler, KeyHandler, Pointer};
+use crate::input::{HeldHandler, KeyHandler, Pointer, ShortcutHandler};
 use crate::scale::ScaleFactor;
 use crate::{InputArea, LayerWindow, Monitor, Widget, Window};
 
@@ -57,6 +57,7 @@ pub struct OpenWindow {
     pub pointer: Pointer,
     pub on_key: Option<KeyHandler>,
     pub on_held: Option<HeldHandler>,
+    pub on_shortcut: Option<ShortcutHandler>,
 
     // the gpu draws into the surface, so it has to go first when both are dropped
     pub gpu: Gpu,
@@ -205,6 +206,13 @@ impl Content {
     pub fn on_held(&self) -> Option<HeldHandler> {
         match self {
             Content::Layer(window) => window.on_held.clone(),
+            Content::Normal(_) => None,
+        }
+    }
+
+    pub fn on_shortcut(&self) -> Option<ShortcutHandler> {
+        match self {
+            Content::Layer(window) => window.on_shortcut.clone(),
             Content::Normal(_) => None,
         }
     }
