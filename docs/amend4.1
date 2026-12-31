@@ -460,8 +460,10 @@ which takes the root password once. It works from the next login on. A login wit
 keeps them in its database: the shell turns on its Secret Service, and the bus starts it when a password is asked for.
 The database is the one that was open last in KeePassXC, another one is chosen in the settings, under General.
 When its disk is not connected at the start, KeePassXC starts without it.
-Which group programs may see is chosen once in KeePassXC, in the settings of the database.
-KeePassXC asks before it gives an entry to a program for the first time.
+Which group programs may see is chosen in KeePassXC, in the settings of the database, or the shell makes a database for them, see below.
+KeePassXC asks before it gives an entry to a program for the first time after its start. The switch
+.B Ask before a program reads a login
+ends that, and then every program of this user can read all of them without a question.
 When gnome\-keyring holds the passwords at that moment, the shell ends it, and starts KeePassXC again if it was open.
 .PP
 The database locks together with the screen, and a finger or the password of the user opens it again. Both are switches in KeePassXC, under Security, on from the start:
@@ -477,12 +479,19 @@ The switch
 .B Open it without the master password
 in the settings, under General, asks for the master password once. From then on the shell opens the database after the login, after the lock screen and when its disk is connected, and one that was locked by hand stays locked.
 Closing the window of KeePassXC leaves it in the tray, and when it was ended the shell starts it again, because a program that has to start it gets a window that asks for the password.
-KeePassXC also asks at every search of a program while no group is chosen for programs, even with the database open, and the shell says so once.
+KeePassXC also asks at every search of a program while no group is chosen for programs, even with the database open.
+So when nothing in it is meant for them, the shell makes a second database beside it,
+.IR ~/.local/share/amend4/amend4\-programs.kdbx ,
+with the same master password, opens it together with the first one, and says so once. Programs keep their logins there and see nothing else, and the shell leaves its entries out of its own list of passwords.
+A later change of the master password does not reach it.
 The password is sealed by
 .BR systemd\-creds (1)
 for this user on this computer, with its TPM where there is one, in
 .IR ~/.local/state/amend4/keepassxc.sealed .
-A copy of that file is of no use elsewhere, but every program of this user could have it opened here. Turning the switch off deletes it. It takes systemd 256.
+The one of the second database is in
+.I programs.sealed
+beside it.
+A copy of these files is of no use elsewhere, but every program of this user could have them opened here. Turning the switch off deletes them. It takes systemd 256.
 .PP
 Only one of them can run, so with gnome-keyring nothing is filled in from KeePassXC, and
 .B amend4 passwords

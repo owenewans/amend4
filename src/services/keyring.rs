@@ -60,6 +60,7 @@ pub struct Keyring {
     pub keeper: Keeper,
     pub base: Option<PathBuf>,
     pub latch: Latch,
+    pub is_open_to_all: bool,
     pub busy: bool,
     pub told: String,
 }
@@ -99,6 +100,10 @@ impl Keyring {
 
 fn service() -> PathBuf {
     paths::data(SERVICE)
+}
+
+fn config() -> PathBuf {
+    paths::settings("keepassxc/keepassxc.ini")
 }
 
 fn is_on() -> bool {
@@ -165,10 +170,11 @@ pub fn refresh() {
         let state = state(keeper);
 
         let base = led_base();
+        let is_open_to_all = ini::get(&fs::read_to_string(config()).unwrap_or_default(), "FdoSecrets", "ConfirmAccessItem").as_deref() == Some("false");
 
         let mut keyring = Keyring::write();
 
-        (keyring.state, keyring.keeper, keyring.base) = (state, keeper, base);
+        (keyring.state, keyring.keeper, keyring.base, keyring.is_open_to_all) = (state, keeper, base, is_open_to_all);
     });
 }
 
@@ -223,6 +229,34 @@ pub fn set(wanted: Keeper) {
         if keeper == Keeper::Keepass {
             watch();
         }
+    });
+}
+
+pub fn ask_first(on: bool) {
+    if std::mem::replace(&mut Keyring::write().busy, true) {
+        return;
+    }
+
+    thread::spawn(move || {
+        let known = fs::read_to_string(config()).unwrap_or_default();
+        let wanted = ini::with(&known, "FdoSecrets", "ConfirmAccessItem", Some(if on { "true" } else { "false" }));
+
+        let done = match write_privately(&config(), &wanted) {
+            Err(error) => Err(error.to_string()),
+            Ok(()) if keepass::is_ours() && !keepass::leave() => Err(String::from(t("Restart KeePassXC for it", "Перезапустите KeePassXC, чтобы заработало"))),
+            Ok(()) => Ok(()),
+        };
+
+        wake();
+
+        {
+            let mut keyring = Keyring::write();
+
+            keyring.busy = false;
+            keyring.told = done.err().unwrap_or_default();
+        }
+
+        refresh();
     });
 }
 
@@ -294,7 +328,7 @@ pub fn choose_base() {
         };
 
         if led_base().as_ref() != Some(&base) {
-            latch::forget();
+            latch::forget_base();
         }
 
         let done = lead_to(&base);
@@ -344,7 +378,7 @@ fn turn_on() -> Result<(), String> {
 
     let say = |error: io::Error| error.to_string();
 
-    let file = paths::settings("keepassxc/keepassxc.ini");
+    let file = config();
     let known = fs::read_to_string(&file).unwrap_or_default();
 
     write_privately(&file, &enabled(&known)).map_err(say)?;
@@ -382,7 +416,7 @@ fn turn_off() -> Result<(), String> {
 
     let is_gone = !keepass::is_ours() || keepass::leave();
 
-    let file = paths::settings("keepassxc/keepassxc.ini");
+    let file = config();
     let known = fs::read_to_string(&file).unwrap_or_default();
 
     if ini::get(&known, "FdoSecrets", "Enabled").as_deref() == Some("true") {
@@ -421,7 +455,7 @@ pub fn wake() {
         return;
     }
 
-    let file = paths::settings("keepassxc/keepassxc.ini");
+    let file = config();
     let known = fs::read_to_string(&file).unwrap_or_default();
     let wanted = enabled(&known);
 
@@ -452,7 +486,7 @@ fn last_base(known: &str) -> Option<PathBuf> {
     ["LastActiveDatabase", "LastOpenedDatabases", "LastDatabases"]
         .iter()
         .filter_map(|key| ini::get(known, "General", key))
-        .find_map(|value| value.split(", ").map(|path| PathBuf::from(path.trim_matches('"'))).find(|path| path.is_file()))
+        .find_map(|value| value.split(", ").map(|path| PathBuf::from(path.trim_matches('"'))).find(|path| path.is_file() && path.file_stem().is_none_or(|name| name != keepass::STORE)))
 }
 
 fn bases(folders: &[PathBuf]) -> Vec<PathBuf> {
@@ -545,6 +579,12 @@ mod tests {
         assert_eq!(last_base(&format!("[General]\nLastActiveDatabase={}\n{all}\n", second.display())), Some(second));
         assert_eq!(last_base(&format!("[General]\nLastActiveDatabase=/gone.kdbx\n{all}\n")), Some(first));
         assert_eq!(last_base("[General]\n"), None);
+
+        let store = folder.join(keepass::STORE).with_extension("kdbx");
+
+        fs::write(&store, "").unwrap();
+
+        assert_eq!(last_base(&format!("[General]\nLastActiveDatabase={}\n{all}\n", store.display())), Some(folder.join("Первая.kdbx")));
 
         fs::remove_dir_all(folder).unwrap();
     }

@@ -219,6 +219,12 @@ impl Vault {
     }
 }
 
+impl Vault {
+    pub fn shows_nothing(&self) -> bool {
+        self.standing == Some(Standing::Not(Trouble::Off))
+    }
+}
+
 pub fn refresh() {
     thread::spawn(look);
 }
@@ -228,7 +234,7 @@ fn look() {
 
     let standing = match source {
         _ if is_off(source) => Standing::Not(Trouble::Off),
-        Source::Keepass => match keepass::standing() {
+        Source::Keepass => match keepass::own_standing() {
             keepass::Standing::Open => Standing::Open,
             keepass::Standing::Locked => Standing::Not(Trouble::Locked),
             _ => Standing::Not(Trouble::Off),

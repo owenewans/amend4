@@ -23,6 +23,10 @@ use crate::ui::icons;
 const SEALER: &str = "systemd-creds";
 const NAME: &str = "--name=amend4-keepassxc";
 
+const BLANK: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<KeePassFile><Meta><Generator>amend4</Generator><DatabaseName>amend4-programs</DatabaseName><CustomData><Item><Key>FDO_SECRETS_EXPOSED_GROUP</Key><Value>{616d656e-6434-4070-b26f-6772616d7301}</Value></Item></CustomData></Meta><Root><Group><UUID>YW1lbmQ0QHCyb2dyYW1zAQ==</UUID><Name>Programs</Name></Group></Root></KeePassFile>
+"#;
+
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Latch {
     #[default]
@@ -68,6 +72,18 @@ fn file() -> PathBuf {
     paths::state("keepassxc.sealed")
 }
 
+pub fn store() -> PathBuf {
+    paths::data("amend4").join(keepass::STORE).with_extension("kdbx")
+}
+
+fn store_file() -> PathBuf {
+    paths::state("programs.sealed")
+}
+
+fn has_store() -> bool {
+    store_file().is_file() && store().is_file()
+}
+
 pub fn now() -> Latch {
     if file().is_file() { Latch::On } else { Latch::Off }
 }
@@ -93,6 +109,12 @@ pub fn set(on: bool) {
 }
 
 pub fn forget() {
+    let _ = fs::remove_file(store_file());
+
+    forget_base();
+}
+
+pub fn forget_base() {
     let _ = fs::remove_file(file());
 
     show(Latch::Off);
@@ -114,9 +136,7 @@ pub fn keep(password: String) {
             return show(Latch::Wrong);
         }
 
-        let sealed = serde_json::to_string(&Kept { base, password }).ok().and_then(|text| seal(&text));
-
-        let is_kept = sealed.is_some_and(|sealed| write_privately(&file(), &sealed).is_ok());
+        let is_kept = put_away(&file(), Kept { base, password });
 
         show(if is_kept { Latch::On } else { Latch::Unsealed });
 
@@ -148,6 +168,12 @@ fn seal(text: &str) -> Option<String> {
     told(Command::new(SEALER).args(["encrypt", "--user", NAME, "-", "-"]), text).ok().flatten().filter(|sealed| !sealed.trim().is_empty())
 }
 
+fn put_away(file: &Path, kept: Kept) -> bool {
+    let sealed = serde_json::to_string(&kept).ok().and_then(|text| seal(&text));
+
+    sealed.is_some_and(|sealed| write_privately(file, &sealed).is_ok())
+}
+
 fn unseal(sealed: &str) -> Option<Kept> {
     let text = told(Command::new(SEALER).args(["decrypt", "--user", NAME, "-", "-"]), sealed).ok().flatten()?;
 
@@ -173,6 +199,7 @@ pub fn serve() {
     });
 
     thread::spawn(|| keepass::follow_window(nudge));
+    thread::spawn(|| keepass::follow_collections(nudge));
 
     thread::spawn(move || {
         tend(&news);
@@ -182,9 +209,12 @@ pub fn serve() {
 fn tend(news: &Receiver<()>) {
     const AGAIN: Duration = Duration::from_secs(3);
     const APART: Duration = Duration::from_secs(20);
+    const TRIES: u32 = 3;
 
     let mut opened: Option<String> = None;
+    let mut stored: Option<String> = None;
     let mut woken: Option<Instant> = None;
+    let mut tries = 0;
 
     loop {
         let base = keyring::led_base().filter(|_| now() == Latch::On);
@@ -196,10 +226,19 @@ fn tend(news: &Receiver<()>) {
             opened = None;
         }
 
-        let may_wake = is_there && window.is_none() && !Lock::active() && Keyring::read().keeper == Keeper::Keepass;
+        if Lock::active() || window != stored {
+            stored = None;
+        }
 
-        if may_wake && woken.is_none_or(|then| then.elapsed() > APART) {
+        let may_wake = (is_there || has_store()) && window.is_none() && !Lock::active() && Keyring::read().keeper == Keeper::Keepass;
+
+        if window.is_some() {
+            tries = 0;
+        }
+
+        if may_wake && tries < TRIES && woken.is_none_or(|then| then.elapsed() > APART) {
             woken = Some(Instant::now());
+            tries += 1;
 
             keyring::wake();
 
@@ -209,10 +248,24 @@ fn tend(news: &Receiver<()>) {
         if let Some(base) = base.as_ref().filter(|_| is_there && opened.is_none() && window.is_some() && !Lock::active()) {
             open(base);
 
-            opened = window;
+            opened.clone_from(&window);
         }
 
-        let waits = base.is_some() && !is_there;
+        if stored.is_none() && window.is_some() && !Lock::active() && Keyring::read().keeper == Keeper::Keepass && has_store() {
+            open_store();
+
+            if opened.is_some() && let Some(base) = &base {
+                keepass::show_base(base);
+            }
+
+            stored = window;
+        }
+
+        if stored.is_some() {
+            keepass::mend();
+        }
+
+        let waits = (base.is_some() && !is_there) || (may_wake && tries < TRIES);
 
         let is_over = if waits { news.recv_timeout(AGAIN).is_err_and(|error| error == std::sync::mpsc::RecvTimeoutError::Disconnected) } else { news.recv().is_err() };
 
@@ -235,7 +288,9 @@ fn open(base: &Path) {
 
     match settled() {
         Standing::Locked if !fits(base, &kept.password) => return show(Latch::Stale),
-        Standing::Empty => advise(),
+        Standing::Empty if !has_store() => {
+            if make_store(kept.password) { tell() } else { advise() }
+        }
         _ => {}
     }
 
@@ -248,27 +303,92 @@ fn open(base: &Path) {
     keyring::refresh();
 }
 
+fn make_store(password: String) -> bool {
+    let store = store();
+
+    let is_ready = if store.is_file() { fits(&store, &password) } else { fill(&store, &password) };
+
+    is_ready && put_away(&store_file(), Kept { base: store, password })
+}
+
+fn fill(store: &Path, password: &str) -> bool {
+    const EFFORT: &str = "1000";
+
+    let Some(program) = find("keepassxc-cli") else {
+        return false;
+    };
+
+    let blank = paths::runtime("programs.xml");
+
+    let is_written = store.parent().is_some_and(|folder| fs::create_dir_all(folder).is_ok()) && write_privately(&blank, BLANK).is_ok();
+
+    let made = is_written && {
+        let mut command = Command::new(program);
+
+        command.args(["import", "-q", "-t", EFFORT, "-p"]).arg(&blank).arg(store);
+
+        matches!(told(&mut command, &format!("{password}\n{password}\n")), Ok(Some(_)))
+    };
+
+    let _ = fs::remove_file(blank);
+
+    made && store.is_file()
+}
+
+fn open_store() {
+    let Some(kept) = fs::read_to_string(store_file()).ok().and_then(|sealed| unseal(&sealed)) else {
+        return;
+    };
+
+    keepass::open_base(&kept.base, &kept.password);
+
+    until(|| keepass::store_standing() == Standing::Open);
+
+    keyring::refresh();
+}
+
 fn is_older(one: &Path, other: &Path) -> bool {
     let changed = |path: &Path| fs::metadata(path).and_then(|data| data.modified()).ok();
 
     changed(one).zip(changed(other)).is_some_and(|(one, other)| one < other)
 }
 
-fn settled() -> Standing {
+fn until(mut done: impl FnMut() -> bool) -> bool {
     const TRIES: u32 = 20;
     const STEP: Duration = Duration::from_millis(250);
 
-    for _ in 0..TRIES {
+    (0..TRIES).any(|_| {
         thread::sleep(STEP);
 
-        let standing = keepass::standing();
+        done()
+    })
+}
 
-        if standing != Standing::Locked {
-            return standing;
-        }
-    }
+fn settled() -> Standing {
+    const SURE: u32 = 4;
 
-    Standing::Locked
+    let is_known = has_store();
+    let (mut standing, mut empty) = (Standing::Locked, 0);
+
+    until(|| {
+        standing = keepass::own_standing();
+        empty = if standing == Standing::Empty { empty + 1 } else { 0 };
+
+        standing != Standing::Locked && (is_known || empty == 0 || empty >= SURE)
+    });
+
+    standing
+}
+
+fn tell() {
+    let title = t("Logins of programs have a database of their own", "У входов программ теперь своя база");
+
+    let body = t(
+        "The shell opens it by itself, and programs do not see your passwords. By hand it opens with the same master password",
+        "Shell открывает её сам, а ваши пароли программам не видны. Вручную она открывается тем же мастер-паролем",
+    );
+
+    Note::new(title, body).symbol(icons::KEY).send();
 }
 
 fn advise() {
@@ -297,6 +417,31 @@ mod tests {
         assert!(!Latch::Off.is_on() && !Latch::Off.asks());
         assert!(Latch::On.is_on() && !Latch::On.asks());
         assert!([Latch::Asks, Latch::Checks, Latch::Wrong, Latch::Stale, Latch::Unsealed].iter().all(|latch| latch.is_on() && latch.asks()));
+    }
+
+    #[test]
+    fn programs_see_the_only_group_of_their_database() {
+        let part = |from: &str, to: &str| BLANK.split_once(from).unwrap().1.split_once(to).unwrap().0;
+
+        let shown = part("<Value>{", "}</Value>").replace('-', "");
+        let bytes: Vec<u8> = (0..16).map(|at| u8::from_str_radix(&shown[at * 2..at * 2 + 2], 16).unwrap()).collect();
+
+        assert_eq!(crate::services::packed::base64(part("<UUID>", "</UUID>")), Some(bytes));
+        assert_eq!(part("<DatabaseName>", "</DatabaseName>"), keepass::STORE);
+    }
+
+    #[test]
+    #[ignore = "takes keepassxc-cli"]
+    fn a_database_for_programs_is_made() {
+        let folder = std::env::temp_dir().join(format!("amend4-store-{}", std::process::id()));
+        let store = folder.join("programs.kdbx");
+
+        assert!(fill(&store, "se\"same\\ я"));
+        assert!(fits(&store, "se\"same\\ я") && !fits(&store, "other"));
+        assert!(!fill(&store, "other"));
+        assert!(fits(&store, "se\"same\\ я"));
+
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

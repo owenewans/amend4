@@ -15,7 +15,7 @@ What the branch `tv.gif` adds to amend4
 - **Password picker**<br>`amend4 passwords` types any entry into the window in front: the name, the password or both
 - **Guard against the wrong window**<br>Nothing is typed when another window has come to the front
 - **Your user in the settings**<br>Name, picture and password are changed there, and the lock screen shows the name and the picture
-- **A keyring for Discord and others**<br>Programs no longer forget the login. gnome-keyring opens together with the login to the system, or KeePassXC keeps everything in its database
+- **A keyring for Discord and others**<br>Programs no longer forget the login. gnome-keyring opens together with the login to the system, or KeePassXC keeps everything in a separate database that the shell makes and opens by itself
 - **A finger instead of the password**<br>It opens the lock screen and, if you like, confirms instead of the root password. Fingers are added in the settings, the reader works through fprintd
 - **The same screen when the computer starts**<br>It is turned on in the settings of the lock screen, and if it does not start, an ordinary text login takes its place
 

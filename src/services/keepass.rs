@@ -28,6 +28,9 @@ const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const ITEM: &str = "org.freedesktop.Secret.Item";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 const WINDOW: &str = "org.keepassxc.KeePassXC.MainWindow";
+const USUAL: &str = "/org/freedesktop/secrets/aliases/default";
+
+pub const STORE: &str = "amend4-programs";
 
 impl From<zbus::Error> for Trouble {
     fn from(_: zbus::Error) -> Self {
@@ -47,6 +50,18 @@ pub enum Standing {
 }
 
 pub fn standing() -> Standing {
+    standing_of(Keepass::collections)
+}
+
+pub fn own_standing() -> Standing {
+    standing_of(Keepass::others)
+}
+
+pub fn store_standing() -> Standing {
+    standing_of(|keepass| Ok(keepass.store().into_iter().collect()))
+}
+
+fn standing_of(which: impl Fn(&Keepass) -> Result<Vec<OwnedObjectPath>, Trouble>) -> Standing {
     let Some(bus) = BUS.as_ref() else {
         return Standing::Nobody;
     };
@@ -59,10 +74,28 @@ pub fn standing() -> Standing {
         return Standing::Other;
     };
 
-    match keepass.collections() {
+    match which(&keepass) {
         Ok(collections) if collections.is_empty() => Standing::Empty,
-        _ if keepass.any_open() == Ok(true) => Standing::Open,
+        Ok(collections) if collections.iter().any(|path| keepass.locked(path, COLLECTION) == Ok(false)) => Standing::Open,
         _ => Standing::Locked,
+    }
+}
+
+pub fn mend() {
+    let Ok(keepass) = Keepass::find() else {
+        return;
+    };
+
+    if keepass.property(USUAL, COLLECTION, "Locked").is_ok() {
+        return;
+    }
+
+    let Some(main) = keepass.main().or_else(|| keepass.store()) else {
+        return;
+    };
+
+    for path in [ObjectPath::from_static_str_unchecked("/"), main.as_ref()] {
+        let _ = keepass.call(PATH, SERVICE, "SetAlias", &("default", path));
     }
 }
 
@@ -154,6 +187,18 @@ pub fn window() -> Option<String> {
     owner(BUS.as_ref()?, WINDOW)
 }
 
+pub fn follow_collections(changed: impl Fn()) {
+    let changes = || {
+        let rule = MatchRule::builder().msg_type(Type::Signal).path(PATH)?.interface(SERVICE)?.member("CollectionDeleted")?.build();
+
+        MessageIterator::for_match_rule(rule, BUS.as_ref().ok_or(zbus::Error::InvalidReply)?, None)
+    };
+
+    if let Ok(changes) = changes() {
+        changes.flatten().for_each(|_| changed());
+    }
+}
+
 pub fn follow_window(changed: impl Fn()) {
     let changes = || {
         let rule = MatchRule::builder()
@@ -174,6 +219,7 @@ pub fn follow_window(changed: impl Fn()) {
 
 pub fn leave() -> bool {
     const TRIES: u32 = 150;
+    const AGAIN: u32 = 20;
     const STEP: Duration = Duration::from_millis(100);
 
     let Some(bus) = BUS.as_ref() else {
@@ -187,10 +233,16 @@ pub fn leave() -> bool {
     };
 
     ask().is_ok()
-        && (0..TRIES).any(|_| {
+        && (1..=TRIES).any(|step| {
             std::thread::sleep(STEP);
 
-            !is_running()
+            let is_gone = !is_running();
+
+            if !is_gone && step % AGAIN == 0 {
+                let _ = ask();
+            }
+
+            is_gone
         })
 }
 
@@ -217,7 +269,7 @@ pub fn entries(aside: &dyn Fn()) -> Result<Vec<Entry>, Trouble> {
 
     let mut entries = Vec::new();
 
-    for collection in keepass.collections()? {
+    for collection in keepass.others()? {
         if keepass.locked(&collection, COLLECTION)? {
             continue;
         }
@@ -276,6 +328,18 @@ impl Keepass {
         Vec::try_from(self.property(PATH, SERVICE, "Collections")?).map_err(|_| Trouble::Failed)
     }
 
+    fn is_store(&self, path: &OwnedObjectPath) -> bool {
+        self.property(path, COLLECTION, "Label").ok().and_then(|label| String::try_from(label).ok()).is_some_and(|label| label == STORE)
+    }
+
+    fn store(&self) -> Option<OwnedObjectPath> {
+        self.collections().ok()?.into_iter().find(|path| self.is_store(path))
+    }
+
+    fn others(&self) -> Result<Vec<OwnedObjectPath>, Trouble> {
+        Ok(self.collections()?.into_iter().filter(|path| !self.is_store(path)).collect())
+    }
+
     fn locked(&self, path: &OwnedObjectPath, interface: &str) -> Result<bool, Trouble> {
         bool::try_from(self.property(path, interface, "Locked")?).map_err(|_| Trouble::Failed)
     }
@@ -291,9 +355,9 @@ impl Keepass {
 
         aside();
 
-        match self.main() {
+        match self.main().filter(|main| !self.is_store(main)) {
             Some(main) => self.unlock(&[main]),
-            None => self.unlock(&self.collections()?),
+            None => self.unlock(&self.others()?),
         }
     }
 
@@ -314,7 +378,7 @@ impl Keepass {
     }
 
     fn any_open(&self) -> Result<bool, Trouble> {
-        let collections = self.collections()?;
+        let collections = self.others()?;
 
         if collections.is_empty() {
             return Err(Trouble::Off);
@@ -328,9 +392,15 @@ impl Keepass {
 
         let (open, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = reply.body().deserialize()?;
 
+        let store = self.store().map(|store| format!("{}/", store.as_str()));
+
         let mut found = Vec::new();
 
         for path in open.into_iter().chain(locked) {
+            if store.as_ref().is_some_and(|store| path.as_str().starts_with(store)) {
+                continue;
+            }
+
             let Ok(attributes) = HashMap::<String, String>::try_from(self.property(&path, ITEM, "Attributes")?) else {
                 continue;
             };

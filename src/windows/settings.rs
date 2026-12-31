@@ -3293,6 +3293,9 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
     let about = match polkit.source {
         Source::Keepass if !polkit.keepass => String::from(t("Not chosen", "Не выбран")),
         Source::Keepass if keyring.keeper == Keeper::Login => String::from(t("Does not work together with gnome-keyring", "Не работает вместе с gnome-keyring")),
+        Source::Keepass if keyring.keeper == Keeper::Keepass && vault.shows_nothing() => {
+            String::from(t("Choose a group in your database of KeePassXC first", "Сначала выберите группу в своей базе KeePassXC"))
+        }
         source => vault.about(source),
     };
 
@@ -3367,11 +3370,28 @@ fn passwords(pen: Pen, polkit: &Polkit) -> Vec<Part> {
         }
     }
 
+    if keyring.keeper == Keeper::Keepass && matches!(keyring.state, State::Open | State::Locked) {
+        let about = if keyring.is_open_to_all {
+            t("KeePassXC gives any program of yours the logins of others too", "KeePassXC отдаст любой вашей программе и входы других")
+        } else {
+            t("KeePassXC asks once after every start of a program", "KeePassXC спросит один раз после каждого запуска программы")
+        };
+
+        parts.push(pen.switched("keyring asks", icons::SHIELD, t("Ask before a program reads a login", "Спрашивать, когда программа читает вход"), about, !keyring.is_open_to_all, keyring::ask_first));
+    }
+
     if keyring.state == State::Hidden {
-        let steps = t(
-            "Database, Database settings, Secret Service Integration, choose a group there",
-            "База данных, Параметры базы данных, Интеграция Secret Service, там выбрать группу",
-        );
+        let steps = if keyring.latch.is_on() {
+            t(
+                "Database, Database settings, Secret Service Integration, choose a group there",
+                "База данных, Параметры базы данных, Интеграция Secret Service, там выбрать группу",
+            )
+        } else {
+            t(
+                "Turn on the opening without the master password, then the shell makes a database for programs. Or choose a group in KeePassXC",
+                "Включите открытие без мастер-пароля, тогда shell сам заведёт базу для программ. Или выберите группу в KeePassXC",
+            )
+        };
 
         parts.push(pen.detailed(icons::KEY, t("One step is left", "Остался один шаг"), steps, ui::button(pen.c, "keyring show", None, t("Open", "Открыть"), Look::Tonal, keyring::show)));
     }
