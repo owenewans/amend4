@@ -7,6 +7,7 @@ pub mod brightness;
 pub mod calc;
 pub mod capture;
 pub mod casts;
+pub mod chooser;
 pub mod clipboard;
 pub mod clock;
 pub mod codes;
@@ -308,7 +309,7 @@ pub fn start(command: &str) {
 
     shell.arg("-c").arg(dolphin::dressed(command).as_ref()).process_group(0);
 
-    qt::dress(&mut shell);
+    qt::dress(&mut shell, command);
 
     // the trust Jay has in the shell is not meant for what it starts
     if let Some(open) = env::var("WAYLAND_DISPLAY").ok().as_deref().and_then(|display| display.strip_suffix(windows::TRUSTED)) {

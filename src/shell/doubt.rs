@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use amane::{Animation, Column, Key, Layer, LayerWindow, Monitor, Rectangle, Service, children};
 
-use super::ask::{dialog, inside};
+use super::ask::{WIDTH, dialog, inside};
 use super::toasts::is_here;
 use crate::i18n::t;
 use crate::services::held::shared;
@@ -81,7 +81,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let c = Theme::colors();
 
-    dialog(&c, monitor, NAME, content(&c, asked), doubt.shown.value(), |key| {
+    dialog(&c, monitor, NAME, WIDTH, content(&c, asked), doubt.shown.value(), |key| {
         if key == Key::Escape {
             close();
         }

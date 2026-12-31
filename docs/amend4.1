@@ -307,6 +307,34 @@ screencopy {
 .RE
 .PP
 Jay asks with a window of its own.
+.SH CHOOSING FILES
+Programs that ask xdg\-desktop\-portal for a file, a folder or a place to save get a window of the shell.
+The switch is in the settings, on the page Default apps, and is on. It adds
+.PP
+.RS
+.nf
+org.freedesktop.impl.portal.FileChooser=amend4
+.fi
+.RE
+.PP
+in front of the others to the file with the name of the compositor in
+.IR ~/.config/xdg\-desktop\-portal ,
+puts
+.I amend4.portal
+next to it as above, and takes the line away again when it is turned off.
+.PP
+Qt 6 programs ask the portal when they are started from the shell, and those that were open before do so after the next start.
+Electron programs and Chromium do it by themselves, Firefox with
+.B widget.use\-xdg\-desktop\-portal.file\-picker
+set to 1.
+GTK programs that do not use the portal keep their own window.
+While the shell is not running nobody answers, so turn the switch off before you leave it for another one.
+.PP
+Typing looks for a name in the folder, and what begins with / or ~ is taken as a path.
+The arrows choose, Enter opens, Backspace in an empty field and Alt+Up go to the folder above, and Escape cancels.
+Several files are chosen with a click on their icons, with Ctrl or with Shift, if the program takes several.
+The folder is remembered for every program in
+.IR ~/.local/state/amend4/files.json .
 .SH LOGGING IN
 The lock screen can also be what the computer starts with. The switch is in the settings, under Lock screen, asks for the password of an administrator and counts from the next start on.
 It takes

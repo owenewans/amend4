@@ -1,19 +1,23 @@
 //! Leads programs that want the screen to our way of asking. Who asks the user is up to the files of
 //! xdg-desktop-portal and its backends, so this finds out whether they lead here, and writes them.
 
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, SystemTime};
 use std::{env, fs};
 
-use amane::Service;
+use amane::{Service, Watch};
 use zbus::blocking::Connection;
 use zbus::blocking::fdo::DBusProxy;
 use zbus::zvariant::OwnedValue;
 
+use super::greet;
 use super::portal::{self, is_there};
 use super::windows::{Compositor, compositor};
-use crate::config::write_atomically;
+use crate::config::{Settings, write_atomically};
 use crate::i18n::t;
 use crate::services::held::shared;
 use crate::{paths, restart};
@@ -26,6 +30,9 @@ const CAST: &str = "org.freedesktop.impl.portal.ScreenCast";
 /// The names of the backends that run `amend4 share`.
 const WLROOTS: &str = "org.freedesktop.impl.portal.desktop.wlr";
 const HYPRLAND: &str = "org.freedesktop.impl.portal.desktop.hyprland";
+
+const NAME: &str = "amend4";
+const OUR_FILE: &str = "xdg-desktop-portal/portals/amend4.portal";
 
 const OURS: &str = include_str!("../../assets/portal/amend4.portal");
 
@@ -107,7 +114,7 @@ fn leads_here(way: Way) -> bool {
     let chosen = |backend: &str| portals().is_some_and(|(_, text)| first(&text) == backend);
 
     match way {
-        Way::Own => chosen("amend4") && data_file("xdg-desktop-portal/portals/amend4.portal").is_some(),
+        Way::Own => chosen(NAME) && data_file(OUR_FILE).is_some(),
         Way::Wlr => {
             let ours = wlr_file().and_then(|path| fs::read_to_string(path).ok()).is_some_and(|text| {
                 get(&text, "screencast", "chooser_type") == Some("simple")
@@ -159,22 +166,15 @@ fn write() -> Result<(), String> {
         return Ok(());
     };
 
-    let put_down = |path: &Path, text: &str| {
-        // it may be a link to where somebody keeps all their settings
-        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-
-        write_atomically(&path, text).map_err(|error| format!("{}: {error}", path.display()))
-    };
-
     let command = command();
 
     match way {
         Way::Own => {
-            if data_file("xdg-desktop-portal/portals/amend4.portal").is_none() {
-                put_down(&paths::data("xdg-desktop-portal/portals/amend4.portal"), OURS)?;
+            if data_file(OUR_FILE).is_none() {
+                put_down(&paths::data(OUR_FILE), OURS)?;
             }
 
-            lead_to("amend4", put_down)
+            lead_to(CAST, NAME)
         }
         Way::Wlr => {
             let known = wlr_file();
@@ -190,7 +190,7 @@ fn write() -> Result<(), String> {
 
             put_down(&path, &text)?;
 
-            if compositor() == Compositor::Niri { lead_to("wlr", put_down) } else { Ok(()) }
+            if compositor() == Compositor::Niri { lead_to(CAST, "wlr") } else { Ok(()) }
         }
         Way::Hyprland => {
             let path = hyprland_file();
@@ -201,8 +201,15 @@ fn write() -> Result<(), String> {
     }
 }
 
-/// Chooses the backend for the screen and leaves everything else as it was.
-fn lead_to(backend: &str, put_down: impl Fn(&Path, &str) -> Result<(), String>) -> Result<(), String> {
+fn put_down(path: &Path, text: &str) -> Result<(), String> {
+    // it may be a link to where somebody keeps all their settings
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+
+    write_atomically(&path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Chooses who does this and leaves everything else as it was.
+fn lead_to(interface: &str, backend: &str) -> Result<(), String> {
     let own = paths::settings("xdg-desktop-portal");
 
     let (path, text) = portals().unwrap_or_else(|| (PathBuf::new(), String::from("[preferred]\ndefault=gnome;gtk;\n")));
@@ -210,7 +217,93 @@ fn lead_to(backend: &str, put_down: impl Fn(&Path, &str) -> Result<(), String>) 
     // only the first file counts, so ours has everything that is in that one
     let path = if path.starts_with(&own) { path } else { own.join(format!("{}-portals.conf", desktops()[0])) };
 
-    put_down(&path, &put(&text, "preferred", CAST, backend))
+    put_down(&path, &put(&text, "preferred", interface, backend))
+}
+
+static FILES_LEAD_HERE: AtomicBool = AtomicBool::new(false);
+
+pub fn files_lead_here() -> bool {
+    FILES_LEAD_HERE.load(Relaxed)
+}
+
+pub fn look_after_files(bus: &Connection) {
+    let news = Watch::new([TypeId::of::<Settings>()]);
+
+    let mut known = None;
+
+    loop {
+        let on = Settings::read().config.file_window && !greet::active();
+
+        if known.replace(on) != Some(on) {
+            match lead_files(on) {
+                Ok(is_new) => {
+                    FILES_LEAD_HERE.store(on, Relaxed);
+
+                    if is_new && is_there(bus, PORTAL) {
+                        portal::restart(bus, PORTAL);
+                    }
+                }
+                Err(error) => eprintln!("amend4: programs keep their own windows for files: {error}"),
+            }
+        }
+
+        news.wait(None);
+    }
+}
+
+fn lead_files(on: bool) -> Result<bool, String> {
+    let said = portals().map(|(_, text)| text);
+    let backends = said.as_deref().and_then(|text| get(text, "preferred", portal::FILES)).unwrap_or("");
+
+    let leads = backends.split(';').next().is_some_and(|name| name.trim() == NAME);
+
+    let is_known = data_file(OUR_FILE).and_then(|path| fs::read_to_string(path).ok()).is_some_and(|text| text.contains(portal::FILES));
+
+    if !on {
+        let own = portals().filter(|(path, _)| leads && path.starts_with(paths::settings("xdg-desktop-portal")));
+
+        let Some((path, text)) = own else {
+            return Ok(false);
+        };
+
+        return put_down(&path, &without(&text, "preferred", portal::FILES)).map(|()| true);
+    }
+
+    if data_file(&format!("dbus-1/services/{PORTAL}.service")).is_none() {
+        return Err(format!("{PORTAL} is not installed"));
+    }
+
+    if !is_known {
+        put_down(&paths::data(OUR_FILE), OURS)?;
+    }
+
+    if !leads {
+        let others = said.as_deref().and_then(|text| get(text, "preferred", "default")).unwrap_or("");
+        let others = if backends.is_empty() { others } else { backends };
+
+        lead_to(portal::FILES, format!("{NAME};{others}").trim_end_matches(';'))?;
+    }
+
+    Ok(!is_known || !leads)
+}
+
+fn without(text: &str, section: &str, key: &str) -> String {
+    let mut inside = false;
+
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let bare = line.trim();
+
+            if bare.starts_with('[') {
+                inside = bare.trim_matches(['[', ']']) == section;
+            }
+
+            !(inside && bare.split_once('=').is_some_and(|(name, _)| name.trim() == key))
+        })
+        .collect();
+
+    lines.join("\n") + "\n"
 }
 
 /// How the shell is started. In the PATH of others it may not be, so with all of its path. There may
@@ -565,6 +658,15 @@ mod tests {
         // a second time changes nothing
         assert_eq!(put(&after, "preferred", CAST, "amend4"), after);
         assert_eq!(first(&put(&after, "preferred", CAST, "wlr")), "wlr");
+    }
+
+    #[test]
+    fn a_line_goes_and_the_rest_stays() {
+        let text = "[a]\nx=1\ny=2\n[b]\nx=3\n";
+
+        assert_eq!(without(text, "b", "x"), "[a]\nx=1\ny=2\n[b]\n");
+        assert_eq!(without(&put(text, "b", "z", "4"), "b", "z"), text);
+        assert_eq!(without(text, "c", "x"), text);
     }
 
     #[test]

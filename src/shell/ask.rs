@@ -17,7 +17,7 @@ use crate::ui::{self, BODY, Ends, Items, Look, at, height_of, icons, motion, str
 const NAME: &str = "amend4-ask";
 const INPUT: &str = "polkit password";
 
-const WIDTH: f32 = 440.0;
+pub(super) const WIDTH: f32 = 440.0;
 const SIGN: f32 = 36.0;
 
 thread_local! {
@@ -57,7 +57,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let c = Theme::colors();
 
-    dialog(&c, monitor, NAME, content(&c, ask), asking.progress(), |key| {
+    dialog(&c, monitor, NAME, WIDTH, content(&c, ask), asking.progress(), |key| {
         if key == Key::Escape {
             polkit::cancel();
         }
@@ -72,6 +72,7 @@ pub(super) fn dialog(
     c: &Scheme,
     monitor: &Monitor,
     name: &'static str,
+    wide: f32,
     content: Column,
     progress: f32,
     pressed: impl Fn(Key) + 'static,
@@ -80,9 +81,9 @@ pub(super) fn dialog(
 
     let tall = height_of(&content) + inset() * 2.0;
 
-    let card = ui::sheet(c, WIDTH, tall, inset()).child(content);
+    let card = ui::sheet(c, wide, tall, inset()).child(content);
 
-    let (x, y) = (((width - WIDTH) / 2.0).round(), ((height - tall) / 2.0 + (1.0 - motion::spatial(progress)) * 14.0).round());
+    let (x, y) = (((width - wide) / 2.0).round(), ((height - tall) / 2.0 + (1.0 - motion::spatial(progress)) * 14.0).round());
 
     let card = surface::mounted(c, card, surface::Spot { x, y, screen: (width, height) }, ui::SHEET, true).opacity(motion::effects(progress));
 

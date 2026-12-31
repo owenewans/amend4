@@ -2997,7 +2997,16 @@ fn opening(pen: Pen) -> Vec<Section> {
         rows.push(pen.detailed(icons::ERROR, t("Could not be saved", "Не удалось сохранить"), &openers.trouble, ui::boxed(0.0, 0.0, ui::space(0.0, 0.0))));
     }
 
-    vec![section("", rows)]
+    let files = pen.switched(
+        "file window",
+        icons::FOLDER_OPEN,
+        t("Choose files in amend4", "Выбирать файлы в окне amend4"),
+        t("For programs that ask the system, and Qt 6 ones opened from here", "Для программ, которые спрашивают систему, и для Qt 6, открытых отсюда"),
+        Settings::read().config.file_window,
+        |on| Settings::change(|config| config.file_window = on),
+    );
+
+    vec![section("", rows), section(t("Window for files", "Окно выбора файлов"), vec![files])]
 }
 
 const PASSWORDS: [&str; 3] = ["settings old password", "settings new password", "settings same password"];

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use amane::{Center, Column, Key, Layer, LayerWindow, Monitor, Parent, Rectangle, Row, TextInput, children};
 
-use super::ask::{dialog, inside};
+use super::ask::{WIDTH, dialog, inside};
 use super::toasts::is_here;
 use crate::i18n::t;
 use crate::services::filling::{self, Filling, Pick, What};
@@ -45,7 +45,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let c = Theme::colors();
 
-    dialog(&c, monitor, NAME, content(&c, pick, filling.what), filling.progress(), |key| match key {
+    dialog(&c, monitor, NAME, WIDTH, content(&c, pick, filling.what), filling.progress(), |key| match key {
         Key::Escape => filling::close(),
         Key::Up => show(filling::step(-1)),
         Key::Down => show(filling::step(1)),

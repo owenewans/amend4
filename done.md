@@ -36,6 +36,7 @@ What the branch `tv.gif` adds to amend4
 - **One style for every window**<br>The authorization window, the password picker, the welcome and the memory report look like the panels
 - **Colors for fish and Starship**<br>The shell keeps a theme for both next to the one for kitty
 - **Tabs and borders of kitty**<br>They take the colors of the theme too
+- **A window of its own for choosing files**<br>Telegram, OBS and other Qt 6 apps opened from the shell, and everything that asks the system. Search, typed paths, thumbnails, several files at once and new folders
 - **Default apps in the settings**<br>What opens links, mail, folders, pictures, video, music, text, PDF, archives and torrents
 
 <h3><a name="memory"></a><img src="docs/images/done-memory.svg" alt="Memory without freezes" width="100%"></h3>

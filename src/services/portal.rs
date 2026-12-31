@@ -2,6 +2,7 @@
 //! the pictures. niri makes those itself, and hands them out the way GNOME does.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs};
@@ -15,6 +16,7 @@ use zbus::message::{Header, Type};
 use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Structure, Value};
 use zbus::{Message, names::BusName};
 
+use super::chooser::{self, Choice, Filter, Task, Wish};
 use super::share::{self, Ask, Source};
 use super::windows::{Compositor, Window, Windows, compositor, text};
 use super::socket::{self, Sway};
@@ -26,6 +28,7 @@ pub const NAME: &str = "org.freedesktop.impl.portal.desktop.amend4";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 
 const CAST: &str = "org.freedesktop.impl.portal.ScreenCast";
+pub const FILES: &str = "org.freedesktop.impl.portal.FileChooser";
 const SESSION: &str = "org.freedesktop.impl.portal.Session";
 const REQUEST: &str = "org.freedesktop.impl.portal.Request";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -121,7 +124,10 @@ fn listen() -> zbus::Result<()> {
     {
         let connection = connection.clone();
 
-        std::thread::spawn(move || sharing::look_after(&connection));
+        std::thread::spawn(move || {
+            sharing::look_after(&connection);
+            sharing::look_after_files(&connection);
+        });
     }
 
     for message in messages {
@@ -179,6 +185,30 @@ fn called(connection: &Connection, message: &Message) {
                     change(|state| state.waiting.insert(request.clone(), (sender, false)));
 
                     let results = start(&connection, &request, &session, &app);
+
+                    change(|state| state.waiting.remove(&request));
+
+                    answer(&connection, &message.header(), results);
+                });
+
+                return;
+            }
+        }
+        (FILES, "OpenFile" | "SaveFile" | "SaveFiles") => {
+            if let Ok((request, app, _, title, options)) = body.deserialize::<(ObjectPath, &str, &str, &str, Options)>() {
+                let (request, app) = (request.to_string(), String::from(app));
+                let wish = wish(method, title, &options);
+                let (connection, message) = (connection.clone(), message.clone());
+
+                std::thread::spawn(move || {
+                    change(|state| state.waiting.insert(request.clone(), (sender, false)));
+
+                    let wish = Wish { app: who(&connection, &request, &app), ..wish };
+
+                    let results = match chooser::ask(wish, || over(&request)) {
+                        Some(answer) => (DONE, chosen(answer)),
+                        None => (CANCELLED, Results::new()),
+                    };
 
                     change(|state| state.waiting.remove(&request));
 
@@ -268,6 +298,130 @@ fn wanted(options: &Options) -> Wanted {
         persist: number("persist_mode").unwrap_or(0),
         kept,
     }
+}
+
+fn wish(method: &str, title: &str, options: &Options) -> Wish {
+    let get = |name: &str| options.get(name).map(|value| inner(value));
+    let is = |name: &str| matches!(get(name), Some(Value::Bool(true)));
+    let word = |name: &str| get(name).and_then(plain).unwrap_or_default();
+    let path = |name: &str| get(name).and_then(bytes).and_then(chooser::path_of);
+
+    let file = path("current_file");
+
+    let task = match method {
+        "SaveFile" => Task::Save,
+        "SaveFiles" => Task::SaveAll,
+        _ if is("directory") => Task::Folder,
+        _ => Task::Open,
+    };
+
+    let mut filters: Vec<Filter> = get("filters").map(|list| items(list).iter().filter_map(filter).collect()).unwrap_or_default();
+
+    let current = get("current_filter").and_then(filter);
+
+    let place = current.as_ref().and_then(|current| filters.iter().position(|filter| filter == current));
+
+    if let (Some(current), None) = (current, place) {
+        filters.insert(0, current);
+    }
+
+    let name = match &file {
+        Some(file) => chooser::last_name(file),
+        None => chooser::only_name(&word("current_name")),
+    };
+
+    Wish {
+        app: String::new(),
+        title: String::from(title),
+        label: word("accept_label"),
+        task,
+        several: is("multiple") && matches!(task, Task::Open | Task::Folder),
+        folder: file.as_ref().and_then(|file| file.parent().map(PathBuf::from)).or_else(|| path("current_folder")),
+        name,
+        files: get("files").map(items).unwrap_or_default().iter().filter_map(bytes).map(|name| chooser::only_name(&String::from_utf8_lossy(&name))).filter(|name| !name.is_empty()).collect(),
+        filters,
+        filter: place.unwrap_or(0),
+        choices: get("choices").map(|list| items(list).iter().filter_map(choice).collect()).unwrap_or_default(),
+    }
+}
+
+fn chosen(answer: chooser::Answer) -> Results {
+    let uris: Vec<String> = answer.paths.iter().map(|path| chooser::address(path)).collect();
+
+    let mut results = Results::from([("uris", Value::from(uris)), ("writable", Value::from(true))]);
+
+    if let Some(Filter { name, rules }) = answer.filter {
+        results.insert("current_filter", Value::from((name, rules)));
+    }
+
+    if !answer.choices.is_empty() {
+        results.insert("choices", Value::from(answer.choices));
+    }
+
+    results
+}
+
+fn inner<'a>(value: &'a Value<'a>) -> &'a Value<'a> {
+    match value {
+        Value::Value(value) => inner(value),
+        value => value,
+    }
+}
+
+fn items<'a>(value: &'a Value<'a>) -> &'a [Value<'a>] {
+    match inner(value) {
+        Value::Array(list) => list,
+        _ => &[],
+    }
+}
+
+fn bytes(value: &Value) -> Option<Vec<u8>> {
+    items(value).iter().map(|byte| if let Value::U8(byte) = byte { Some(*byte) } else { None }).collect()
+}
+
+fn filter(value: &Value) -> Option<Filter> {
+    let Value::Structure(parts) = inner(value) else {
+        return None;
+    };
+
+    let [name, rules] = parts.fields() else {
+        return None;
+    };
+
+    let rule = |value: &Value| match inner(value) {
+        Value::Structure(parts) => match parts.fields() {
+            [Value::U32(kind), rule] => Some((*kind, plain(rule)?)),
+            _ => None,
+        },
+        _ => None,
+    };
+
+    Some(Filter { name: plain(name)?, rules: items(rules).iter().filter_map(rule).collect() })
+}
+
+fn choice(value: &Value) -> Option<Choice> {
+    let Value::Structure(parts) = inner(value) else {
+        return None;
+    };
+
+    let [id, label, options, chosen] = parts.fields() else {
+        return None;
+    };
+
+    let option = |value: &Value| match inner(value) {
+        Value::Structure(parts) => match parts.fields() {
+            [id, name] => Some((plain(id)?, plain(name)?)),
+            _ => None,
+        },
+        _ => None,
+    };
+
+    let options: Vec<(String, String)> = items(options).iter().filter_map(option).collect();
+
+    let chosen = plain(chosen).filter(|chosen| !chosen.is_empty());
+    let first = || options.first().map_or_else(|| String::from("false"), |(id, _)| id.clone());
+
+    Some(Choice { id: plain(id)?, label: plain(label)?, chosen: chosen.unwrap_or_else(first), options })
 }
 
 /// Text, however often it is wrapped.
