@@ -245,7 +245,7 @@ pub fn size(path: &Path) -> Option<(u32, u32)> {
         return None;
     }
 
-    let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(start));
+    let mut decoder = jpeg(start);
 
     decoder.decode_headers().ok()?;
 
@@ -254,7 +254,22 @@ pub fn size(path: &Path) -> Option<(u32, u32)> {
     Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
 }
 
+/// Reads a JPEG as large as they come. The decoder would refuse a panorama by itself.
+fn jpeg(bytes: Vec<u8>) -> zune_jpeg::JpegDecoder<zune_core::bytestream::ZCursor<Vec<u8>>> {
+    const LONGEST: usize = u16::MAX as usize;
+
+    let options = zune_core::options::DecoderOptions::default()
+        .jpeg_set_out_colorspace(zune_core::colorspace::ColorSpace::RGB)
+        .set_max_width(LONGEST)
+        .set_max_height(LONGEST);
+
+    zune_jpeg::JpegDecoder::new_with_options(zune_core::bytestream::ZCursor::new(bytes), options)
+}
+
 pub fn decode(path: &Path) -> Option<(usize, usize, usize, Vec<u8>)> {
+    /// What a small file says it has is taken from the memory at once, and this is close to a gigabyte.
+    const MOST: u64 = 1 << 28;
+
     let bytes = fs::read(path).ok()?;
 
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
@@ -263,16 +278,29 @@ pub fn decode(path: &Path) -> Option<(usize, usize, usize, Vec<u8>)> {
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
 
         let mut reader = decoder.read_info().ok()?;
+
+        let (width, height) = reader.info().size();
+
+        if u64::from(width) * u64::from(height) > MOST {
+            return None;
+        }
+
         let mut pixels = vec![0; reader.output_buffer_size()?];
         let info = reader.next_frame(&mut pixels).ok()?;
 
         return Some((info.width as usize, info.height as usize, info.color_type.samples(), pixels));
     }
 
-    let options = zune_core::options::DecoderOptions::default()
-        .jpeg_set_out_colorspace(zune_core::colorspace::ColorSpace::RGB);
+    let mut decoder = jpeg(bytes);
 
-    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(zune_core::bytestream::ZCursor::new(bytes), options);
+    decoder.decode_headers().ok()?;
+
+    let (width, height) = decoder.dimensions()?;
+
+    // no height is one that comes at the end of the file, which no camera writes
+    if !(1..=MOST).contains(&(width as u64 * height as u64)) {
+        return None;
+    }
 
     let pixels = decoder.decode().ok()?;
     let (width, height) = decoder.dimensions()?;

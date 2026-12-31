@@ -1,12 +1,13 @@
 use std::borrow::Cow;
 
 use vello::wgpu::{
-    Device, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
-    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
+    Device, ErrorFilter, Extent3d, Origin3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    Texture, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
 };
 
 use crate::graphics::image::{Bitmap, Picture};
 
+use super::wait::wait;
 use super::{shared, texture};
 
 // so many bytes at a time, since nothing else can be sent to the gpu during a write
@@ -20,6 +21,9 @@ const WRITE: usize = 4 * 1024 * 1024;
 pub fn upload(device: &Device, queue: &Queue, image: &Bitmap) -> Texture {
     let mut width = image.width();
     let mut height = image.height();
+
+    let refused = device.push_error_scope(ErrorFilter::Validation);
+    let no_room = device.push_error_scope(ErrorFilter::OutOfMemory);
 
     let texture = device.create_texture(&TextureDescriptor {
         label: None,
@@ -35,6 +39,21 @@ pub fn upload(device: &Device, queue: &Queue, image: &Bitmap) -> Texture {
         usage: texture::PICTURE,
         view_formats: &[],
     });
+
+    let no_room = wait(no_room.pop());
+    let refused = wait(refused.pop());
+
+    /*
+     * a window with a broken texture in it shows nothing at all, so an image the gpu
+     * does not take is left out: a clear pixel stands in for it
+     */
+    if let Some(error) = no_room.or(refused)
+        && (width, height) != (1, 1)
+    {
+        eprintln!("amane: an image of {width} by {height} is left out: {error}");
+
+        return upload(device, queue, &Bitmap::empty());
+    }
 
     let mut pixels = premultiplied(&image.pixels);
 
@@ -160,8 +179,28 @@ fn halve(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use vello::wgpu::{DeviceDescriptor, Instance, InstanceDescriptor, RequestAdapterOptions};
+
     use super::*;
     use crate::graphics::image::tests::noise;
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn what_the_gpu_refuses_is_left_out() {
+        let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = wait(instance.request_adapter(&RequestAdapterOptions::default()))
+            .expect("failed to find a gpu");
+        let (device, queue) =
+            wait(adapter.request_device(&DeviceDescriptor::default())).expect("failed to open gpu");
+
+        let longest = device.limits().max_texture_dimension_2d;
+
+        let width = |width| upload(&device, &queue, &noise(width, 2)).width();
+
+        // the default handler of errors would panic
+        assert_eq!(width(longest), longest);
+        assert_eq!(width(longest + 1), 1);
+    }
 
     // the way it says it is done, one new pixel at a time
     fn slowly(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {

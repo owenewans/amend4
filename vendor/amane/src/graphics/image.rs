@@ -5,25 +5,34 @@ mod svg;
 
 use std::any::TypeId;
 use std::collections::HashMap;
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Cursor, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use png::{ColorType, Decoder, Transformations};
-use vello::wgpu::Texture;
-use zune_jpeg::JpegDecoder;
+use png::{ColorType, Decoder, Reader, Transformations};
+use vello::wgpu::{Limits, Texture};
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
+use zune_jpeg::{JpegDecoder, JpegScale};
 
 use crate::changes;
+
+use shrink::Shrinker;
 
 use super::gpu;
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
 const JPEG_SIGNATURE: [u8; 3] = [0xFF, 0xD8, 0xFF];
+
+// the gpu is opened with the default limits, and a texture with a longer side is refused
+const LONGEST_SIDE: u32 = Limits::defaults().max_texture_dimension_2d;
+
+// a small file can say that it is an endless image, this much is a gigabyte once it is read
+const MOST_PIXELS: u64 = 1 << 28;
 
 // how much of the small copies no window shows is kept, in bytes: about a hundred wallpaper previews
 const KEPT_UNSHOWN: usize = 64 * 1024 * 1024;
@@ -177,14 +186,8 @@ fn decode(key: Key) {
     let (path, cover, blur) = &key;
 
     // a broken file stays empty instead of taking the shell down
-    let Some(image) = read(path) else {
+    let Some(image) = read_shrunk(path, *cover) else {
         return;
-    };
-
-    // only the small copy is kept, the full size one is dropped here
-    let image = match cover {
-        Some((width, height)) => shrink::to_cover(image, *width, *height),
-        None => image,
     };
 
     // blurred after shrinking, where there are far fewer pixels to average
@@ -281,11 +284,11 @@ pub fn read(path: &Path) -> Option<Bitmap> {
 
     // the file's first bytes say its format, whatever its name ends in
     if bytes.starts_with(&PNG_SIGNATURE) {
-        return decode_png(&bytes);
+        return decode_png(open_png(Cursor::new(&bytes))?);
     }
 
     if bytes.starts_with(&JPEG_SIGNATURE) {
-        return decode_jpeg(&bytes);
+        return decode_jpeg(&bytes, |whole| whole);
     }
 
     if path
@@ -299,14 +302,70 @@ pub fn read(path: &Path) -> Option<Bitmap> {
     None
 }
 
-fn decode_png(bytes: &[u8]) -> Option<Bitmap> {
-    let mut decoder = Decoder::new(Cursor::new(bytes));
+/*
+ * no larger than it is needed: a photo is shrunk while it is read, since all of its pixels
+ * at once can take a gigabyte, and a list may ask for several of them
+ */
+fn read_shrunk(path: &Path, cover: Option<(u32, u32)>) -> Option<Bitmap> {
+    let wanted = |whole| shrink::size(whole, cover);
+
+    let mut file = BufReader::with_capacity(256 * 1024, File::open(path).ok()?);
+
+    let start = file.fill_buf().ok()?;
+
+    if start.starts_with(&PNG_SIGNATURE) {
+        return shrink_png(open_png(file)?, wanted);
+    }
+
+    let image = if start.starts_with(&JPEG_SIGNATURE) {
+        decode_jpeg(&std::fs::read(path).ok()?, wanted)?
+    } else {
+        read(path)?
+    };
+
+    let size = wanted((image.width, image.height));
+
+    Some(shrink::shrink(image, size))
+}
+
+fn open_png<R: BufRead + Seek>(bytes: R) -> Option<Reader<R>> {
+    let mut decoder = Decoder::new(bytes);
 
     // palettes, tiny bit depths and 16 bit samples all turn into plain 8 bit channels
     decoder.set_transformations(Transformations::normalize_to_color8());
 
-    let mut reader = decoder.read_info().ok()?;
+    let reader = decoder.read_info().ok()?;
 
+    let (width, height) = reader.info().size();
+
+    (u64::from(width) * u64::from(height) <= MOST_PIXELS).then_some(reader)
+}
+
+// a row at a time, so there is never more of it in memory than the small copy
+fn shrink_png<R: BufRead + Seek>(
+    mut reader: Reader<R>,
+    wanted: impl Fn((u32, u32)) -> (u32, u32),
+) -> Option<Bitmap> {
+    let whole = reader.info().size();
+    let size = wanted(whole);
+
+    // the rows of an interlaced one do not come in order
+    if size == whole || reader.info().interlaced {
+        return Some(shrink::shrink(decode_png(reader)?, size));
+    }
+
+    let (color_type, _) = reader.output_color_type();
+
+    let mut small = Shrinker::new(whole, size);
+
+    while let Some(row) = reader.next_row().ok()? {
+        small.add(expand(row.data().to_vec(), color_type).as_chunks().0);
+    }
+
+    small.done()
+}
+
+fn decode_png<R: BufRead + Seek>(mut reader: Reader<R>) -> Option<Bitmap> {
     let size = reader.output_buffer_size()?;
 
     let mut pixels = vec![0; size];
@@ -352,27 +411,78 @@ fn expand(pixels: Vec<u8>, color_type: ColorType) -> Vec<u8> {
     }
 }
 
-fn decode_jpeg(bytes: &[u8]) -> Option<Bitmap> {
+/*
+ * a jpeg can be read at a half, a quarter or an eighth of its size, which takes a fraction of
+ * the time and memory; there still have to be a few pixels for each one that is wanted, since
+ * lines come out ragged where some stand for one pixel and others for two
+ */
+fn decode_jpeg(bytes: &[u8], wanted: impl Fn((u32, u32)) -> (u32, u32)) -> Option<Bitmap> {
     // a bitmap has four channels, jpeg only stores three
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX));
 
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
 
+    decoder.decode_headers().ok()?;
+
+    let whole = size_of_jpeg(&decoder)?;
+
+    if u64::from(whole.0) * u64::from(whole.1) > MOST_PIXELS {
+        return None;
+    }
+
+    // the rare file that says its height at the end is given room for as much as it can be
+    if whole.1 == 0 {
+        let most = MOST_PIXELS / u64::from(whole.0);
+
+        decoder.set_options(options.set_max_height(most.min(1 << 14) as usize));
+    }
+
+    const FEW: u32 = 3;
+
+    let (across, down) = wanted(whole);
+    let enough = ((across * FEW) as usize, (down * FEW) as usize);
+
+    let smaller = [JpegScale::Eighth, JpegScale::Quarter, JpegScale::Half]
+        .into_iter()
+        .filter_map(|scale| Some((scale, decoder.scaled_dimensions(scale)?)))
+        .find(|(_, (width, height))| *width >= enough.0 && *height >= enough.1);
+
+    if let Some((scale, (width, height))) = smaller {
+        let mut pixels = vec![0; decoder.scaled_output_buffer_size(scale)?];
+
+        decoder.decode_scaled_into(scale, &mut pixels).ok()?;
+
+        return Some(Bitmap {
+            width: width as u32,
+            height: height as u32,
+            pixels,
+        });
+    }
+
     let pixels = decoder.decode().ok()?;
 
+    let (width, height) = size_of_jpeg(&decoder)?;
+
+    Some(Bitmap {
+        width,
+        height,
+        pixels,
+    })
+}
+
+fn size_of_jpeg(decoder: &JpegDecoder<ZCursor<&[u8]>>) -> Option<(u32, u32)> {
     let info = decoder.info()?;
 
-    let bitmap = Bitmap {
-        width: u32::from(info.width),
-        height: u32::from(info.height),
-        pixels,
-    };
-
-    Some(bitmap)
+    Some((u32::from(info.width), u32::from(info.height)))
 }
 
 #[cfg(test)]
 pub mod tests {
+    use png::{BitDepth, Encoder, Writer};
+
     use super::*;
 
     // an image without any order in it, the same every time
@@ -392,6 +502,121 @@ pub mod tests {
             height,
             pixels,
         }
+    }
+
+    // 64 by 48
+    const PHOTO: &[u8] = include_bytes!("image/photo.jpg");
+
+    fn covers(width: u32, height: u32) -> impl Fn((u32, u32)) -> (u32, u32) {
+        move |whole| shrink::size(whole, Some((width, height)))
+    }
+
+    fn encoder(
+        bytes: &mut Vec<u8>,
+        size: (u32, u32),
+        color_type: ColorType,
+    ) -> Writer<&mut Vec<u8>> {
+        let mut encoder = Encoder::new(bytes, size.0, size.1);
+
+        encoder.set_color(color_type);
+        encoder.set_depth(BitDepth::Eight);
+
+        encoder.write_header().expect("failed to write a png")
+    }
+
+    #[test]
+    fn a_png_is_the_same_shrunk_while_it_is_read_as_afterwards() {
+        let noise = noise(50, 40).pixels;
+
+        let kinds = [
+            ColorType::Rgba,
+            ColorType::Rgb,
+            ColorType::GrayscaleAlpha,
+            ColorType::Grayscale,
+        ];
+
+        for kind in kinds {
+            let mut bytes = Vec::new();
+
+            encoder(&mut bytes, (50, 40), kind)
+                .write_image_data(&noise[..50 * 40 * kind.samples()])
+                .expect("failed to write a png");
+
+            let open = |bytes| open_png(Cursor::new(bytes)).expect("failed to open a png");
+
+            let meanwhile = shrink_png(open(&bytes[..]), covers(20, 10)).expect("failed to read");
+
+            let whole = decode_png(open(&bytes[..])).expect("failed to read");
+            let afterwards = shrink::shrink(whole, (20, 16));
+
+            assert_eq!((meanwhile.width, meanwhile.height), (20, 16));
+            assert_eq!(meanwhile.pixels, afterwards.pixels, "{kind:?}");
+
+            // one that is still being written is no picture yet
+            assert!(shrink_png(open(&bytes[..bytes.len() / 2]), covers(20, 10)).is_none());
+        }
+    }
+
+    #[test]
+    fn a_photo_is_read_no_larger_than_it_is_needed() {
+        let whole = decode_jpeg(PHOTO, |whole| whole).expect("failed to read the photo");
+
+        assert_eq!((whole.width, whole.height), (64, 48));
+
+        // three pixels for each one wanted
+        let cases = [
+            ((2, 1), (8, 6)),
+            ((3, 2), (16, 12)),
+            ((6, 4), (32, 24)),
+            ((11, 8), (64, 48)),
+        ];
+
+        for ((width, height), read) in cases {
+            let small = decode_jpeg(PHOTO, covers(width, height)).expect("failed to read");
+
+            assert_eq!((small.width, small.height), read);
+
+            // close to what the pixels are on average, with nothing see-through
+            let average = shrink::shrink(decode_jpeg(PHOTO, |whole| whole).unwrap(), read);
+
+            for (one, other) in small.pixels.iter().zip(&average.pixels) {
+                assert!(one.abs_diff(*other) <= 4, "{one} instead of {other}");
+            }
+
+            assert!(
+                small
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[3] == 255)
+            );
+        }
+    }
+
+    #[test]
+    fn endless_images_are_not_read() {
+        for (side, reads) in [(100, true), (100_000, false)] {
+            let mut bytes = Vec::new();
+
+            encoder(&mut bytes, (side, side), ColorType::Grayscale)
+                .write_chunk(png::chunk::IDAT, &[0x78, 0x9c, 3, 0, 0, 0, 0, 1])
+                .expect("failed to write a png");
+
+            assert_eq!(open_png(Cursor::new(&bytes)).is_some(), reads);
+        }
+
+        let mut photo = PHOTO.to_vec();
+
+        // where the frame says how high and wide it is
+        let frame = photo
+            .windows(2)
+            .position(|mark| mark == [0xFF, 0xC0])
+            .expect("no frame");
+
+        photo[frame + 5..frame + 9].fill(0xFF);
+
+        assert!(decode_jpeg(&photo, covers(8, 6)).is_none());
     }
 
     fn unshown(loaded: &mut HashMap<Key, Loaded>, name: &str, left: Option<Instant>) {

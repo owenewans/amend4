@@ -18,6 +18,8 @@ What amend4 changed
 - the windows of the lock are made as soon as it is asked for, so niri does not wait a second for them
 - vello only works out the part of a window that its shapes cover, and the result is kept for as long as the shapes stay the same
 - pictures are read on a few threads, go to the graphics card from there, and are not kept in memory twice
+- a picture that is shown small is made small while it is read, so a photo of a hundred megapixels does not fill the memory
+- a picture is never larger than a graphics card takes, however long it is, and one that is refused is left out instead of taking its window with it
 - a window that is out of sight for a while gives its memory back
 - a service says with `follows` and `next` what it waits for, and a thread can wait for services with a `Watch`, instead of looking again and again
 - large fonts of the system stay on disk, and only what is drawn of them is read

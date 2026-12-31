@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{PipeReader, Read, Write};
+use std::io::{self, PipeReader, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -47,12 +47,13 @@ const PICTURES: [(&str, &str); 2] = [("image/png", "png"), ("image/jpeg", "jpg")
 const FILES: &str = "text/uri-list";
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
 
-/// More than this is not worth keeping.
+/// More than this is not worth keeping. A photo of fifty megapixels is a hundred megabytes as a
+/// PNG, and that is what browsers make of all they copy.
 const LONGEST_TEXT: u64 = 1024 * 1024;
-const LARGEST_PICTURE: u64 = 48 * 1024 * 1024;
+const LARGEST_PICTURE: u64 = 512 * 1024 * 1024;
 
 /// All the pictures together may take this much of the disk, unless everything is kept.
-const PICTURES_IN_ALL: u64 = 256 * 1024 * 1024;
+const PICTURES_IN_ALL: u64 = LARGEST_PICTURE;
 
 // kept apart, since the settings must not be waited for while the list is held
 static REMEMBER: AtomicBool = AtomicBool::new(true);
@@ -95,6 +96,9 @@ pub struct Clip {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub picture: String,
     pub pinned: bool,
+    /// Which of the [`TURNS`] it was copied in, and nothing before a restart.
+    #[serde(skip)]
+    pub turn: u64,
 }
 
 impl Clip {
@@ -132,8 +136,16 @@ impl Clip {
             FILES => self.files.clone().into_bytes(),
             GNOME_FILES => format!("copy\n{}", self.files.trim_end().replace("\r\n", "\n")).into_bytes(),
             _ if TEXT.contains(&wanted) => self.text.clone().into_bytes(),
-            _ if wanted.starts_with("image/") => self.path().and_then(|path| fs::read(path).ok()).unwrap_or_default(),
             _ => Vec::new(),
+        }
+    }
+
+    /// Writes that to the program.
+    fn send(&self, wanted: &str, mut to: fs::File) -> io::Result<()> {
+        match self.path().filter(|_| wanted.starts_with("image/")) {
+            // straight from the disk, however large it is
+            Some(path) => io::copy(&mut fs::File::open(path)?, &mut to).map(drop),
+            None => to.write_all(&self.content(wanted)),
         }
     }
 }
@@ -193,7 +205,14 @@ impl Clips {
     }
 
     /// Puts something at the top. What was copied before only moves there.
-    fn add(&mut self, mut clip: Clip) -> Clip {
+    fn add(&mut self, clip: Clip) -> Clip {
+        // offering it is the next thing that happens
+        self.put(clip, TURNS.load(Ordering::Relaxed) + 1)
+    }
+
+    /// Puts something above all that was copied before it. A large picture can take a while to
+    /// come, and something else may have been copied by then.
+    fn put(&mut self, mut clip: Clip, turn: u64) -> Clip {
         match self.list.iter().position(|known| known.is_same(&clip)) {
             Some(index) => clip = self.list.remove(index),
             None => {
@@ -203,7 +222,11 @@ impl Clips {
             }
         }
 
-        self.list.insert(0, clip.clone());
+        clip.turn = clip.turn.max(turn);
+
+        let place = self.list.iter().position(|known| known.turn <= clip.turn).unwrap_or(self.list.len());
+
+        self.list.insert(place, clip.clone());
 
         self.trim();
         self.save();
@@ -233,7 +256,10 @@ impl Clips {
             // the last picture stays, however large it is
             let fits = count <= most && (count == 1 || size <= room);
 
-            room = room.saturating_sub(size);
+            // and one that does not does not take the smaller ones after it along
+            if fits {
+                room = room.saturating_sub(size);
+            }
 
             fits
         });
@@ -259,10 +285,12 @@ impl Clips {
 
     /// Copies a PNG or JPEG file as a picture.
     pub fn copy_picture(path: &Path) {
+        let arrived = fs::File::open(path).and_then(|file| Arrived::within(&folder(), file));
+
         let held = hold(&PICTURES_HELD);
 
-        let clip = fs::read(path)
-            .and_then(|bytes| keep(&bytes))
+        let clip = arrived
+            .and_then(Arrived::keep)
             .map(|picture| Self::write().add(Clip { picture, ..Default::default() }));
 
         drop(held);
@@ -396,7 +424,10 @@ fn sweep() {
         // only what this put here itself
         let ours = name.starts_with(PICTURE) && PICTURES.iter().any(|(_, end)| name.ends_with(end));
 
-        if ours && !used.contains(&name) {
+        // what was on its way when the shell went down
+        let half = name.starts_with(PICTURE) && name.ends_with(HALF) && !name.starts_with(&coming());
+
+        if (ours && !used.contains(&name)) || half {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -405,24 +436,84 @@ fn sweep() {
 }
 
 const PICTURE: &str = "picture-";
+const HALF: &str = ".tmp";
 
-/// Writes a picture to its own file, named after what is in it, and says how that is called.
-fn keep(bytes: &[u8]) -> std::io::Result<String> {
-    let end = if bytes.starts_with(&[0xff, 0xd8]) { "jpg" } else { "png" };
+/// What the pictures begin with that this process has not all of yet.
+fn coming() -> String {
+    format!("{PICTURE}{}-", std::process::id())
+}
 
-    let mark = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |mark, byte| (mark ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+/// A picture that has come in, and is not in the list yet.
+struct Arrived {
+    temporary: PathBuf,
+    name: String,
+}
 
-    let name = format!("{PICTURE}{mark:016x}.{end}");
-    let path = folder().join(&name);
+impl Arrived {
+    /// Writes a picture down in this folder while it comes. A large one has no business in memory.
+    fn within(folder: &Path, mut from: impl Read) -> io::Result<Self> {
+        static COMES: AtomicU64 = AtomicU64::new(0);
 
-    if !path.exists() {
-        let temporary = path.with_extension("tmp");
+        let temporary = folder.join(format!("{}{}{HALF}", coming(), COMES.fetch_add(1, Ordering::Relaxed)));
 
-        fs::write(&temporary, bytes)?;
-        fs::rename(&temporary, &path)?;
+        let mut arrived = Self { temporary, name: String::new() };
+
+        let mut file = fs::File::create(&arrived.temporary)?;
+        let mut piece = vec![0; 256 * 1024];
+
+        let (mut start, mut size, mut mark) = ([0; 2], 0_u64, 0xcbf2_9ce4_8422_2325_u64);
+
+        loop {
+            let bytes = match from.read(&mut piece) {
+                Ok(count) => &piece[..count],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+
+            if bytes.is_empty() {
+                break;
+            }
+
+            file.write_all(bytes)?;
+
+            for (place, byte) in start.iter_mut().skip(size.min(2) as usize).zip(bytes) {
+                *place = *byte;
+            }
+
+            mark = bytes.iter().fold(mark, |mark, byte| (mark ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+            size += bytes.len() as u64;
+
+            if size > LARGEST_PICTURE {
+                return Err(io::Error::other(format!("it is larger than {} MB", LARGEST_PICTURE >> 20)));
+            }
+        }
+
+        if size == 0 {
+            return Err(io::Error::other("there is nothing in it"));
+        }
+
+        let end = if start == [0xff, 0xd8] { "jpg" } else { "png" };
+
+        // after what is in it, so the same picture is there only once
+        arrived.name = format!("{PICTURE}{mark:016x}.{end}");
+
+        Ok(arrived)
     }
 
-    Ok(name)
+    /// Gives it its place, and says how it is called there. It has to get into the list before
+    /// [`PICTURES_HELD`] is let go of.
+    fn keep(self) -> io::Result<String> {
+        fs::rename(&self.temporary, self.temporary.with_file_name(&self.name))?;
+
+        Ok(self.name.clone())
+    }
+}
+
+impl Drop for Arrived {
+    fn drop(&mut self) {
+        // nothing is there any more once it has its place
+        let _ = fs::remove_file(&self.temporary);
+    }
 }
 
 /// What another program offers.
@@ -599,16 +690,20 @@ impl Watch {
             std::thread::spawn(move || {
                 let text = text.and_then(|pipe| words(pipe)).unwrap_or_default();
                 let files = files.and_then(|pipe| words(pipe)).unwrap_or_default();
-                let bytes = picture.and_then(|pipe| whole(pipe, LARGEST_PICTURE));
+                let picture = picture.map(|pipe| Arrived::within(&folder(), pipe));
 
                 let _held = hold(&PICTURES_HELD);
 
-                let picture = bytes.and_then(|bytes| keep(&bytes).ok()).unwrap_or_default();
+                let picture = picture.map_or(Ok(String::new()), |arrived| arrived.and_then(Arrived::keep)).unwrap_or_else(|error| {
+                    eprintln!("amend4: could not keep a picture that was copied: {error}");
+
+                    String::new()
+                });
 
                 let clip = Clip { text, files, picture, ..Default::default() };
 
                 if !clip.text.trim().is_empty() || !clip.picture.is_empty() {
-                    Clips::write().add(clip);
+                    Clips::write().put(clip, turn);
                 }
             });
         }
@@ -731,7 +826,7 @@ macro_rules! protocol {
                         std::thread::spawn(move || {
                             waits(&fd);
 
-                            let _ = fs::File::from(fd).write_all(&clip.content(&mime_type));
+                            let _ = clip.send(&mime_type, fs::File::from(fd));
                         });
                     }
                     $sources::Event::Cancelled => source.destroy(),
@@ -806,6 +901,63 @@ mod tests {
 
         assert!(sending.join().unwrap().is_ok());
         assert_eq!(came.len(), long.len());
+    }
+
+    #[test]
+    fn a_picture_is_named_after_what_is_in_it() {
+        let folder = std::env::temp_dir().join(format!("amend4-clipboard-{}", std::process::id()));
+
+        fs::create_dir_all(&folder).unwrap();
+
+        let there = || fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.file_name().into_string().unwrap()).collect::<Vec<_>>();
+
+        // comes in pieces of a single byte
+        struct Slow<'a>(&'a [u8]);
+
+        impl Read for Slow<'_> {
+            fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+                (&mut self.0).take(1).read(into)
+            }
+        }
+
+        let photo = [0xff, 0xd8, 0xff, 1, 2, 3];
+
+        for _ in 0..2 {
+            let name = Arrived::within(&folder, Slow(&photo)).unwrap().keep().unwrap();
+
+            assert_eq!(name, "picture-342a1cf10ac85d29.jpg");
+            assert_eq!(fs::read(folder.join(&name)).unwrap(), photo);
+            assert_eq!(there(), [name]);
+        }
+
+        // nothing is left of what did not come, or was not wanted after all
+        assert!(Arrived::within(&folder, &b""[..]).is_err());
+
+        drop(Arrived::within(&folder, &b"abc"[..]).unwrap());
+
+        assert_eq!(there().len(), 1);
+
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn what_takes_long_to_come_goes_below_what_was_copied_after_it() {
+        let mut clips = Clips::of(vec![Clip { id: 1, text: String::from("old"), ..Default::default() }]);
+
+        let text = |text: &str| Clip { text: String::from(text), ..Default::default() };
+
+        clips.put(text("second"), 2);
+        clips.put(text("third"), 3);
+        clips.put(text("first, but slow"), 1);
+
+        let order = |clips: &Clips| clips.list.iter().map(|clip| clip.text.clone()).collect::<Vec<_>>();
+
+        assert_eq!(order(&clips), ["third", "second", "first, but slow", "old"]);
+
+        // the same again is the latest
+        clips.put(text("old"), 4);
+
+        assert_eq!(order(&clips), ["old", "third", "second", "first, but slow"]);
     }
 
     #[test]
