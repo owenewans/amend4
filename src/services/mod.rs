@@ -53,6 +53,7 @@ pub mod qt;
 pub mod root;
 pub mod scenery;
 pub mod screens;
+pub mod screensaver;
 pub mod session;
 pub mod share;
 pub mod sharing;

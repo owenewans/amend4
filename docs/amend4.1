@@ -426,6 +426,16 @@ which takes the root password once. It works from the next login on. A login wit
 keeps them in its database: the shell turns on its Secret Service, and the bus starts it when a password is asked for.
 Which group programs may see is chosen once in KeePassXC, in the settings of the database.
 KeePassXC asks before it gives an entry to a program for the first time.
+When gnome\-keyring holds the passwords at that moment, the shell ends it, and starts KeePassXC again if it was open.
+.PP
+The database locks together with the screen, and a finger or the password of the user opens it again. Both are switches in KeePassXC, under Security, on from the start:
+.B Lock databases when session is locked
+and
+.BR "Enable database quick unlock" .
+KeePassXC takes the password of the database itself the first time after its start. After that the shell asks, in the window it also has for root.
+KeePassXC waits 25 seconds for the answer, and the window closes with it.
+A finger works there once it may confirm instead of the root password, see
+.BR FINGERPRINT .
 .PP
 Only one of them can run, so with gnome-keyring nothing is filled in from KeePassXC, and
 .B amend4 passwords

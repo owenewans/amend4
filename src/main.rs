@@ -181,6 +181,7 @@ fn start() {
     services::memory::serve();
     services::greet::serve();
     services::finger::serve();
+    services::screensaver::serve();
     services::looks::serve();
     services::qt::serve();
     services::iconset::serve();

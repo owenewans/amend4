@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use amane::{Animation, Bus, Service};
 use zbus::blocking::{Connection, MessageIterator};
@@ -19,7 +19,7 @@ use super::account;
 use super::finger;
 use super::held::shared;
 use super::vaults::{self, Trouble};
-use crate::config::Settings;
+use crate::config::{Settings, Source};
 use crate::i18n::t;
 use crate::state::Panels;
 use crate::ui::motion;
@@ -31,8 +31,14 @@ const AUTHORITY: &str = "org.freedesktop.PolicyKit1.Authority";
 const OURS: &str = "/org/amend4/PolicyKit1/AuthenticationAgent";
 const AGENT: &str = "org.freedesktop.PolicyKit1.AuthenticationAgent";
 
+const KEEPASS: &str = "org.keepassxc.KeePassXC.unlockDatabase";
+const KEEPASS_WAITS: Duration = Duration::from_secs(25);
+
 #[derive(Clone, Default)]
 pub struct Ask {
+    cookie: String,
+    pub icon: &'static str,
+    pub fills: bool,
     pub message: String,
     pub what: String,
     pub user: String,
@@ -47,7 +53,7 @@ pub struct Ask {
 }
 
 pub struct Asking {
-    pub ask: Option<Ask>,
+    asks: Vec<Ask>,
     pub trouble: &'static str,
     shown: Animation,
 }
@@ -56,13 +62,17 @@ shared!(Asking);
 
 impl Service for Asking {
     fn new() -> Self {
-        Self { ask: None, trouble: "", shown: motion::animation(0) }
+        Self { asks: Vec::new(), trouble: "", shown: motion::animation(0) }
     }
 
     fn listen() {}
 }
 
 impl Asking {
+    pub fn ask(&self) -> Option<&Ask> {
+        self.asks.last()
+    }
+
     pub fn progress(&self) -> f32 {
         self.shown.value()
     }
@@ -86,7 +96,7 @@ enum Said {
     Wrong,
 }
 
-static TALK: Mutex<Option<(String, Sender<Event>)>> = Mutex::new(None);
+static TALK: Mutex<Vec<(String, Sender<Event>)>> = Mutex::new(Vec::new());
 
 static CANCELLED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -103,7 +113,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn tell(event: Event) {
-    if let Some((_, to)) = &*lock(&TALK) {
+    if let Some((_, to)) = lock(&TALK).last() {
         let _ = to.send(event);
     }
 }
@@ -130,6 +140,7 @@ pub fn put() -> Option<Put> {
 
 struct Request {
     call: Message,
+    action: String,
     cookie: String,
     message: String,
     what: String,
@@ -146,7 +157,15 @@ impl Request {
             return None;
         }
 
-        let what = ["command_line", "program"].iter().find_map(|name| details.get(*name)).cloned().unwrap_or(action);
+        let what = ["command_line", "program"].iter().find_map(|name| details.get(*name)).cloned().unwrap_or_else(|| action.clone());
+
+        let (message, what) = match action.as_str() {
+            KEEPASS => (
+                String::from(t("Unlock the KeePassXC database", "Разблокировать базу KeePassXC")),
+                String::from(t("KeePassXC waits for 25 seconds", "KeePassXC ждёт 25 секунд")),
+            ),
+            _ => (message, what),
+        };
 
         let me = unsafe { libc::getuid() };
 
@@ -160,7 +179,11 @@ impl Request {
 
         let users = numbers.into_iter().filter_map(user_name).collect();
 
-        Some(Self { cookie, message, what, users, call })
+        Some(Self { action, cookie, message, what, users, call })
+    }
+
+    fn can_be_filled(&self) -> bool {
+        self.action != KEEPASS || vaults::source() != Source::Keepass
     }
 }
 
@@ -219,6 +242,8 @@ fn follow(forgotten: bool) {
     }
 
     if !registry.listening {
+        let _ = bus.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "StartServiceByName", &(NAME, 0u32));
+
         registry.listening = listen(bus);
     }
 
@@ -337,6 +362,11 @@ fn take(bus: &Connection, calls: MessageIterator, to: &Sender<Request>) {
 
         match method.as_str() {
             "BeginAuthentication" => match Request::read(call.clone()) {
+                Some(request) if request.action == KEEPASS && !lock(&TALK).is_empty() => {
+                    let bus = bus.clone();
+
+                    std::thread::spawn(move || handle(&bus, &request));
+                }
                 Some(request) => drop(to.send(request)),
                 None => refuse(bus, &call, "org.freedesktop.DBus.Error.InvalidArgs", "This cannot be read"),
             },
@@ -355,9 +385,9 @@ fn take(bus: &Connection, calls: MessageIterator, to: &Sender<Request>) {
 fn take_back(cookie: String) {
     let talk = lock(&TALK);
 
-    match &*talk {
-        Some((known, to)) if *known == cookie => drop(to.send(Event::Cancel)),
-        _ => drop(lock(&CANCELLED).insert(cookie)),
+    match talk.iter().find(|(known, _)| *known == cookie) {
+        Some((_, to)) => drop(to.send(Event::Cancel)),
+        None => drop(lock(&CANCELLED).insert(cookie)),
     }
 }
 
@@ -375,15 +405,15 @@ fn handle(bus: &Connection, request: &Request) {
             return refuse_cancelled(bus, request);
         }
 
-        *talk = Some((request.cookie.clone(), to.clone()));
+        talk.push((request.cookie.clone(), to.clone()));
     }
 
     let allowed = !request.users.is_empty() && converse(request, &to, &events);
 
-    *lock(&TALK) = None;
+    lock(&TALK).retain(|(cookie, _)| *cookie != request.cookie);
     *lock(&PUT) = Some(Put::default());
 
-    Asking::write().ask = None;
+    Asking::write().asks.retain(|ask| ask.cookie != request.cookie);
 
     if allowed {
         let _ = bus.reply(&request.call.header(), &());
@@ -396,8 +426,8 @@ fn refuse_cancelled(bus: &Connection, request: &Request) {
     refuse(bus, &request.call, "org.freedesktop.PolicyKit1.Error.Cancelled", "Authentication was cancelled");
 }
 
-fn change(change: impl FnOnce(&mut Ask)) {
-    if let Some(ask) = &mut Asking::write().ask {
+fn change(cookie: &str, change: impl FnOnce(&mut Ask)) {
+    if let Some(ask) = Asking::write().asks.iter_mut().find(|ask| ask.cookie == cookie) {
         change(ask);
     }
 }
@@ -416,7 +446,10 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
         asking.shown = motion::animation(260);
         asking.shown.to(1.0);
 
-        asking.ask = Some(Ask {
+        asking.asks.push(Ask {
+            cookie: request.cookie.clone(),
+            icon: if request.action == KEEPASS { "keepassxc" } else { "" },
+            fills: request.can_be_filled(),
             message: request.message.clone(),
             what: request.what.clone(),
             user: request.users[0].clone(),
@@ -425,8 +458,8 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
         });
     }
 
-    if Settings::read().config.polkit.fill {
-        ask_vault(&request.users[0], false, to);
+    if Settings::read().config.polkit.fill && request.can_be_filled() {
+        ask_vault(&request.cookie, &request.users[0], false, to);
     }
 
     let start = |user: usize, round| Helper::start(&request.users[user], &request.cookie, round, to);
@@ -442,10 +475,17 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
     let gone = || Some((String::from(t("polkit cannot check passwords here", "polkit здесь не может проверить пароль")), true));
 
     if first && helper.is_none() {
-        change(|ask| ask.note = gone());
+        change(&request.cookie, |ask| ask.note = gone());
     }
 
-    while let Ok(event) = events.recv() {
+    let until = (request.action == KEEPASS).then(|| Instant::now() + KEEPASS_WAITS);
+
+    let next = || match until {
+        Some(until) => events.recv_timeout(until.saturating_duration_since(Instant::now())).ok(),
+        None => events.recv().ok(),
+    };
+
+    while let Some(event) = next() {
         match event {
             Event::Cancel => return false,
             Event::Said(from, _) if from != round => {}
@@ -453,7 +493,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
             Event::Said(_, Said::Asks { text, plain }) => {
                 waits = true;
 
-                change(|ask| ask.finger = false);
+                change(&request.cookie, |ask| ask.finger = false);
 
                 let password = is_password(&text);
 
@@ -461,7 +501,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
                     early = None;
                 }
 
-                change(|ask| {
+                change(&request.cookie, |ask| {
                     ask.plain = plain;
                     ask.question = if password { String::new() } else { text };
                     ask.checking = early.is_some();
@@ -472,7 +512,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
                 let text = finger.map_or(text, String::from);
 
                 if finger.is_some() {
-                    change(|ask| ask.finger = true);
+                    change(&request.cookie, |ask| ask.finger = true);
                 }
 
                 if finger.is_some() && !wrong && complaint.is_some() {
@@ -483,7 +523,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
                     complaint = Some(text.clone());
                 }
 
-                change(|ask| ask.note = Some((text, wrong)));
+                change(&request.cookie, |ask| ask.note = Some((text, wrong)));
             }
             Event::Said(_, Said::Wrong) => {
                 let note = match complaint.take() {
@@ -499,7 +539,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
 
                 answered = false;
 
-                change(|ask| {
+                change(&request.cookie, |ask| {
                     ask.checking = false;
                     ask.plain = false;
                     ask.question.clear();
@@ -516,7 +556,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
 
                 early = begun.then_some(text);
 
-                change(|ask| {
+                change(&request.cookie, |ask| {
                     ask.checking = begun;
 
                     ask.note = match () {
@@ -540,7 +580,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
 
                 *lock(&PUT) = Some(Put::default());
 
-                change(|ask| {
+                change(&request.cookie, |ask| {
                     ask.user.clone_from(&request.users[user]);
                     ask.checking = false;
                     ask.plain = false;
@@ -550,16 +590,16 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
                     ask.note = note;
                 });
 
-                if Settings::read().config.polkit.fill {
-                    ask_vault(&request.users[user], false, to);
+                if Settings::read().config.polkit.fill && request.can_be_filled() {
+                    ask_vault(&request.cookie, &request.users[user], false, to);
                 }
             }
             Event::Fill => {
-                if !Asking::read().ask.as_ref().is_some_and(|ask| ask.filling) {
-                    ask_vault(&request.users[user], true, to);
+                if request.can_be_filled() && !Asking::read().asks.iter().any(|ask| ask.cookie == request.cookie && ask.filling) {
+                    ask_vault(&request.cookie, &request.users[user], true, to);
                 }
             }
-            Event::Aside => change(|ask| ask.aside = true),
+            Event::Aside => change(&request.cookie, |ask| ask.aside = true),
             Event::Filled { user: whose, .. } if whose != request.users[user] => {}
             Event::Filled { wanted, result, .. } => {
                 let note = match result {
@@ -572,7 +612,7 @@ fn converse(request: &Request, to: &Sender<Event>, events: &Receiver<Event>) -> 
                     Err(trouble) => Some((trouble.told(vaults::source()), true)),
                 };
 
-                change(|ask| {
+                change(&request.cookie, |ask| {
                     ask.filling = false;
                     ask.aside = false;
 
@@ -618,7 +658,7 @@ fn is_password(question: &str) -> bool {
     question.is_empty() || question.ends_with("password") || question.starts_with("пароль")
 }
 
-fn ask_vault(user: &str, wanted: bool, to: &Sender<Event>) {
+fn ask_vault(cookie: &str, user: &str, wanted: bool, to: &Sender<Event>) {
     let (title, source) = {
         let polkit = &Settings::read().config.polkit;
 
@@ -627,7 +667,7 @@ fn ask_vault(user: &str, wanted: bool, to: &Sender<Event>) {
 
     let (user, to) = (String::from(user), to.clone());
 
-    change(|ask| ask.filling = true);
+    change(cookie, |ask| ask.filling = true);
 
     std::thread::spawn(move || {
         let aside = || drop(to.send(Event::Aside));

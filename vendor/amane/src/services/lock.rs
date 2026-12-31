@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -5,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::pam::{self, Session};
 use crate::changes;
+use crate::watch;
 use crate::{PamConfig, PamError, PamResult, Service};
 
 // set by Lock::start, taken by the event loop when it wakes
@@ -79,7 +81,9 @@ impl Lock {
     }
 
     pub(crate) fn set_active(active: bool) {
-        ACTIVE.store(active, Ordering::Relaxed);
+        if ACTIVE.swap(active, Ordering::SeqCst) != active {
+            watch::tell(TypeId::of::<Self>());
+        }
     }
 
     /*

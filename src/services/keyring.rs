@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use amane::Service;
 
 use super::held::shared;
-use super::{find, ini, keepass, quote, root};
+use super::{find, ini, keepass, quote, root, vaults};
 use crate::config::{write_atomically, write_privately};
 use crate::i18n::t;
 use crate::paths;
@@ -176,7 +176,9 @@ fn watch() {
 
         let state = state(Keeper::Keepass);
 
-        Keyring::write().state = state;
+        if std::mem::replace(&mut Keyring::write().state, state) != state {
+            vaults::refresh();
+        }
 
         if state == State::Open {
             break;
@@ -208,6 +210,8 @@ pub fn set(wanted: Keeper) {
             keyring.told = done.err().unwrap_or_default();
             (keyring.state, keyring.keeper) = (state, keeper);
         }
+
+        vaults::refresh();
 
         if keeper == Keeper::Keepass {
             watch();
@@ -252,16 +256,10 @@ pub fn show() {
 fn turn_on() -> Result<(), String> {
     let program = find("keepassxc").ok_or_else(|| String::from(t("It takes the package keepassxc", "Нужен пакет keepassxc")))?;
 
-    if keepass::standing() == keepass::Standing::Other {
-        return Err(String::new());
-    }
-
     let say = |error: io::Error| error.to_string();
 
     let file = paths::settings("keepassxc/keepassxc.ini");
     let known = fs::read_to_string(&file).unwrap_or_default();
-
-    let was_on = ini::get(&known, "FdoSecrets", "Enabled").as_deref() == Some("true");
 
     write_privately(&file, &enabled(&known)).map_err(say)?;
     write_atomically(&service(), &unit(&program, database().as_deref())).map_err(say)?;
@@ -271,8 +269,20 @@ fn turn_on() -> Result<(), String> {
         .stdout(Stdio::null())
         .status();
 
-    if !was_on && keepass::is_running() {
-        return Err(String::from(t("Restart KeePassXC for it", "Перезапустите KeePassXC, чтобы заработало")));
+    keepass::end_login_keyring();
+
+    if keepass::standing() == keepass::Standing::Other {
+        return Err(String::from(t("Another program holds the passwords already", "Пароли уже хранит другая программа")));
+    }
+
+    if keepass::is_running() && !keepass::is_ours() {
+        if !keepass::leave() {
+            return Err(String::from(t("Restart KeePassXC for it", "Перезапустите KeePassXC, чтобы заработало")));
+        }
+
+        let known = fs::read_to_string(&file).unwrap_or_default();
+
+        write_privately(&file, &enabled(&known)).map_err(say)?;
     }
 
     keepass::wake();

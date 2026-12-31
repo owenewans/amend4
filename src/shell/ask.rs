@@ -41,8 +41,8 @@ fn send() {
 pub fn view(monitor: &Monitor) -> LayerWindow {
     let asking = Asking::read();
 
-    let Some(ask) = asking.ask.as_ref().filter(|ask| !ask.aside && is_here(monitor)) else {
-        if asking.ask.is_none() {
+    let Some(ask) = asking.ask().filter(|ask| !ask.aside && is_here(monitor)) else {
+        if asking.ask().is_none() {
             forget();
         }
 
@@ -142,6 +142,10 @@ fn content(c: &Scheme, ask: &Ask) -> Column {
 }
 
 fn sign(c: &Scheme, ask: &Ask) -> Rectangle {
+    if !ask.icon.is_empty() && ui::has_icon(ask.icon) {
+        return ui::app(c, ask.icon, SIGN);
+    }
+
     let program = ask.what.split_whitespace().next().filter(|path| path.starts_with('/')).and_then(|path| path.rsplit('/').next());
 
     match program {
@@ -190,6 +194,10 @@ fn field(c: &Scheme, ask: &Ask, width: f32) -> Rectangle {
         .on_submit(|_| send());
 
     let input = if ask.plain { input } else { input.password() };
+
+    if !ask.fills {
+        return ui::field(c, Some(icons::KEY), width, TALL, input);
+    }
 
     let ends = |index: usize| Ends::ALL.beside(index, 2);
 

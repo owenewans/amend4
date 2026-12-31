@@ -13,7 +13,7 @@ use hkdf::Hkdf;
 use num_bigint::BigUint;
 use sha2::Sha256;
 use zbus::blocking::{Connection, MessageIterator};
-use zbus::message::Type;
+use zbus::message::{Flags, Type};
 use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, Message};
 
@@ -65,14 +65,14 @@ pub fn standing() -> Standing {
     }
 }
 
+fn login_keyring_process(bus: &Connection) -> Option<u32> {
+    owner_process(bus, NAME).filter(|process| fs::read_to_string(format!("/proc/{process}/comm")).is_ok_and(|name| name.starts_with("gnome-keyring")))
+}
+
 pub fn login_keyring() -> Option<bool> {
     let bus = BUS.as_ref()?;
 
-    let process = owner_process(bus, NAME)?;
-
-    if !fs::read_to_string(format!("/proc/{process}/comm")).is_ok_and(|name| name.starts_with("gnome-keyring")) {
-        return None;
-    }
+    login_keyring_process(bus)?;
 
     let reply = bus.call_method(Some(NAME), PATH, Some(SERVICE), "ReadAlias", &"default").ok()?;
 
@@ -110,6 +110,53 @@ pub fn wake() {
 
         std::thread::sleep(STEP);
     }
+}
+
+pub fn end_login_keyring() -> bool {
+    const TRIES: u32 = 30;
+    const STEP: Duration = Duration::from_millis(100);
+
+    let Some(bus) = BUS.as_ref() else {
+        return false;
+    };
+
+    let Some(process) = login_keyring_process(bus) else {
+        return false;
+    };
+
+    unsafe { libc::kill(process.cast_signed(), libc::SIGTERM) };
+
+    (0..TRIES).any(|_| {
+        std::thread::sleep(STEP);
+
+        owner_process(bus, NAME) != Some(process)
+    })
+}
+
+pub fn is_ours() -> bool {
+    Keepass::find().is_ok()
+}
+
+pub fn leave() -> bool {
+    const TRIES: u32 = 150;
+    const STEP: Duration = Duration::from_millis(100);
+
+    let Some(bus) = BUS.as_ref() else {
+        return false;
+    };
+
+    let ask = || {
+        let call = Message::method_call("/keepassxc", "appExit")?.destination(WINDOW)?.interface(WINDOW)?.with_flags(Flags::NoReplyExpected)?.build(&())?;
+
+        bus.send(&call)
+    };
+
+    ask().is_ok()
+        && (0..TRIES).any(|_| {
+            std::thread::sleep(STEP);
+
+            !is_running()
+        })
 }
 
 pub fn password(title: &str, user: &str, wanted: bool, aside: &dyn Fn()) -> Result<String, Trouble> {
