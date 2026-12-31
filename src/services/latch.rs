@@ -2,19 +2,23 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use amane::{Lock, Service, Watch};
 use serde::{Deserialize, Serialize};
 
 use super::keyring::{self, Keeper, Keyring};
+use super::keepass::Standing;
+use super::notify::Note;
 use super::{find, greet, keepass};
 use crate::config::write_privately;
 use crate::i18n::t;
 use crate::paths;
+use crate::ui::icons;
 
 const SEALER: &str = "systemd-creds";
 const NAME: &str = "--name=amend4-keepassxc";
@@ -171,18 +175,16 @@ pub fn serve() {
     thread::spawn(|| keepass::follow_window(nudge));
 
     thread::spawn(move || {
-        if now() == Latch::On && Keyring::read().keeper == Keeper::Keepass {
-            keepass::wake();
-        }
-
         tend(&news);
     });
 }
 
 fn tend(news: &Receiver<()>) {
     const AGAIN: Duration = Duration::from_secs(3);
+    const APART: Duration = Duration::from_secs(20);
 
     let mut opened: Option<String> = None;
+    let mut woken: Option<Instant> = None;
 
     loop {
         let base = keyring::led_base().filter(|_| now() == Latch::On);
@@ -192,6 +194,16 @@ fn tend(news: &Receiver<()>) {
 
         if !is_there || Lock::active() || window != opened {
             opened = None;
+        }
+
+        let may_wake = is_there && window.is_none() && !Lock::active() && Keyring::read().keeper == Keeper::Keepass;
+
+        if may_wake && woken.is_none_or(|then| then.elapsed() > APART) {
+            woken = Some(Instant::now());
+
+            keyring::wake();
+
+            continue;
         }
 
         if let Some(base) = base.as_ref().filter(|_| is_there && opened.is_none() && window.is_some() && !Lock::active()) {
@@ -215,16 +227,65 @@ fn tend(news: &Receiver<()>) {
 fn open(base: &Path) {
     let kept = fs::read_to_string(file()).ok().and_then(|sealed| unseal(&sealed));
 
-    match kept {
-        Some(kept) if kept.base == base && fits(base, &kept.password) => {
-            keepass::open_base(base, &kept.password);
+    let Some(kept) = kept.filter(|kept| kept.base == base && (is_older(base, &file()) || fits(base, &kept.password))) else {
+        return show(Latch::Stale);
+    };
 
-            show(Latch::On);
+    keepass::open_base(base, &kept.password);
 
-            keyring::refresh();
-        }
-        _ => show(Latch::Stale),
+    match settled() {
+        Standing::Locked if !fits(base, &kept.password) => return show(Latch::Stale),
+        Standing::Empty => advise(),
+        _ => {}
     }
+
+    if let Ok(sealed) = fs::File::open(file()) {
+        let _ = sealed.set_modified(SystemTime::now());
+    }
+
+    show(Latch::On);
+
+    keyring::refresh();
+}
+
+fn is_older(one: &Path, other: &Path) -> bool {
+    let changed = |path: &Path| fs::metadata(path).and_then(|data| data.modified()).ok();
+
+    changed(one).zip(changed(other)).is_some_and(|(one, other)| one < other)
+}
+
+fn settled() -> Standing {
+    const TRIES: u32 = 20;
+    const STEP: Duration = Duration::from_millis(250);
+
+    for _ in 0..TRIES {
+        thread::sleep(STEP);
+
+        let standing = keepass::standing();
+
+        if standing != Standing::Locked {
+            return standing;
+        }
+    }
+
+    Standing::Locked
+}
+
+fn advise() {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+
+    if TOLD.swap(true, Ordering::Relaxed) {
+        return;
+    }
+
+    let title = t("KeePassXC will ask again", "KeePassXC спросит пароль ещё раз");
+
+    let body = t(
+        "The database is open, but no group in it is meant for programs. Choose one: Database, Database settings, Secret Service Integration",
+        "База открыта, но в ней не выбрана группа для программ. Выберите её: База данных, Параметры базы данных, Интеграция Secret Service",
+    );
+
+    Note::new(title, body).symbol(icons::KEY).action("show", t("Open KeePassXC", "Открыть KeePassXC"), keyring::show).send();
 }
 
 #[cfg(test)]
@@ -236,6 +297,31 @@ mod tests {
         assert!(!Latch::Off.is_on() && !Latch::Off.asks());
         assert!(Latch::On.is_on() && !Latch::On.asks());
         assert!([Latch::Asks, Latch::Checks, Latch::Wrong, Latch::Stale, Latch::Unsealed].iter().all(|latch| latch.is_on() && latch.asks()));
+    }
+
+    #[test]
+    fn a_base_that_did_not_change_is_not_tried_again() {
+        let folder = std::env::temp_dir().join(format!("amend4-latch-{}", std::process::id()));
+
+        fs::create_dir_all(&folder).unwrap();
+
+        let (base, sealed) = (folder.join("base"), folder.join("sealed"));
+
+        fs::write(&base, "").unwrap();
+        assert!(!is_older(&base, &sealed));
+
+        fs::write(&sealed, "").unwrap();
+
+        let set = |path: &Path, seconds: u64| fs::File::options().append(true).open(path).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+
+        set(&base, 100);
+        set(&sealed, 200);
+        assert!(is_older(&base, &sealed));
+
+        set(&base, 300);
+        assert!(!is_older(&base, &sealed));
+
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

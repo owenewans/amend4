@@ -411,7 +411,25 @@ fn refusal() -> String {
 fn enabled(text: &str) -> String {
     let text = ini::with(text, "FdoSecrets", "Enabled", Some("true"));
 
-    if ini::get(&text, "GUI", "ShowTrayIcon").is_some() { text } else { ini::with(&text, "GUI", "ShowTrayIcon", Some("true")) }
+    ["ShowTrayIcon", "MinimizeOnClose"]
+        .into_iter()
+        .fold(text, |text, key| if ini::get(&text, "GUI", key).is_some() { text } else { ini::with(&text, "GUI", key, Some("true")) })
+}
+
+pub fn wake() {
+    if keepass::is_running() {
+        return;
+    }
+
+    let file = paths::settings("keepassxc/keepassxc.ini");
+    let known = fs::read_to_string(&file).unwrap_or_default();
+    let wanted = enabled(&known);
+
+    if wanted != known && let Err(error) = write_privately(&file, &wanted) {
+        eprintln!("amend4: could not change the settings of KeePassXC: {error}");
+    }
+
+    keepass::wake();
 }
 
 fn unit(program: &Path, database: Option<&Path>) -> String {
@@ -535,8 +553,9 @@ mod tests {
     fn the_settings_of_keepassxc_stay() {
         let text = enabled("[General]\nConfigVersion=2\n\n[GUI]\nCompactMode=true\n");
 
-        assert_eq!(text, "[General]\nConfigVersion=2\n\n[GUI]\nCompactMode=true\nShowTrayIcon=true\n\n[FdoSecrets]\nEnabled=true\n");
+        assert_eq!(text, "[General]\nConfigVersion=2\n\n[GUI]\nCompactMode=true\nShowTrayIcon=true\nMinimizeOnClose=true\n\n[FdoSecrets]\nEnabled=true\n");
         assert_eq!(enabled(&text), text);
         assert!(enabled("[GUI]\nShowTrayIcon=false\n").contains("ShowTrayIcon=false"));
+        assert!(enabled("[GUI]\nMinimizeOnClose=false\n").contains("MinimizeOnClose=false"));
     }
 }

@@ -476,6 +476,8 @@ A finger works there once it may confirm instead of the root password, see
 The switch
 .B Open it without the master password
 in the settings, under General, asks for the master password once. From then on the shell opens the database after the login, after the lock screen and when its disk is connected, and one that was locked by hand stays locked.
+Closing the window of KeePassXC leaves it in the tray, and when it was ended the shell starts it again, because a program that has to start it gets a window that asks for the password.
+KeePassXC also asks at every search of a program while no group is chosen for programs, even with the database open, and the shell says so once.
 The password is sealed by
 .BR systemd\-creds (1)
 for this user on this computer, with its TPM where there is one, in
