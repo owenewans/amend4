@@ -4,6 +4,7 @@ pub struct Monitor {
     pub name: String,
 
     // dimensions in widget units, with the compositor and App scale factors already accounted for
-    pub width: u32,
-    pub height: u32,
+    // and a part of a unit at the end, or what lies at the far edges would miss them by a pixel
+    pub width: f32,
+    pub height: f32,
 }

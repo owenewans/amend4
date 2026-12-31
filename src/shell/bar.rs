@@ -15,7 +15,7 @@ use amane::{
 };
 
 use super::{arrange, frame};
-use crate::config::{Bar, BarItem, BarStyle, Config, Edge, FrameColor, Join, LayoutSign, Numerals, Settings};
+use crate::config::{Bar, BarItem, BarStyle, Config, Edge, FrameColor, Join, LayoutSign, Numerals, Settings, on_pixels};
 use crate::i18n::t;
 use crate::services::capture::{self, Recording, Shot};
 use crate::services::casts::Casts;
@@ -74,10 +74,10 @@ pub struct Measures {
 
 impl Measures {
     pub fn of(bar: &Bar) -> Self {
-        let room = |value: f32| value.clamp(0.0, WIDEST).round();
+        let room = |value: f32| on_pixels(value.clamp(0.0, WIDEST));
 
         Self {
-            size: bar.size.clamp(SMALLEST, LARGEST).round(),
+            size: on_pixels(bar.size.clamp(SMALLEST, LARGEST)),
             above: room(bar.above),
             below: room(bar.below),
             sides: room(bar.sides),
@@ -101,9 +101,9 @@ fn from_edge(config: &Config, space: f32) -> f32 {
     let thick = frame::thickness(config);
 
     match config.bar.style {
-        BarStyle::Float => thick + FLOAT + space,
+        BarStyle::Float => thick + on_pixels(FLOAT) + space,
         _ if thick <= 0.0 || covers(config) => space,
-        _ => space.max(thick + CLEAR),
+        _ => space.max(thick + on_pixels(CLEAR)),
     }
 }
 
@@ -207,7 +207,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let (thick, radius) = (frame::thickness(config), frame::radius(config));
 
     let edge = bar.edge;
-    let screen = (monitor.width as f32, monitor.height as f32);
+    let screen = (monitor.width, monitor.height);
 
     // the bar goes along this, wherever it is
     let width = if edge.upright() { screen.1 } else { screen.0 };
@@ -215,7 +215,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     // where the buttons are, and where the bar ends
     let (line, reserved) = depth(config);
 
-    let height = reserved + radius.max(if edge.upright() { BESIDE } else { LABELS });
+    let height = reserved + radius.max(on_pixels(if edge.upright() { BESIDE } else { LABELS }));
 
     let ground = frame::ground(&c, config);
 
@@ -283,7 +283,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let (left_width, center_width, right_width) = (left.width, center.width, right.width);
 
     // what stands outside the shape of a style gets a pill, or it is lost on a bright wallpaper
-    let around = m.above.min(m.below).min(3.0);
+    let around = on_pixels(m.above.min(m.below).min(3.0));
 
     let pill = |x: f32, width: f32| {
         (width > 1.0).then(|| {
@@ -349,7 +349,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             }
 
             if center_width > 1.0 {
-                let (x, wide) = (starts[1] - ROOM, center_width + ROOM * 2.0);
+                let (x, wide) = (on_pixels(starts[1] - ROOM), on_pixels(center_width + ROOM * 2.0));
 
                 layers.push(Box::new(hanging(place(x, from, wide, reserved - from), edge, true, true).fill(ground)));
                 layers.push(Box::new(corner(x - radius, from, radius, Side::TopRight, ground)));
@@ -359,7 +359,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             bordered = true;
         }
         BarStyle::SplitHug => {
-            let (left_end, right_start) = (starts[0] + left_width + ROOM, starts[2] - ROOM);
+            let (left_end, right_start) = (on_pixels(starts[0] + left_width + ROOM), on_pixels(starts[2] - ROOM));
 
             layers.push(Box::new(hanging(place(outer, top, left_end - outer, whole), edge, false, true).fill(ground)));
             layers.push(Box::new(corner(left_end, from, radius, Side::TopLeft, ground)));

@@ -6,7 +6,7 @@ use std::time::Instant;
 use amane::{Color, Full, Keyboard, Layer, LayerWindow, Monitor, Parent, Rectangle, Stack, Zone, children, window_size};
 
 use super::{bar, frame};
-use crate::config::{Edge, Settings};
+use crate::config::{Edge, Settings, on_pixels};
 use crate::panels::{self, Spot, switcher};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme};
@@ -223,9 +223,9 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     // the end of the way is overshot a little, which the size cannot do
     let lift = |from: f32| (1.0 - grown) * 14.0 * (from * 2.0 - 1.0);
 
-    let (x, y) = ((x + left + lift(across)).round(), (y + up + lift(along)).round());
+    let (x, y) = (on_pixels(x + left + lift(across)), on_pixels(y + up + lift(along)));
 
-    let place = surface::Spot { x, y, screen: (monitor.width as f32, monitor.height as f32) };
+    let place = surface::Spot { x, y, screen: (monitor.width, monitor.height) };
 
     let panel = surface::mounted(&c, panel, place, panels::radius(current), true).opacity(clear);
 
@@ -244,8 +244,8 @@ fn fitted(monitor: &Monitor, panel: Rectangle) -> Rectangle {
     let (around, gap) = (bar::around(), panels::distance() * 2.0);
 
     let room = (
-        monitor.width as f32 - around.left - around.right - gap,
-        monitor.height as f32 - around.top - around.bottom - gap,
+        monitor.width - around.left - around.right - gap,
+        monitor.height - around.top - around.bottom - gap,
     );
 
     let (width, height) = (width_of(&panel), height_of(&panel));
@@ -274,10 +274,10 @@ fn merged(c: &Scheme, panel: Rectangle, (x, y): (f32, f32), part: f32) -> Rectan
 
     let ground = frame::ground(c, &Settings::read().config);
 
-    let (width, height) = (width_of(&panel), height_of(&panel));
+    let (width, height) = (on_pixels(width_of(&panel)), height_of(&panel));
 
-    let tall = (height * part).round().max(1.0);
-    let bend = frame::radius(&Settings::read().config).clamp(16.0, 28.0).min(tall);
+    let tall = on_pixels((height * part).max(1.0));
+    let bend = frame::radius(&Settings::read().config).clamp(on_pixels(16.0), on_pixels(28.0)).min(tall);
 
     let round = TOP.min(tall);
 
@@ -293,7 +293,7 @@ fn merged(c: &Scheme, panel: Rectangle, (x, y): (f32, f32), part: f32) -> Rectan
     let corner = |side| Rectangle::new().width(bend).height(bend).child(inner_corner(bend, side, ground));
 
     // whole pixels, or a line shows where the pieces meet
-    let place = Rectangle::new().width(width + bend * 2.0).height(tall).translate((x - bend).round(), (y + height - tall).round());
+    let place = Rectangle::new().width(width + bend * 2.0).height(tall).translate(on_pixels(x - bend), on_pixels(y + height - tall));
 
     place.child(Stack::new(children![
         at(0.0, tall - bend, corner(Side::BottomRight)),

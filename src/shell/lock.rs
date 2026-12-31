@@ -44,7 +44,7 @@ struct Screen<'a> {
 
 impl<'a> From<&'a Monitor> for Screen<'a> {
     fn from(monitor: &'a Monitor) -> Self {
-        Self { name: &monitor.name, size: (monitor.width as f32, monitor.height as f32), shrunk: 1.0 }
+        Self { name: &monitor.name, size: (monitor.width, monitor.height), shrunk: 1.0 }
     }
 }
 

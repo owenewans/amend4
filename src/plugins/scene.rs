@@ -145,8 +145,8 @@ fn ledges(monitor: &Monitor) -> Vec<Ledge> {
 
     let floor = Ledge {
         x: around.left,
-        y: monitor.height as f32 - below,
-        width: monitor.width as f32 - around.left - around.right,
+        y: monitor.height - below,
+        width: monitor.width - around.left - around.right,
         radius: 0.0,
         hangs: false,
     };
@@ -216,7 +216,7 @@ fn window(monitor: &Monitor, front: bool) -> LayerWindow {
         return away(namespace, layer);
     }
 
-    let size = (monitor.width as f32, monitor.height as f32);
+    let size = (monitor.width, monitor.height);
 
     let dark = luminance(Theme::colors().surface) < 0.5;
 

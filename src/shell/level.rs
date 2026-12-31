@@ -223,7 +223,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     let away = behind_bar + AWAY;
 
-    let screen = (monitor.width as f32, monitor.height as f32);
+    let screen = (monitor.width, monitor.height);
 
     let (x, y) = match wall {
         Wall::Left => (away, (screen.1 - height) / 2.0),

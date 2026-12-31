@@ -5,7 +5,7 @@
 
 use amane::{Color, Full, Horizontal, Layer, LayerWindow, Monitor, Parent, Rectangle, Stack, Vertical, Zone, children};
 
-use crate::config::{Config, Edge, FrameColor, Settings};
+use crate::config::{Config, Edge, FrameColor, Settings, on_pixels};
 use crate::theme::{Scheme, Theme, alpha};
 use crate::ui::shapes::{Side, inner_corner};
 
@@ -23,11 +23,11 @@ pub fn width() -> f32 {
 
 /// Whole pixels: half of one leaves a blurry line along the screen.
 pub fn thickness(config: &Config) -> f32 {
-    config.frame.width.clamp(0.0, THICKEST).round()
+    on_pixels(config.frame.width.clamp(0.0, THICKEST))
 }
 
 pub fn radius(config: &Config) -> f32 {
-    config.frame.radius.clamp(0.0, ROUNDEST).round()
+    on_pixels(config.frame.radius.clamp(0.0, ROUNDEST))
 }
 
 /// What the bar stands on.
@@ -59,7 +59,7 @@ pub fn far_edge(monitor: &Monitor) -> LayerWindow {
     let edge = config.bar.edge;
     let deep = thick + radius;
 
-    let long = if edge.upright() { monitor.height } else { monitor.width } as f32;
+    let long = if edge.upright() { monitor.height } else { monitor.width };
 
     // placed for a strip on top, and turned to the other edges
     let place = |along: f32, across: f32, w: f32, h: f32| {

@@ -205,7 +205,7 @@ fn uncover(monitor: &Monitor, part: Option<f32>) -> LayerWindow {
         return super::away("amend4-capture", Layer::Overlay);
     };
 
-    let size = (monitor.width as f32, monitor.height as f32);
+    let size = (monitor.width, monitor.height);
 
     let Some(mut shade) = COVERS.with_borrow(|covers| covers.get(&monitor.name).map(|cover| cover.shade)) else {
         return super::away("amend4-capture", Layer::Overlay);

@@ -7,6 +7,7 @@ What amend4 changed
 - keys repeat while they are held
 - text inputs know a selection, the clipboard, Delete, whole words and a click between two letters, long text goes along with the cursor, and an empty input leaves the arrows and Backspace to its window
 - the scale of the whole shell can be set while it runs, with `set_scale_factor`
+- a monitor tells its exact size at every scale, not a rounded one
 - `on_held` tells a layer window which of Shift, Ctrl, Alt and Super are down and whether Caps Lock is on, and `Key::BackTab` is Tab with Shift
 - `on_release` tells when a drag is over
 - a rectangle can have a name, so that the pointer stays with it when the list around it moves

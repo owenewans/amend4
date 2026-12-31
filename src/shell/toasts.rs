@@ -190,7 +190,7 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
 
     let edge = around.top + 12.0;
 
-    let screen = (monitor.width as f32, monitor.height as f32);
+    let screen = (monitor.width, monitor.height);
 
     // the window reaches to the edge of the screen, so nothing is cut off on the way out
     let beside = if side == Side::Left { around.left } else { around.right } + 12.0;

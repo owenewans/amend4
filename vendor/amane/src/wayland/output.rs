@@ -76,8 +76,8 @@ pub fn describe(info: &OutputInfo, scale_factor: ScaleFactor) -> Monitor {
     Monitor {
         name,
 
-        width: scale_factor.logical(width).round() as u32,
-        height: scale_factor.logical(height).round() as u32,
+        width: scale_factor.logical(width),
+        height: scale_factor.logical(height),
     }
 }
 

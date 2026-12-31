@@ -18,7 +18,7 @@ pub mod weather;
 
 use amane::{Key, Monitor, Rectangle, TextInput};
 
-use crate::config::{Edge, LauncherLook, LauncherPlace, Settings};
+use crate::config::{Edge, LauncherLook, LauncherPlace, Settings, on_pixels};
 use crate::plugins;
 use crate::shell::{bar, dock, frame};
 use crate::state::{Panel, Panels};
@@ -76,7 +76,7 @@ pub fn build(c: &Scheme, monitor: &Monitor, panel: Panel) -> (Rectangle, Spot) {
 }
 
 fn draw(c: &Scheme, monitor: &Monitor, panel: Panel) -> (Rectangle, Spot) {
-    let (width, height) = (monitor.width as f32, monitor.height as f32);
+    let (width, height) = (monitor.width, monitor.height);
 
     let around = bar::around();
 
@@ -156,7 +156,7 @@ pub fn inset() -> f32 {
 
 /// The top left corner of a panel on its monitor.
 pub fn place(monitor: &Monitor, panel: &Rectangle, spot: &Spot) -> (f32, f32) {
-    let (screen_width, screen_height) = (monitor.width as f32, monitor.height as f32);
+    let (screen_width, screen_height) = (monitor.width, monitor.height);
     let (width, height) = (width_of(panel), height_of(panel));
 
     let docked = dock::reserved() > 0.0;
@@ -217,7 +217,7 @@ pub fn place(monitor: &Monitor, panel: &Rectangle, spot: &Spot) -> (f32, f32) {
     };
 
     // letters only stand on whole pixels, and would shake against what is behind them
-    (x.round(), y.round())
+    (on_pixels(x), on_pixels(y))
 }
 
 /// A field that is typed into as soon as its panel is there. A panel on its way out does not take

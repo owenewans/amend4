@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -1312,6 +1313,7 @@ impl Settings {
         crate::ui::tint::set_on(self.config.tint_icons);
         crate::ui::surface::set(&self.config.surface);
         crate::services::clipboard::set(&self.config.clipboard);
+        SCALE.store(usable(self.config.scale).to_bits(), Ordering::Relaxed);
         amane::set_scale_factor(usable(self.config.scale));
     }
 
@@ -1323,6 +1325,19 @@ impl Settings {
 /// How much larger than usual everything is drawn.
 pub fn scale() -> f32 {
     usable(Settings::read().config.scale)
+}
+
+/// The same without the settings, since it is asked for all over a view.
+static SCALE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+/// The closest length that is whole pixels on the screen. Where two pieces or two windows meet in
+/// the middle of a pixel, the wallpaper shines through between them.
+pub fn on_pixels(length: f32) -> f32 {
+    on_pixels_at(length, f32::from_bits(SCALE.load(Ordering::Relaxed)))
+}
+
+fn on_pixels_at(length: f32, scale: f32) -> f32 {
+    (length * scale).round() / scale
 }
 
 /// The smallest and the largest scale at which the settings can still be used to leave it again.
@@ -1380,6 +1395,19 @@ fn write_as(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lengths_end_on_whole_pixels_at_every_scale() {
+        for percent in 50..=250 {
+            let scale = percent as f32 / 100.0;
+
+            for length in [1.0, 10.0, 24.0, 40.0, 1920.0 / scale - 34.0] {
+                let pixels = on_pixels_at(length, scale) * scale;
+
+                assert!((pixels - pixels.round()).abs() < 0.001 && (pixels - length * scale).abs() <= 0.501, "{length} at {scale}");
+            }
+        }
+    }
 
     #[test]
     fn settings_survive_a_round_trip() {

@@ -235,7 +235,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
 
     // the very first frame comes before the compositor has said how much room there is
     if width < 1.0 {
-        (width, height) = (monitor.width as f32, monitor.height as f32);
+        (width, height) = (monitor.width, monitor.height);
     } else {
         remember_room(&monitor.name, (width, height));
     }
@@ -1176,7 +1176,7 @@ fn build(
     let spot = Spot {
         x: (left + area.x) / scale,
         y: (top + area.y) / scale,
-        screen: (monitor.width as f32 / scale, monitor.height as f32 / scale),
+        screen: (monitor.width / scale, monitor.height / scale),
     };
 
     let body = match kind {

@@ -217,7 +217,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let settings = Settings::read();
     let config = &settings.config;
 
-    let (width, height) = (monitor.width as f32, monitor.height as f32);
+    let (width, height) = (monitor.width, monitor.height);
 
     let thick = frame::thickness(config);
 

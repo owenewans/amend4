@@ -37,7 +37,7 @@ impl Service for Monitors {
 fn note(monitor: &Monitor) {
     let mut known = MONITORS.lock().unwrap_or_else(PoisonError::into_inner);
 
-    let size = (monitor.width as f32, monitor.height as f32);
+    let size = (monitor.width, monitor.height);
 
     match known.iter_mut().find(|(name, _)| *name == monitor.name) {
         Some((_, before)) if *before == size => return,

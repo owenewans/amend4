@@ -534,7 +534,7 @@ fn pieces(screen: f32, long: f32, from: f32, zoom: f32, dense: f32) -> Vec<(f32,
 
 /// Everything there is to see, on whichever window it belongs.
 fn drawn(c: &Scheme, backdrop: &Backdrop, monitor: &Monitor, zoom: f32) -> Vec<Box<dyn Widget>> {
-    let size = (monitor.width as f32, monitor.height as f32);
+    let size = (monitor.width, monitor.height);
     let (width, height) = size;
 
     let travelled = if backdrop.endless() { travelled(&monitor.name, backdrop.options.step) } else { 0.0 };
@@ -665,7 +665,7 @@ pub fn behind(monitor: &Monitor) -> LayerWindow {
         return window(NAME, drawn(&c, &backdrop, monitor, zoom));
     }
 
-    let size = (monitor.width as f32, monitor.height as f32);
+    let size = (monitor.width, monitor.height);
 
     let copy = if options.scene == Scene::Picture {
         let picture = Image::cover(backdrop.picture_on(&monitor.name));

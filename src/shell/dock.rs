@@ -276,7 +276,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         first + [pinned, others].into_iter().filter(|count| *count > 0).map(|count| plate(count) + JOINT).sum::<f32>() - JOINT
     };
 
-    let screen = monitor.width as f32;
+    let screen = monitor.width;
     let output = monitor.name.as_str();
 
     let around = bar::around();
@@ -325,7 +325,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let mut layers: Items = Vec::new();
 
     let spot =
-        surface::Spot { x: aside + (screen - width) / 2.0, y: monitor.height as f32 - top(), screen: (screen, monitor.height as f32) };
+        surface::Spot { x: aside + (screen - width) / 2.0, y: monitor.height - top(), screen: (screen, monitor.height) };
 
     let corner = ui::tile_corner(tile) + PAD;
 
