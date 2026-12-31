@@ -612,6 +612,18 @@ pub fn step(by: isize) -> Option<usize> {
 }
 
 impl Chooser {
+    fn is_second(&mut self, path: &Path) -> bool {
+        const TWICE: Duration = Duration::from_millis(400);
+
+        let is_second = self.tapped.take().is_some_and(|(before, at)| before == path && at.elapsed() < TWICE);
+
+        if !is_second {
+            self.tapped = Some((path.to_path_buf(), Instant::now()));
+        }
+
+        is_second
+    }
+
     fn pick(&mut self, path: &Path) {
         self.chosen = Some(path.to_path_buf());
         self.anchor = Some(path.to_path_buf());
@@ -625,8 +637,6 @@ impl Chooser {
 }
 
 pub fn tap(path: &Path, shift: bool, ctrl: bool) {
-    const TWICE: Duration = Duration::from_millis(400);
-
     let twice = {
         let mut chooser = Chooser::write();
 
@@ -651,10 +661,9 @@ pub fn tap(path: &Path, shift: bool, ctrl: bool) {
             return;
         }
 
-        let twice = chooser.tapped.take().is_some_and(|(before, at)| before == path && at.elapsed() < TWICE);
+        let twice = chooser.is_second(path);
 
         if !twice {
-            chooser.tapped = Some((path.to_path_buf(), Instant::now()));
             chooser.marked.clear();
         }
 
@@ -669,11 +678,24 @@ pub fn tap(path: &Path, shift: bool, ctrl: bool) {
 }
 
 pub fn toggle(path: &Path) {
-    let mut chooser = Chooser::write();
+    let twice = {
+        let mut chooser = Chooser::write();
 
-    chooser.mark(path);
-    chooser.chosen = Some(path.to_path_buf());
-    chooser.anchor = Some(path.to_path_buf());
+        let twice = chooser.is_second(path);
+
+        if !twice || !chooser.marked.iter().any(|marked| marked == path) {
+            chooser.mark(path);
+        }
+
+        chooser.chosen = Some(path.to_path_buf());
+        chooser.anchor = Some(path.to_path_buf());
+
+        twice
+    };
+
+    if twice {
+        accept();
+    }
 }
 
 pub fn open_chosen() {

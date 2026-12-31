@@ -10,10 +10,12 @@ use std::time::{Duration, SystemTime};
 use std::{env, fs};
 
 use amane::{Service, Watch};
+use serde_json::Value as Json;
 use zbus::blocking::Connection;
 use zbus::blocking::fdo::DBusProxy;
 use zbus::zvariant::OwnedValue;
 
+use super::casts::Casts;
 use super::greet;
 use super::portal::{self, is_there};
 use super::windows::{Compositor, compositor};
@@ -227,28 +229,59 @@ pub fn files_lead_here() -> bool {
 }
 
 pub fn look_after_files(bus: &Connection) {
+    const AGAIN: Duration = Duration::from_secs(2);
+
     let news = Watch::new([TypeId::of::<Settings>()]);
 
     let mut known = None;
+    let mut waits = false;
 
     loop {
         let on = Settings::read().config.file_window && !greet::active();
 
         if known.replace(on) != Some(on) {
             match lead_files(on) {
-                Ok(is_new) => {
-                    FILES_LEAD_HERE.store(on, Relaxed);
-
-                    if is_new && is_there(bus, PORTAL) {
-                        portal::restart(bus, PORTAL);
-                    }
-                }
+                Ok(is_new) => waits |= is_new,
                 Err(error) => eprintln!("amend4: programs keep their own windows for files: {error}"),
             }
         }
 
-        news.wait(None);
+        if waits && !is_in_use(bus) {
+            waits = false;
+
+            if is_there(bus, PORTAL) {
+                portal::restart(bus, PORTAL);
+            }
+        }
+
+        FILES_LEAD_HERE.store(on && !waits, Relaxed);
+
+        news.wait(waits.then_some(AGAIN));
     }
+}
+
+fn is_in_use(bus: &Connection) -> bool {
+    const ASKED: &str = "/org/freedesktop/portal/desktop/request";
+
+    if !is_there(bus, PORTAL) {
+        return false;
+    }
+
+    let answer = bus.call_method(Some(PORTAL), ASKED, Some("org.freedesktop.DBus.Introspectable"), "Introspect", &());
+
+    let is_asked = answer.is_ok_and(|answer| answer.body().deserialize::<String>().is_ok_and(|text| text.contains("<node name=")));
+
+    is_asked || !Casts::read().list.is_empty() || is_watched(&amane::output("pw-dump -N 2>/dev/null"))
+}
+
+fn is_watched(dump: &str) -> bool {
+    let nodes: Json = serde_json::from_str(dump).unwrap_or_default();
+
+    nodes.as_array().into_iter().flatten().any(|node| {
+        let info = &node["info"];
+
+        info["state"] == "running" && info["props"]["media.name"].as_str().is_some_and(|name| name.starts_with("xdph-streaming"))
+    })
 }
 
 fn lead_files(on: bool) -> Result<bool, String> {
@@ -658,6 +691,14 @@ mod tests {
         // a second time changes nothing
         assert_eq!(put(&after, "preferred", CAST, "amend4"), after);
         assert_eq!(first(&put(&after, "preferred", CAST, "wlr")), "wlr");
+    }
+
+    #[test]
+    fn only_a_running_stream_is_watched() {
+        let dump = |state: &str, name: &str| format!(r#"[{{"id": 1, "type": "x"}}, {{"id": 2, "info": {{"state": "{state}", "props": {{"media.name": "{name}"}}}}}}]"#);
+
+        assert!(is_watched(&dump("running", "xdph-streaming-1")));
+        assert!(!is_watched(&dump("suspended", "xdph-streaming-1")) && !is_watched(&dump("running", "song")) && !is_watched(""));
     }
 
     #[test]
