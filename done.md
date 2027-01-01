@@ -32,7 +32,7 @@ What the branch `tv.gif` adds to amend4
 - **A page for app themes**<br>All of these switches are in one place in the settings
 - **Light or dark widgets**<br>Each widget on the desktop can be light or dark on its own, whatever the system is
 - **Flat app icons**<br>Without gradients, like on Android
-- **Sharp icons in the tray**<br>Small pictures of programs give way to large ones, and Discord shows messages, a call and a muted microphone with its own sign
+- **Sharp icons at any scale**<br>The shell turns the pictures of programs into vectors by itself and draws them on whole pixels, even from 24×24. And Discord shows messages, a call and a muted microphone with its own sign
 - **Modes of the launcher by name**<br>`@shell`, `@emoji`, `@files`, `@browser` and others, and a lone `@` lists them. They work in Russian and in the wrong keyboard layout too
 - **Ctrl+C in a screenshot**<br>Copies what is selected, there is no button to press
 - **Material icons in programs**<br>Folders, files and buttons of Dolphin, KeePassXC, GTK and other apps in the colors of the palette. Off until you turn it on

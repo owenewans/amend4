@@ -1,4 +1,5 @@
 use crate::animation::moving;
+use crate::graphics::image::Kept;
 use crate::graphics::{Area, Corners, Renderer, image, reads_time};
 use crate::input::Target;
 use crate::style::Kind;
@@ -100,8 +101,26 @@ fn paint(rectangle: &Rectangle, renderer: &mut Renderer, area: Area, radius: Cor
 }
 
 fn paint_image(fill: &Image, renderer: &mut Renderer, area: Area, radius: Corners) {
+    if fill.sharp
+        && let Some((whole, width, height)) = renderer.whole(area)
+    {
+        let exact = image::load(&fill.path, Kept::Exact(width, height), fill.blur);
+
+        if let Some(image) = exact.or_else(|| image::like(&fill.path)) {
+            renderer.image(whole, radius, image, whole, fill.flipped);
+        }
+
+        return;
+    }
+
+    let kept = fill.thumbnail.map_or(Kept::Whole, |(width, height)| Kept::Cover(width, height));
+
+    let shown = image::load(&fill.path, kept, fill.blur);
+
+    let shown = if fill.sharp { shown.or_else(|| image::like(&fill.path)) } else { shown };
+
     // still decoding, or unreadable
-    let Some(image) = image::load(&fill.path, fill.thumbnail, fill.blur) else {
+    let Some(image) = shown else {
         return;
     };
 

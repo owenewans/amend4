@@ -1,3 +1,4 @@
+mod exact;
 mod queue;
 mod shrink;
 mod soften;
@@ -125,7 +126,14 @@ impl PartialEq for Picture {
 struct Decoded;
 
 // a file, the size it is shrunk to cover (none for its own size), and how far it is blurred
-type Key = (PathBuf, Option<(u32, u32)>, u32);
+type Key = (PathBuf, Kept, u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kept {
+    Whole,
+    Cover(u32, u32),
+    Exact(u32, u32),
+}
 
 struct Loaded {
     // none while it is still decoding, or when it could not be read
@@ -143,10 +151,10 @@ static LOADED: LazyLock<Mutex<HashMap<Key, Loaded>>> = LazyLock::new(|| Mutex::n
  * on threads of its own; until it is done this gives none and the image is
  * left out, then the window is woken to draw it
  */
-pub fn load(path: &Path, cover: Option<(u32, u32)>, blur: u32) -> Option<Arc<Picture>> {
+pub fn load(path: &Path, kept: Kept, blur: u32) -> Option<Arc<Picture>> {
     let mut loaded = lock(&LOADED);
 
-    let key = (path.to_path_buf(), cover, blur);
+    let key = (path.to_path_buf(), kept, blur);
 
     if let Some(entry) = loaded.get_mut(&key) {
         if entry.image.is_none() {
@@ -173,18 +181,26 @@ pub fn load(path: &Path, cover: Option<(u32, u32)>, blur: u32) -> Option<Arc<Pic
     None
 }
 
-fn decode(key: Key) {
-    let (path, cover, blur) = &key;
+pub fn like(path: &Path) -> Option<Arc<Picture>> {
+    let loaded = lock(&LOADED);
 
-    // a broken file stays empty instead of taking the shell down
-    let Some(image) = read(path) else {
-        return;
+    let sizes = loaded.iter().filter(|((known, kept, blur), _)| known == path && *blur == 0 && matches!(kept, Kept::Exact(..)));
+
+    sizes.filter_map(|(_, entry)| entry.image.clone()).max_by_key(|image| image.width())
+}
+
+fn decode(key: Key) {
+    let (path, kept, blur) = &key;
+
+    let image = match kept {
+        Kept::Whole => read(path),
+        Kept::Cover(width, height) => read(path).map(|image| shrink::to_cover(image, *width, *height)),
+        Kept::Exact(width, height) => exactly(path, *width, *height),
     };
 
-    // only the small copy is kept, the full size one is dropped here
-    let image = match cover {
-        Some((width, height)) => shrink::to_cover(image, *width, *height),
-        None => image,
+    // a broken file stays empty instead of taking the shell down
+    let Some(image) = image else {
+        return;
     };
 
     // blurred after shrinking, where there are far fewer pixels to average
@@ -224,9 +240,9 @@ pub fn leave(image: &Arc<Picture>) {
         return;
     };
 
-    let (_, cover, _) = &key;
+    let (_, kept, _) = &key;
 
-    if cover.is_none() {
+    if *kept == Kept::Whole {
         loaded.remove(&key);
 
         return;
@@ -275,6 +291,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+fn exactly(path: &Path, width: u32, height: u32) -> Option<Bitmap> {
+    if is_svg(path) {
+        return svg::exactly(&std::fs::read(path).ok()?, width, height);
+    }
+
+    Some(exact::fitted(&read(path)?, width, height))
+}
+
 // none for a file that can't be read or decoded, like one still being written
 pub fn read(path: &Path) -> Option<Bitmap> {
     let bytes = std::fs::read(path).ok()?;
@@ -288,10 +317,7 @@ pub fn read(path: &Path) -> Option<Bitmap> {
         return decode_jpeg(&bytes);
     }
 
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
-    {
+    if is_svg(path) {
         return svg::rasterize(&bytes);
     }
 
@@ -406,7 +432,7 @@ pub mod tests {
             left,
         };
 
-        loaded.insert((PathBuf::from(name), Some((10, 10)), 0), entry);
+        loaded.insert((PathBuf::from(name), Kept::Cover(10, 10), 0), entry);
     }
 
     #[test]

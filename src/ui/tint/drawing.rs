@@ -68,7 +68,7 @@ pub fn load(path: &Path) -> Option<Icon> {
 pub fn on_plate(sign: &[u8], plate: Tone) -> Option<Vec<u8>> {
     const EDGE: f32 = 0.08;
 
-    let sign = tiny_skia::Pixmap::decode_png(sign).ok()?;
+    let sign = super::flat::render(sign, SIZE as u32 * 2)?;
 
     let whole = SIZE as f32;
     let plate = format!("#{:02x}{:02x}{:02x}", plate[0], plate[1], plate[2]);

@@ -17,6 +17,7 @@ use crate::theme::{Scheme, luminance, mix};
 mod drawing;
 mod flat;
 mod plate;
+mod trace;
 
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -25,7 +26,7 @@ pub fn set_on(on: bool) {
 }
 
 /// Goes up when icons are redrawn in another way, so that the old ones are left behind.
-const KIND: u32 = 6;
+const KIND: u32 = 7;
 
 #[derive(Clone)]
 enum State {
@@ -57,7 +58,7 @@ fn tone(color: Color) -> Tone {
 pub fn boxed(size: f32, picture: &Path) -> Rectangle {
     let detail = (size * 2.0).round() as u32;
 
-    Rectangle::new().width(size).height(size).fill(Image::contain(picture.to_path_buf()).thumbnail(detail, detail))
+    Rectangle::new().width(size).height(size).fill(Image::contain(picture.to_path_buf()).thumbnail(detail, detail).sharp())
 }
 
 /// The plate of a tile in the colours of the theme and the ink on it. The one in front stands out.
@@ -90,7 +91,7 @@ pub fn tile(c: &Scheme, path: &Path, size: f32, corner: f32, front: f32) -> Rect
         State::Ready(path, true) => {
             let detail = (size * 2.0) as u32;
 
-            place.fill(Image::cover(path).thumbnail(detail, detail))
+            place.fill(Image::cover(path).thumbnail(detail, detail).sharp())
         }
     }
 }
@@ -158,10 +159,14 @@ fn make(path: &Path, look: Look) -> Option<(PathBuf, bool)> {
 
     (path, look, changed, SIZE, KIND).hash(&mut hasher);
 
-    let file = |full: bool| paths::cache("icons").join(format!("{:016x}{}.png", hasher.finish(), if full { "-full" } else { "" }));
+    const LINES: &str = ".svg";
+    const PICTURE: &str = ".png";
+    const FULL: &str = "-full.png";
 
-    if let Some(full) = [false, true].into_iter().find(|full| file(*full).is_file()) {
-        return Some((file(full), full));
+    let file = |ending: &str| paths::cache("icons").join(format!("{:016x}{ending}", hasher.finish()));
+
+    if let Some(ending) = [LINES, PICTURE, FULL].into_iter().find(|ending| file(ending).is_file()) {
+        return Some((file(ending), ending == FULL));
     }
 
     let flat = match look {
@@ -172,20 +177,25 @@ fn make(path: &Path, look: Look) -> Option<(PathBuf, bool)> {
         _ => None,
     };
 
-    let (made, full) = match flat {
-        Some(made) => (made, false),
-        None => draw(&load(path)?, look)?,
+    let (made, ending) = match flat {
+        Some(flat::Made::Lines(lines)) => (lines.into_bytes(), LINES),
+        Some(flat::Made::Picture(picture)) => (picture.encode_png().ok()?, PICTURE),
+        None => {
+            let (picture, full) = draw(&load(path)?, look)?;
+
+            (picture.encode_png().ok()?, if full { FULL } else { PICTURE })
+        }
     };
 
-    let target = file(full);
+    let target = file(ending);
 
     fs::create_dir_all(target.parent()?).ok()?;
 
     // written aside first, so a half-made file is never shown
     let part = target.with_extension("part");
 
-    fs::write(&part, made.encode_png().ok()?).ok()?;
+    fs::write(&part, made).ok()?;
     fs::rename(&part, &target).ok()?;
 
-    Some((target, full))
+    Some((target, ending == FULL))
 }

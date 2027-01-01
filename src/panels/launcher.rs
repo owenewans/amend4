@@ -1043,7 +1043,7 @@ fn row(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
     // emoji keep their colours
     let tinted = matches!(entry.act, Act::Launch(_));
 
-    let plain = |path| Rectangle::new().width(PICTURE).height(PICTURE).fill(Image::contain(path).thumbnail(72, 72));
+    let plain = |path| Rectangle::new().width(PICTURE).height(PICTURE).fill(Image::contain(path).thumbnail(72, 72).sharp());
 
     let symbol = |symbol: &str| {
         Rectangle::new()

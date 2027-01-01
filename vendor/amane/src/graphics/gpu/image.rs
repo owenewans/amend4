@@ -26,8 +26,12 @@ impl Painter {
 
         self.note_shown(image);
 
+        let is_exact = transform.even_scale().is_some_and(|scale| (scale - 1.0).abs() < 0.0001);
+
         // bicubic keeps a large image smooth when it shrinks to fit
-        let brush = ImageBrush::new(self.image(image)).with_quality(ImageQuality::High);
+        let quality = if is_exact { ImageQuality::Low } else { ImageQuality::High };
+
+        let brush = ImageBrush::new(self.image(image)).with_quality(quality);
 
         scene.push_clip_layer(Fill::NonZero, affine(clip_transform), &bezier(&clip));
 

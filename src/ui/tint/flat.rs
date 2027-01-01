@@ -4,13 +4,44 @@ use std::path::{Path, PathBuf};
 use resvg::{tiny_skia, usvg};
 
 use super::drawing::{SIZE, Tone};
+use super::trace;
 
 const ROOM: u32 = 256;
 
 pub const TILE: f32 = 0.6;
 
-pub fn draw(path: &Path, ink: Tone, part: f32) -> Option<tiny_skia::Pixmap> {
-    on_tile(&sign(path)?, ink, part)
+pub enum Made {
+    Lines(String),
+    Picture(tiny_skia::Pixmap),
+}
+
+pub fn draw(path: &Path, ink: Tone, part: f32) -> Option<Made> {
+    let (sign, grain) = sign(path)?;
+
+    in_lines(&sign, grain, ink, part).map(Made::Lines).or_else(|| on_tile(&sign, ink, part).map(Made::Picture))
+}
+
+fn in_lines(sign: &[f32], grain: f32, ink: Tone, part: f32) -> Option<String> {
+    const ALIKE: f32 = 0.09;
+
+    let side = ROOM as usize;
+
+    let even = trace::without_shades(sign, side, grain);
+    let sign = even.as_deref().unwrap_or(sign);
+
+    let layers = trace::layers(sign, side, grain);
+
+    let again = shape(&render(trace::as_it_was(&layers, side)?.as_bytes(), ROOM)?);
+
+    if trace::differs(sign, &again, side, grain) > ALIKE {
+        return None;
+    }
+
+    trace::svg(&layers, ink, part, SIZE as f32)
+}
+
+fn shape(icon: &tiny_skia::Pixmap) -> Vec<f32> {
+    icon.pixels().iter().map(|pixel| f32::from(pixel.alpha()) / 255.0).collect()
 }
 
 enum Known {
@@ -67,9 +98,7 @@ pub fn is_drawn(name: &str) -> bool {
     matches!(known(name), Some(Known::Drawn(_)))
 }
 
-fn sign(path: &Path) -> Option<Vec<f32>> {
-    let shape = |icon: &tiny_skia::Pixmap| icon.pixels().iter().map(|pixel| f32::from(pixel.alpha()) / 255.0).collect::<Vec<_>>();
-
+fn sign(path: &Path) -> Option<(Vec<f32>, f32)> {
     let is_there = |sign: &Vec<f32>| bounds(sign, ROOM as usize).is_some();
 
     let name = path.file_stem().and_then(|name| name.to_str()).unwrap_or("");
@@ -80,16 +109,28 @@ fn sign(path: &Path) -> Option<Vec<f32>> {
     });
 
     if let Some(sign) = ready.map(|icon| shape(&icon)).filter(is_there) {
-        return Some(sign);
+        return Some((sign, 1.0));
     }
 
     if let Some(sign) = symbolic(path).and_then(|path| load(&path, ROOM)).map(|icon| shape(&icon)).filter(is_there) {
-        return Some(sign);
+        return Some((sign, 1.0));
     }
 
     let icon = load(path, ROOM)?;
 
-    Some(cut_out(&icon)).filter(is_there).or_else(|| Some(shape(&icon)))
+    let sign = Some(cut_out(&icon)).filter(is_there).unwrap_or_else(|| shape(&icon));
+
+    Some((sign, grain(path)))
+}
+
+fn grain(path: &Path) -> f32 {
+    let size = fs::File::open(path).ok().and_then(|file| {
+        let reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().ok()?;
+
+        Some(reader.info().width.max(reader.info().height))
+    });
+
+    size.map_or(1.0, |size| (ROOM as f32 / size as f32).max(1.0))
 }
 
 fn symbolic(path: &Path) -> Option<PathBuf> {
@@ -247,11 +288,11 @@ fn on_tile(sign: &[f32], ink: Tone, part: f32) -> Option<tiny_skia::Pixmap> {
     Some(icon)
 }
 
-fn load(path: &Path, side: u32) -> Option<tiny_skia::Pixmap> {
+pub fn load(path: &Path, side: u32) -> Option<tiny_skia::Pixmap> {
     render(&fs::read(path).ok()?, side)
 }
 
-fn render(bytes: &[u8], side: u32) -> Option<tiny_skia::Pixmap> {
+pub fn render(bytes: &[u8], side: u32) -> Option<tiny_skia::Pixmap> {
     let mut icon = tiny_skia::Pixmap::new(side, side)?;
 
     let fit = |width: f32, height: f32| {
@@ -323,23 +364,70 @@ mod tests {
     #[test]
     #[ignore = "makes a picture to look at"]
     fn sheet() {
+        const INK: Tone = [0xe6, 0xe1, 0xdc];
+        const BIG: u32 = 184;
+        const SMALL: u32 = 23;
+
         let paths = std::env::var("ICONS").unwrap();
         let paths: Vec<&str> = paths.split(':').collect();
 
-        let mut all = tiny_skia::Pixmap::new(140 * 8, 290 * paths.len().div_ceil(8) as u32).unwrap();
+        let mut all = tiny_skia::Pixmap::new((BIG + 8) * 6, (BIG + 8) * paths.len().div_ceil(2) as u32).unwrap();
 
-        all.fill(tiny_skia::Color::from_rgba8(82, 69, 52, 255));
+        all.fill(tiny_skia::Color::from_rgba8(41, 41, 40, 255));
 
         for (index, path) in paths.iter().enumerate() {
-            let (x, y) = (index as i32 % 8 * 140 + 6, index as i32 / 8 * 290 + 6);
             let path = Path::new(path);
+            let place = |column: usize| ((BIG as usize + 8) * (column + index % 2 * 3), (BIG as usize + 8) * (index / 2));
 
-            for (icon, y) in [(load(path, SIZE as u32), y), (draw(path, [0xf4, 0xdf, 0xc5], TILE), y + 136)] {
-                all.draw_pixmap(x, y, icon.unwrap().as_ref(), &Default::default(), Default::default(), None);
+            let made = draw(path, INK, 1.0);
+            let is_picture = matches!(made, Some(Made::Picture(_)));
+
+            println!("{} grain {:.1}{}", path.display(), grain(path), if is_picture { ", stays a picture" } else { "" });
+
+            let drawn = |side: u32| match &made {
+                Some(Made::Lines(lines)) => render(lines.as_bytes(), side).unwrap(),
+                Some(Made::Picture(picture)) => render(&picture.encode_png().unwrap(), side).unwrap(),
+                None => tiny_skia::Pixmap::new(side, side).unwrap(),
+            };
+
+            for (column, icon) in [load(path, BIG).unwrap_or_else(|| drawn(BIG)), drawn(BIG), drawn(SMALL)].iter().enumerate() {
+                let (x, y) = place(column);
+                let scale = BIG as f32 / icon.width() as f32;
+
+                let there = tiny_skia::Transform::from_scale(scale, scale).post_translate(x as f32, y as f32);
+
+                all.draw_pixmap(0, 0, icon.as_ref(), &Default::default(), there, None);
             }
         }
 
         all.save_png(std::env::var("SHEET").unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_tiny_picture_becomes_lines() {
+        let folder = std::env::temp_dir().join(format!("amend4-lines-{}", std::process::id()));
+
+        fs::create_dir_all(&folder).unwrap();
+
+        let path = folder.join("tiny.png");
+
+        render(br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path fill="#fff" d="M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20zM8 8h8v8h-8z" fill-rule="evenodd"/></svg>"##, 24).unwrap().save_png(&path).unwrap();
+
+        let Some(Made::Lines(lines)) = draw(&path, [255; 3], 1.0) else {
+            panic!("it stayed a picture");
+        };
+
+        fs::remove_dir_all(folder).unwrap();
+
+        let large = shape(&render(lines.as_bytes(), 200).unwrap());
+
+        let soft = large.iter().filter(|part| (0.02..0.98).contains(*part)).count();
+
+        assert!(soft < 1200, "{soft} soft pixels");
+
+        let at = |x: usize, y: usize| large[y * 200 + x];
+
+        assert_eq!((at(100, 100), at(100, 20), at(4, 4)), (0.0, 1.0, 0.0));
     }
 
     #[test]
@@ -348,7 +436,7 @@ mod tests {
             assert_eq!(*name, name.to_lowercase());
 
             if let Known::Drawn(drawing) = known {
-                let sign: Vec<f32> = render(drawing.as_bytes(), ROOM).unwrap().pixels().iter().map(|pixel| f32::from(pixel.alpha()) / 255.0).collect();
+                let sign = shape(&render(drawing.as_bytes(), ROOM).unwrap());
 
                 assert!(bounds(&sign, ROOM as usize).is_some(), "{name}");
             }

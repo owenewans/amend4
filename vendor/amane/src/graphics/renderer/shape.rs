@@ -112,6 +112,28 @@ impl Renderer {
         });
     }
 
+    pub fn whole(&self, area: Area) -> Option<(Area, u32, u32)> {
+        const MOST: f32 = 192.0;
+
+        let scale = self.transform.even_scale().filter(|scale| (scale - self.scale).abs() < 0.0001)?;
+
+        let (width, height) = ((area.width * scale).round(), (area.height * scale).round());
+
+        if width < 1.0 || height < 1.0 || width > MOST || height > MOST {
+            return None;
+        }
+
+        let (x, y) = self.transform.map(area.x, area.y);
+
+        let place = |start: f32, long: f32, whole: f32| (start + (long * scale - whole) / 2.0).round() - start;
+
+        let (right, down) = (place(x, area.width, width), place(y, area.height, height));
+
+        let whole = Area::new(area.x + right / scale, area.y + down / scale, width / scale, height / scale);
+
+        Some((whole, width as u32, height as u32))
+    }
+
     fn on_whole_pixels(&self, area: Area, placement: Area) -> (Area, Area) {
         const SMALL: f32 = 64.0;
 

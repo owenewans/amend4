@@ -165,7 +165,7 @@ pub fn picture(sign: &Icon, size: f32, ink: Color) -> Option<Box<dyn Widget>> {
         Icon::File(path) => {
             let pixels = (size * 2.0) as u32;
 
-            Some(Box::new(Rectangle::new().width(size).height(size).fill(Image::contain(path).thumbnail(pixels, pixels))))
+            Some(Box::new(Rectangle::new().width(size).height(size).fill(Image::contain(path).thumbnail(pixels, pixels).sharp())))
         }
     }
 }

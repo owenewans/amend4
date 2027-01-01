@@ -1024,7 +1024,7 @@ pub fn emoji_in(font: Option<&'static EmojiFont>, emoji: &Emoji, size: f32) -> O
     let detail = (size * 2.5) as u32;
 
     match emoji::picture(font, emoji) {
-        emoji::Picture::Ready(path) => Some(place.fill(Image::contain(path).thumbnail(detail, detail))),
+        emoji::Picture::Ready(path) => Some(place.fill(Image::contain(path).thumbnail(detail, detail).sharp())),
         emoji::Picture::Soon => Some(place),
         emoji::Picture::Never => None,
     }
