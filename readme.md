@@ -7,6 +7,7 @@
   <a href="#keys"><img src="docs/images/nav-keys.svg" alt="Keys"></a>
   <a href="docs/amend4.1"><img src="docs/images/nav-manual.svg" alt="Manual"></a>
   <a href="docs/amend4-plugins.5"><img src="docs/images/nav-plugins.svg" alt="Plugins"></a>
+  <a href="readme.ru.md"><img src="docs/images/nav-russian.svg" alt="На русском"></a>
 </p>
 
 <p align="center">
@@ -34,7 +35,7 @@ On any side of the screen, with the buttons where you drag them
 
 <h3><a name="launcher"></a><img src="docs/images/head-launcher.svg" alt="One field finds everything" width="100%"></h3>
 
-Programs, sums, units, files, emoji, commands and the web
+Programs, sums, units, files, emoji, commands and the web, and `@` lists them all by name
 
 <p><img src="docs/images/launcher.webp" alt="Four looks of the launcher: card, line, merged with the edge and drawer" width="100%"></p>
 
@@ -72,7 +73,8 @@ The to-do list understands "tomorrow 9:30", and the clipboard survives a restart
 
 <h3><a name="lock"></a><img src="docs/images/head-lock.svg" alt="A lock that blooms open" width="100%"></h3>
 
-Every letter you type becomes a shape, and there are four more ways to open
+Every letter you type becomes a shape, and there are four more ways to open<br>
+It can also greet you when the computer starts and know your finger, see LOGIN SCREEN in [amend4(1)](docs/amend4.1)
 
 <p><img src="docs/images/lock.webp" alt="A password is typed, the lock opens and its shape grows until only the desktop is left" width="100%"></p>
 
@@ -124,10 +126,12 @@ After every `git pull` the last two lines are needed again
 - `grim` and `wl-clipboard` for screenshots, window previews, the color picker and the clipboard
 - `ffmpeg` for video wallpapers
 - `wf-recorder` for recording the screen
-- `xdg-desktop-portal` and `pipewire` for sharing the screen, on Sway and Mango also `xdg-desktop-portal-wlr`, on Hyprland `xdg-desktop-portal-hyprland`
+- `xdg-desktop-portal` for choosing files, with `pipewire` also for sharing the screen, on Sway and Mango also `xdg-desktop-portal-wlr`, on Hyprland `xdg-desktop-portal-hyprland`
 - `iwd` or NetworkManager for Wi-Fi
 - `tlp` for the power mode
 - `pactl` and `parec` for choosing the sound device and for the visualizer
+- `greetd` for the login screen
+- `fprintd` for the fingerprint
 - `fd` for file search
 - `nvidia-smi` for the load of an NVIDIA card
 - `noto-fonts-cjk` for kanji workspace numbers
