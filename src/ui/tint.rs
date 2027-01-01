@@ -56,9 +56,13 @@ fn tone(color: Color) -> Tone {
 }
 
 pub fn boxed(size: f32, picture: &Path) -> Rectangle {
+    sharp(size, picture, None)
+}
+
+fn sharp(size: f32, picture: &Path, before: Option<PathBuf>) -> Rectangle {
     let detail = (size * 2.0).round() as u32;
 
-    Rectangle::new().width(size).height(size).fill(Image::contain(picture.to_path_buf()).thumbnail(detail, detail).sharp())
+    Rectangle::new().width(size).height(size).fill(Image::contain(picture.to_path_buf()).thumbnail(detail, detail).sharp().after(before))
 }
 
 /// The plate of a tile in the colours of the theme and the ink on it. The one in front stands out.
@@ -98,10 +102,21 @@ pub fn tile(c: &Scheme, path: &Path, size: f32, corner: f32, front: f32) -> Rect
 
 /// Only what is drawn on an icon, for a button, which is a plate already.
 pub fn sign(path: &Path, size: f32, ink: Color) -> Rectangle {
-    match fitted(path, Look::Sign(tone(ink), ON.load(Ordering::Relaxed))) {
-        State::Soon => Rectangle::new().width(size).height(size),
-        State::Never => boxed(size, path),
-        State::Ready(path, _) => boxed(size, &path),
+    sign_after(path, None, size, ink)
+}
+
+pub fn sign_after(path: &Path, before: Option<&Path>, size: f32, ink: Color) -> Rectangle {
+    let drawn = |path: &Path| match fitted(path, Look::Sign(tone(ink), ON.load(Ordering::Relaxed))) {
+        State::Soon => None,
+        State::Never => Some(path.to_path_buf()),
+        State::Ready(path, _) => Some(path),
+    };
+
+    let before = before.and_then(drawn);
+
+    match drawn(path).or_else(|| before.clone()) {
+        Some(path) => sharp(size, &path, before),
+        None => Rectangle::new().width(size).height(size),
     }
 }
 

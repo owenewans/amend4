@@ -3,7 +3,8 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use amane::{Argument, Bus, Service, Value, arguments};
@@ -37,6 +38,7 @@ pub struct Item {
     pub path: String,
     pub title: String,
     pub icon: Option<PathBuf>,
+    pub before: Option<PathBuf>,
     pub menu: String,
     /// The item has no action of its own, only a menu.
     pub only_menu: bool,
@@ -64,10 +66,54 @@ pub struct Tray {
     pub trail: Vec<i32>,
 }
 
-static REGISTERED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+#[derive(Default)]
+struct Registered {
+    service: String,
+    path: String,
+    owner: String,
+    turn: Mutex<()>,
+    is_waiting: AtomicBool,
+}
 
-fn registered() -> Vec<(String, String)> {
-    REGISTERED.lock().unwrap_or_else(PoisonError::into_inner).clone()
+impl Registered {
+    fn is_at(&self, service: &str, path: &str) -> bool {
+        self.service == service && self.path == path
+    }
+
+    fn sent(&self, sender: &str, path: &str) -> bool {
+        self.path == path && (self.owner == sender || self.service == sender)
+    }
+}
+
+static REGISTERED: Mutex<Vec<Arc<Registered>>> = Mutex::new(Vec::new());
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn registered() -> Vec<Arc<Registered>> {
+    lock(&REGISTERED).clone()
+}
+
+fn register(service: String, path: String, owner: &str) -> Arc<Registered> {
+    let mut all = lock(&REGISTERED);
+
+    let known = all.iter().position(|item| item.is_at(&service, &path));
+
+    if let Some(at) = known
+        && all[at].owner == owner
+    {
+        return all[at].clone();
+    }
+
+    let new = Arc::new(Registered { service, path, owner: String::from(owner), ..Registered::default() });
+
+    match known {
+        Some(at) => all[at] = new.clone(),
+        None => all.push(new.clone()),
+    }
+
+    new
 }
 
 shared!(Tray);
@@ -94,6 +140,8 @@ impl Service for Tray {
 
         std::thread::spawn(move || answer_properties(properties));
         std::thread::spawn(poll);
+        std::thread::spawn(follow_changes);
+        std::thread::spawn(follow_owners);
 
         bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierHostRegistered", &[]);
 
@@ -106,17 +154,13 @@ impl Service for Tray {
 
                 let (service, path) = address(name, method.sender());
 
-                let mut items = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
+                let name = format!("{service}{path}");
 
-                if !items.contains(&(service.clone(), path.clone())) {
-                    items.push((service.clone(), path.clone()));
-                }
+                let item = register(service, path, method.sender());
 
-                drop(items);
+                bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierItemRegistered", &arguments![name]);
 
-                bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierItemRegistered", &arguments![format!("{service}{path}")]);
-
-                refresh();
+                look_soon(&item);
             }
         }
     }
@@ -137,7 +181,7 @@ fn address(name: &str, sender: &str) -> (String, String) {
 fn answer_properties(calls: impl Iterator<Item = amane::Method>) {
     let value = |name: &str| match name {
         "RegisteredStatusNotifierItems" => {
-            Argument::TextList(registered().into_iter().map(|(service, path)| format!("{service}{path}")).collect())
+            Argument::TextList(registered().iter().map(|item| format!("{}{}", item.service, item.path)).collect())
         }
         "IsStatusNotifierHostRegistered" => Argument::Bool(true),
         _ => Argument::Int(0),
@@ -160,48 +204,115 @@ fn answer_properties(calls: impl Iterator<Item = amane::Method>) {
     }
 }
 
-// items announce changes in many small signals, and a program that crashed announces nothing
 fn poll() {
     loop {
         std::thread::sleep(Duration::from_secs(2));
 
-        refresh();
+        registered().iter().for_each(look_soon);
     }
 }
 
-fn refresh() {
+fn follow_changes() {
+    for signal in Bus::session().every_signal(ITEM) {
+        registered().iter().filter(|item| item.sent(signal.sender(), signal.path())).for_each(look_soon);
+    }
+}
+
+fn follow_owners() {
+    for signal in Bus::session().signals("org.freedesktop.DBus", "NameOwnerChanged") {
+        let name = signal.arguments().first().map_or("", Value::text);
+
+        registered().iter().filter(|item| item.owner == name || item.service == name).for_each(look_soon);
+    }
+}
+
+fn look_soon(item: &Arc<Registered>) {
+    if item.is_waiting.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let item = item.clone();
+
+    std::thread::spawn(move || {
+        let _turn = lock(&item.turn);
+
+        item.is_waiting.store(false, Ordering::Release);
+
+        look(&item);
+    });
+}
+
+fn look(item: &Arc<Registered>) {
     let bus = Bus::session();
 
-    let mut items = Vec::new();
+    let answer = bus.call(&item.service, &item.path, "org.freedesktop.DBus.Properties", "GetAll", &arguments![ITEM]);
 
-    for (service, path) in registered() {
-        let answer = bus.call(&service, &path, "org.freedesktop.DBus.Properties", "GetAll", &arguments![ITEM]);
+    if matches!(answer, Value::Map(_)) {
+        let is_shown = answer.get("Status").text() != "Passive";
 
-        if !matches!(answer, Value::Map(_)) {
-            // a busy program keeps its place, only one that is gone loses it
-            if is_there(&service) {
-                items.extend(Tray::read().items.iter().find(|item| item.service == service && item.path == path).cloned());
+        put(item, is_shown.then(|| read_item(item.service.clone(), item.path.clone(), &answer)));
 
-                continue;
-            }
-
-            REGISTERED.lock().unwrap_or_else(PoisonError::into_inner).retain(|item| *item != (service.clone(), path.clone()));
-
-            bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierItemUnregistered", &arguments![format!("{service}{path}")]);
-
-            continue;
-        }
-
-        if answer.get("Status").text() == "Passive" {
-            continue;
-        }
-
-        items.push(read_item(service, path, &answer));
+        return;
     }
 
-    if items != Tray::read().items {
-        Tray::write().items = items;
+    // a busy program keeps its place, only one that is gone loses it
+    if is_there(&item.service) {
+        return;
     }
+
+    put(item, None);
+
+    let mut all = lock(&REGISTERED);
+
+    let Some(at) = all.iter().position(|known| Arc::ptr_eq(known, item)) else {
+        return;
+    };
+
+    all.remove(at);
+
+    drop(all);
+
+    bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierItemUnregistered", &arguments![format!("{}{}", item.service, item.path)]);
+}
+
+fn put(item: &Arc<Registered>, new: Option<Item>) {
+    let all = registered();
+
+    if !all.iter().any(|known| Arc::ptr_eq(known, item)) {
+        return;
+    }
+
+    let order: Vec<(&str, &str)> = all.iter().map(|known| (known.service.as_str(), known.path.as_str())).collect();
+
+    if placed(&Tray::read().items, &order, (&item.service, &item.path), new.clone()).is_none() {
+        return;
+    }
+
+    let mut tray = Tray::write();
+
+    if let Some(items) = placed(&tray.items, &order, (&item.service, &item.path), new) {
+        tray.items = items;
+    }
+}
+
+fn placed(items: &[Item], order: &[(&str, &str)], (service, path): (&str, &str), new: Option<Item>) -> Option<Vec<Item>> {
+    let old = items.iter().find(|item| item.service == service && item.path == path);
+
+    let new = new.map(|new| {
+        let before = old.and_then(|old| if old.icon == new.icon { old.before.clone() } else { old.icon.clone() });
+
+        Item { before, ..new }
+    });
+
+    if old == new.as_ref() {
+        return None;
+    }
+
+    let mut items: Vec<Item> = items.iter().filter(|item| item.service != service || item.path != path).cloned().chain(new).collect();
+
+    items.sort_by_key(|item| order.iter().position(|(service, path)| item.service == *service && item.path == *path));
+
+    Some(items)
 }
 
 fn is_there(service: &str) -> bool {
@@ -238,6 +349,7 @@ fn read_item(service: String, path: String, answer: &Value) -> Item {
 
     Item {
         icon: attention.or_else(|| icon("Icon")),
+        before: None,
         title: String::from(title),
         menu: text("Menu"),
         only_menu: answer.get("ItemIsMenu").bool(),
@@ -482,6 +594,45 @@ mod tests {
         assert_eq!(address("/org/ayatana/item", ":1.5"), pair(":1.5", "/org/ayatana/item"));
         assert_eq!(address("org.app", ":1.5"), pair("org.app", "/StatusNotifierItem"));
         assert_eq!(address(":1.9/Item", ":1.5"), pair(":1.9", "/Item"));
+    }
+
+    fn item(service: &str, icon: &str) -> Item {
+        Item {
+            service: String::from(service),
+            path: String::from("/a"),
+            icon: Some(PathBuf::from(icon)),
+            ..Item::default()
+        }
+    }
+
+    #[test]
+    fn a_changed_icon_remembers_the_one_before() {
+        let order = [("one", "/a"), ("two", "/a")];
+
+        let items = placed(&[], &order, ("two", "/a"), Some(item("two", "quiet"))).unwrap();
+        let items = placed(&items, &order, ("one", "/a"), Some(item("one", "logo"))).unwrap();
+
+        assert_eq!(items.iter().map(|item| item.service.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+
+        assert!(placed(&items, &order, ("two", "/a"), Some(item("two", "quiet"))).is_none());
+
+        let items = placed(&items, &order, ("two", "/a"), Some(item("two", "speaking"))).unwrap();
+
+        assert_eq!(items[1].before.as_deref(), Some(Path::new("quiet")));
+        assert!(placed(&items, &order, ("two", "/a"), Some(item("two", "speaking"))).is_none());
+
+        let items = placed(&items, &order, ("two", "/a"), None).unwrap();
+
+        assert!(items == [item("one", "logo")]);
+        assert!(placed(&items, &order, ("two", "/a"), None).is_none());
+    }
+
+    #[test]
+    fn a_signal_belongs_to_the_program_that_sent_it() {
+        let item = Registered { service: String::from("org.app-1"), path: String::from("/a"), owner: String::from(":1.5"), ..Registered::default() };
+
+        assert!(item.sent(":1.5", "/a"));
+        assert!(!item.sent(":1.6", "/a") && !item.sent(":1.5", "/b"));
     }
 
     #[test]

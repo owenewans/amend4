@@ -12,7 +12,7 @@ What amend4 changed
 - `on_release` tells when a drag is over
 - a rectangle can have a name, so that the pointer stays with it when the list around it moves
 - `is_open` tells whether a window is there
-- a small image can be drawn at exactly the pixels it takes on the screen, with `sharp`
+- a small image can be drawn at exactly the pixels it takes on the screen, with `sharp`, and `after` another one, which stays until it is ready
 - an image can be drawn mirrored, with `flipped`
 - a small image starts on a whole pixel, as text does, so icons are not blurred
 - all windows share one painter, with its shaders, letters and pictures, and a frame that looks like the last one is not drawn at all

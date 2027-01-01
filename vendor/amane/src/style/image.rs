@@ -17,6 +17,8 @@ pub struct Image {
     pub(crate) flipped: (bool, bool),
 
     pub(crate) sharp: bool,
+
+    pub(crate) before: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +42,7 @@ impl Image {
             blur: 0,
             flipped: (false, false),
             sharp: false,
+            before: None,
         }
     }
 
@@ -51,6 +54,7 @@ impl Image {
             blur: 0,
             flipped: (false, false),
             sharp: false,
+            before: None,
         }
     }
 
@@ -62,6 +66,7 @@ impl Image {
             blur: 0,
             flipped: (false, false),
             sharp: false,
+            before: None,
         }
     }
 
@@ -88,6 +93,12 @@ impl Image {
 
     pub fn sharp(mut self) -> Self {
         self.sharp = true;
+
+        self
+    }
+
+    pub fn after(mut self, before: Option<PathBuf>) -> Self {
+        self.before = before;
 
         self
     }

@@ -46,6 +46,20 @@ impl Bus {
             .expect("failed to watch signals: bad signal name")
             .build();
 
+        self.watch(rule)
+    }
+
+    pub fn every_signal(&self, interface: &str) -> Signals {
+        let rule = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .interface(interface)
+            .expect("failed to watch signals: bad interface name")
+            .build();
+
+        self.watch(rule)
+    }
+
+    fn watch(&self, rule: MatchRule) -> Signals {
         let messages = self
             .connection
             .and_then(|connection| MessageIterator::for_match_rule(rule, connection, None).ok());

@@ -1736,7 +1736,7 @@ fn tray_items(c: &Scheme, output: &str) -> Vec<Segment> {
         let ink = if item.wants_attention { c.on_tertiary_container } else { c.on_surface };
 
         let picture: Box<dyn Widget> = match &item.icon {
-            Some(path) => Box::new(ui::tint::sign(path, sign(), ink)),
+            Some(path) => Box::new(ui::tint::sign_after(path, item.before.as_deref(), sign(), ink)),
             None => Box::new(icon(icons::APPS_OUTAGE, sign(), ink)),
         };
 
