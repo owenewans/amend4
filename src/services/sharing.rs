@@ -294,7 +294,7 @@ fn lead_files(on: bool) -> Result<bool, String> {
     let said = portals().map(|(_, text)| text);
     let backends = said.as_deref().and_then(|text| get(text, "preferred", portal::FILES)).unwrap_or("");
 
-    let leads = backends.split(';').next().is_some_and(|name| name.trim() == NAME);
+    let leads = !says_none(backends) && backends.split(';').next().is_some_and(|name| name.trim() == NAME);
 
     let is_known = data_file(OUR_FILE).and_then(|path| fs::read_to_string(path).ok()).is_some_and(|text| text.contains(portal::FILES));
 
@@ -319,11 +319,16 @@ fn lead_files(on: bool) -> Result<bool, String> {
     if !leads {
         let others = said.as_deref().and_then(|text| get(text, "preferred", "default")).unwrap_or("");
         let others = if backends.is_empty() { others } else { backends };
+        let others = if says_none(others) { "" } else { others };
 
         lead_to(portal::FILES, format!("{NAME};{others}").trim_end_matches(';'))?;
     }
 
     Ok(!is_known || !leads)
+}
+
+fn says_none(backends: &str) -> bool {
+    backends.split(';').any(|name| name.trim() == "none")
 }
 
 /// The same text without one key of one section.
