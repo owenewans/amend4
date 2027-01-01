@@ -161,6 +161,10 @@ fn size(folder: &Path) -> Option<u64> {
 fn patient_label(drive: &Path, labels: &Path) -> String {
     const TIMES: u32 = 12;
 
+    if !labels.is_dir() {
+        return String::new();
+    }
+
     for _ in 0..TIMES {
         if let Some(label) = label(drive, labels) {
             return label;

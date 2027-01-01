@@ -307,8 +307,9 @@ fn caption(c: &Scheme, one: &Listed, width: f32) -> Rectangle {
 /// How many points a monitor has across and down.
 fn size_of(name: &str) -> String {
     let monitors = crate::shell::monitors();
+    let scale = crate::config::scale();
 
     let size = monitors.iter().find(|(known, _)| known == name).map(|(_, size)| *size);
 
-    size.map(|(width, height)| format!("{width:.0} × {height:.0}")).unwrap_or_default()
+    size.map(|(width, height)| format!("{:.0} × {:.0}", width * scale, height * scale)).unwrap_or_default()
 }
