@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::{Command, Stdio};
 
-use super::{find, has, quote};
+use super::{has, quote, terminal};
 use crate::i18n::t;
 use crate::paths;
 
@@ -71,24 +71,11 @@ fn last_line(words: &[u8]) -> String {
 
 /// Opens a terminal where doas or sudo ask for the password.
 fn in_terminal(words: &[&str]) -> Result<(), String> {
-    /// How each of them is told what to run.
-    const TERMINALS: [(&str, &[&str]); 8] = [
-        ("kitty", &[]),
-        ("alacritty", &["-e"]),
-        ("foot", &[]),
-        ("ghostty", &["-e"]),
-        ("wezterm", &["start", "--always-new-process", "--"]),
-        ("konsole", &["-e"]),
-        ("gnome-terminal", &["--wait", "--"]),
-        ("xterm", &["-e"]),
-    ];
-
     let command = words.iter().map(|word| quote(word)).collect::<Vec<_>>().join(" ");
 
     let way = ["doas", "sudo"].into_iter().find(|way| has(way));
-    let terminal = TERMINALS.into_iter().find(|(name, _)| find(name).is_some());
 
-    let (Some(way), Some((terminal, options))) = (way, terminal) else {
+    let (Some(way), Some(terminal)) = (way, terminal()) else {
         return Err(format!("{}: {command}", t("Run this as root", "Выполните от root")));
     };
 
@@ -103,7 +90,7 @@ fn in_terminal(words: &[&str]) -> Result<(), String> {
     // what it asks goes to the terminal, and what it complains about comes back here
     let script = format!("{way} {command} 2> {} && : > {}", quote(&said.to_string_lossy()), quote(&done.to_string_lossy()));
 
-    let ended = Command::new(terminal).args(options).args(["sh", "-c", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let ended = Command::new(terminal[0]).args(&terminal[1..]).args(["sh", "-c", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 
     let went_well = ended.is_ok() && done.is_file();
     let words = fs::read(&said).unwrap_or_default();

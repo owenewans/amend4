@@ -12,7 +12,7 @@ use crate::config::{Settings, keep};
 use crate::plugins::scene::{self, Ledge};
 use crate::services::held::{held, shared};
 use crate::services::windows::{Window, Windows, close, focus};
-use crate::services::{find_app, own_symbol, same_app, start, window_name};
+use crate::services::{find_app, open, own_symbol, same_app, window_name};
 use crate::state::{Panel, Panels};
 use crate::theme::{Scheme, Theme};
 use crate::ui::grip::{self, Release};
@@ -127,7 +127,7 @@ pub fn launch(app: &str) {
     }
 
     if let Some(found) = find_app(&held::<Apps>(), app) {
-        start(found.exec());
+        open(found);
     }
 }
 

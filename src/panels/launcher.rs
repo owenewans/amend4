@@ -21,7 +21,7 @@ use crate::services::clipboard::Clips;
 use crate::services::files::{self, Files};
 use crate::services::held::{held, shared};
 use crate::services::todo::Todo;
-use crate::services::{calc, emoji, icon_of, quote, start, todo, wallpapers, web};
+use crate::services::{calc, emoji, icon_of, open, quote, start, todo, wallpapers, web};
 use crate::shell::desktop as widgets;
 use crate::shell::typing::leave_overview;
 use crate::state::{Panel, Panels, focused_output};
@@ -588,7 +588,7 @@ fn activate(entry: &Entry) {
 
     match &entry.act {
         Act::Launch(app) => {
-            start(app.exec());
+            open(app);
 
             let mut launcher = Launcher::write();
 

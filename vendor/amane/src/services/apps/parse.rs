@@ -59,6 +59,7 @@ pub fn read(
         class,
         name,
         exec,
+        terminal: is_true(fields.get("Terminal")),
         icon,
         icon_path,
         description,

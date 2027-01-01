@@ -307,6 +307,31 @@ pub fn start(command: &str) {
     }
 }
 
+/// How the terminals are told what to run.
+const TERMINALS: [&[&str]; 8] = [
+    &["kitty"],
+    &["alacritty", "-e"],
+    &["foot"],
+    &["ghostty", "-e"],
+    &["wezterm", "start", "--always-new-process", "--"],
+    &["konsole", "-e"],
+    &["gnome-terminal", "--wait", "--"],
+    &["xterm", "-e"],
+];
+
+/// The first terminal there is, with the words that come before a command.
+pub fn terminal() -> Option<&'static [&'static str]> {
+    TERMINALS.into_iter().find(|words| has(words[0]))
+}
+
+/// Starts an installed program, one without a window of its own in a terminal.
+pub fn open(app: &DesktopApp) {
+    match terminal().filter(|_| app.terminal()) {
+        Some(words) => start(&format!("{} sh -c {}", words.join(" "), quote(app.exec()))),
+        None => start(app.exec()),
+    }
+}
+
 /// Tells programs what an object on the session bus can do. Some of them ask for that before
 /// anything else, and hang until they hear it.
 pub fn describe(path: &str, interface: &str, members: &str) {
