@@ -504,7 +504,7 @@ fn nothing(c: &Scheme, chooser: &Chooser, wish: &Wish) -> Rectangle {
 
         let title = if there { t("Enter opens it", "Enter откроет его") } else { t("There is no such file", "Такого файла нет") };
 
-        return ui::empty(c, if there { icons::FOLDER_OPEN } else { icons::SEARCH_OFF }, title, &path.to_string_lossy());
+        return ui::empty(c, if there { icons::FOLDER_OPEN } else { icons::SEARCH_OFF }, title, &chooser.told(&path).to_string_lossy());
     }
 
     if !chooser.query.is_empty() {

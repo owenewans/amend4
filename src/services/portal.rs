@@ -2,7 +2,7 @@
 //! the pictures. niri makes those itself, and hands them out the way GNOME does.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs};
@@ -228,7 +228,8 @@ fn called(connection: &Connection, message: &Message) {
                 std::thread::spawn(move || {
                     change(|state| state.waiting.insert(request.clone(), (sender, false)));
 
-                    let wish = Wish { app: who(&connection, &request, &app), ..wish };
+                    let process = process_of(&connection, &request);
+                    let wish = Wish { app: who(process, &app), root: process.and_then(root_of).unwrap_or(wish.root), ..wish };
 
                     let results = match chooser::ask(wish, || over(&request)) {
                         Some(answer) => (DONE, chosen(answer)),
@@ -402,6 +403,7 @@ fn wish(method: &str, title: &str, options: &Options) -> Wish {
 
     Wish {
         app: String::new(),
+        root: PathBuf::from("/"),
         title: String::from(title),
         label: word("accept_label"),
         task,
@@ -631,7 +633,7 @@ fn start(connection: &Connection, request: &str, session: &str, app: &str) -> (u
         Some(sources) => (sources, true),
         None => {
             let ask = Ask {
-                app: who(connection, request, app),
+                app: who(process_of(connection, request), app),
                 screens: wanted.types & MONITORS != 0,
                 windows: wanted.types & WINDOWS != 0,
                 several: wanted.several,
@@ -676,22 +678,27 @@ pub fn is_there(connection: &Connection, name: &str) -> bool {
     has() == Some(true)
 }
 
+fn process_of(connection: &Connection, request: &str) -> Option<u32> {
+    // /org/freedesktop/portal/desktop/request/1_42/token comes from :1.42
+    let name = request.strip_prefix(PATH)?.split('/').nth(2)?.replace('_', ".");
+
+    DBusProxy::new(connection).ok()?.get_connection_unix_process_id(format!(":{name}").as_str().try_into().ok()?).ok()
+}
+
+fn root_of(process: u32) -> Option<PathBuf> {
+    let root = PathBuf::from(format!("/proc/{process}/root"));
+    let is_container = |root: &Path| ["run/.containerenv", ".dockerenv"].iter().any(|name| root.join(name).exists());
+
+    (is_container(&root) && !is_container(Path::new("/"))).then_some(root)
+}
+
 /// The program that asks, by the id of its windows or at least by its name.
-fn who(connection: &Connection, request: &str, app: &str) -> String {
+fn who(process: Option<u32>, app: &str) -> String {
     if !app.is_empty() {
         return String::from(app);
     }
 
-    // /org/freedesktop/portal/desktop/request/1_42/token comes from :1.42
-    let name = request.strip_prefix(PATH).and_then(|rest| rest.split('/').nth(2)).map(|name| format!(":{}", name.replace('_', ".")));
-
-    let process = || {
-        let name = name?;
-
-        DBusProxy::new(connection).ok()?.get_connection_unix_process_id(name.as_str().try_into().ok()?).ok()
-    };
-
-    let Some(process) = process() else {
+    let Some(process) = process else {
         return String::new();
     };
 

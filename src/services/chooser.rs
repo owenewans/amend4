@@ -62,6 +62,7 @@ pub struct Choice {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Wish {
     pub app: String,
+    pub root: PathBuf,
     pub title: String,
     pub label: String,
     pub task: Task,
@@ -201,7 +202,7 @@ pub fn ask(wish: Wish, gone: impl Fn() -> bool) -> Option<Answer> {
         return None;
     }
 
-    let places = places();
+    let places = places(&wish.root);
     let folder = first_folder(&wish, &Chooser::read().habits, &places);
 
     Panels::close();
@@ -256,10 +257,26 @@ pub fn ask(wish: Wish, gone: impl Fn() -> bool) -> Option<Answer> {
 }
 
 fn first_folder(wish: &Wish, habits: &Habits, places: &[Place]) -> PathBuf {
-    let known = habits.folders.get(&wish.app).cloned();
+    let known = habits.folders.get(&wish.app);
     let downloads = places.iter().find(|place| place.symbol == icons::DOWNLOAD).map(|place| place.path.clone());
 
-    [wish.folder.clone(), known, downloads].into_iter().flatten().find(|path| path.is_dir()).unwrap_or_else(paths::home)
+    let home = || inside(&wish.root, &paths::home());
+
+    [wish.folder.as_ref(), known]
+        .into_iter()
+        .flatten()
+        .map(|path| inside(&wish.root, path))
+        .chain(downloads)
+        .find(|path| path.is_dir())
+        .unwrap_or_else(home)
+}
+
+fn inside(root: &Path, path: &Path) -> PathBuf {
+    root.join(path.strip_prefix("/").unwrap_or(path))
+}
+
+fn outside(root: &Path, path: &Path) -> PathBuf {
+    Path::new("/").join(path.strip_prefix(root).unwrap_or(path))
 }
 
 /// Opens a folder. It is read in a thread, as it may be on a slow drive.
@@ -396,7 +413,15 @@ impl Chooser {
 
     /// The path in the search field, when it is one.
     pub fn typed_path(&self) -> Option<PathBuf> {
-        is_path(&self.query).then(|| resolve(&self.folder, &self.query))
+        is_path(&self.query).then(|| resolve(&self.root(), &self.folder, &self.query))
+    }
+
+    fn root(&self) -> PathBuf {
+        self.wish.as_ref().map_or_else(|| PathBuf::from("/"), |wish| wish.root.clone())
+    }
+
+    pub fn told(&self, path: &Path) -> PathBuf {
+        outside(&self.root(), path)
     }
 
     fn arrange(&mut self) {
@@ -510,13 +535,13 @@ impl Chooser {
         };
 
         if !wish.app.is_empty() {
-            self.habits.folders.insert(wish.app.clone(), self.folder.clone());
+            self.habits.folders.insert(wish.app.clone(), outside(&wish.root, &self.folder));
 
             keep(&self.habits);
         }
 
         self.answer = Some(Some(Answer {
-            paths,
+            paths: paths.iter().map(|path| outside(&wish.root, path)).collect(),
             filter: wish.filters.get(wish.filter).cloned(),
             choices: wish.choices.iter().map(|choice| (choice.id.clone(), choice.chosen.clone())).collect(),
         }));
@@ -596,9 +621,13 @@ pub fn sort_by(sort: Sort) {
 }
 
 pub fn up() {
-    let folder = Chooser::read().folder.clone();
+    let (folder, root) = {
+        let chooser = Chooser::read();
 
-    if let Some(above) = folder.parent() {
+        (chooser.folder.clone(), chooser.root())
+    };
+
+    if let Some(above) = folder.parent().filter(|_| folder != root) {
         go(above);
 
         Chooser::write().chosen = Some(folder);
@@ -809,7 +838,7 @@ fn save(mut chooser: impl std::ops::DerefMut<Target = Chooser>) {
         return;
     }
 
-    let path = resolve(&chooser.folder, &name);
+    let path = resolve(&chooser.root(), &chooser.folder, &name);
 
     if path.is_dir() {
         chooser.name = String::new();
@@ -891,9 +920,10 @@ fn is_path(text: &str) -> bool {
     text.starts_with('/') || text == "~" || text.starts_with("~/")
 }
 
-fn resolve(folder: &Path, text: &str) -> PathBuf {
+fn resolve(root: &Path, folder: &Path, text: &str) -> PathBuf {
     let path = match text.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => paths::home().join(rest.trim_start_matches('/')),
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => inside(root, &paths::home()).join(rest.trim_start_matches('/')),
+        _ if text.starts_with('/') => inside(root, Path::new(text)),
         _ => folder.join(text),
     };
 
@@ -901,6 +931,7 @@ fn resolve(folder: &Path, text: &str) -> PathBuf {
 
     for part in path.components() {
         match part {
+            Component::ParentDir if plain == root => {}
             Component::ParentDir => drop(plain.pop()),
             Component::CurDir => {}
             part => plain.push(part),
@@ -1181,8 +1212,9 @@ pub fn picture(item: &Item) -> Option<PathBuf> {
 }
 
 /// What stands at the side: home and its folders, the marks of other programs, and drives.
-fn places() -> Vec<Place> {
-    let home = paths::home();
+fn places(root: &Path) -> Vec<Place> {
+    let here = |path: PathBuf| inside(root, &path);
+    let home = here(paths::home());
 
     let mut places = vec![Place { symbol: icons::HOME, name: String::from(t("Home", "Домашняя папка")), path: home.clone() }];
 
@@ -1192,7 +1224,7 @@ fn places() -> Vec<Place> {
         }
     };
 
-    let known = user_folders(&fs::read_to_string(paths::settings("user-dirs.dirs")).unwrap_or_default(), &home);
+    let known = user_folders(&fs::read_to_string(here(paths::settings("user-dirs.dirs"))).unwrap_or_default(), &paths::home());
 
     for (key, usual, symbol, name) in [
         ("DESKTOP", "Desktop", icons::MONITOR, t("Desktop", "Рабочий стол")),
@@ -1202,21 +1234,23 @@ fn places() -> Vec<Place> {
         ("VIDEOS", "Videos", icons::MOVIE, t("Videos", "Видео")),
         ("MUSIC", "Music", icons::MUSIC_NOTE, t("Music", "Музыка")),
     ] {
-        add(symbol, String::from(name), known.get(key).cloned().unwrap_or_else(|| home.join(usual)));
+        add(symbol, String::from(name), known.get(key).cloned().map_or_else(|| home.join(usual), here));
     }
 
-    let marks = fs::read_to_string(paths::settings("gtk-3.0/bookmarks")).map(|text| gtk_marks(&text)).unwrap_or_default();
-    let more = fs::read_to_string(paths::data("user-places.xbel")).map(|text| kde_marks(&text)).unwrap_or_default();
+    let marks = fs::read_to_string(here(paths::settings("gtk-3.0/bookmarks"))).map(|text| gtk_marks(&text)).unwrap_or_default();
+    let more = fs::read_to_string(here(paths::data("user-places.xbel"))).map(|text| kde_marks(&text)).unwrap_or_default();
 
     for (name, path) in marks.into_iter().chain(more) {
-        add(icons::FOLDER, name, path);
+        add(icons::FOLDER, name, here(path));
     }
 
-    for (device, path) in mounted(&fs::read_to_string("/proc/self/mounts").unwrap_or_default()) {
-        add(if is_plugged_in(&device) { icons::USB } else { icons::HARD_DRIVE }, last_name(&path), path);
+    let mounts = if root == "/" { PathBuf::from("/proc/self/mounts") } else { root.with_file_name("mounts") };
+
+    for (device, path) in mounted(&fs::read_to_string(mounts).unwrap_or_default()) {
+        add(if is_plugged_in(&device) { icons::USB } else { icons::HARD_DRIVE }, last_name(&path), here(path));
     }
 
-    add(icons::HARD_DRIVE, String::from(t("System", "Система")), PathBuf::from("/"));
+    add(icons::HARD_DRIVE, String::from(t("System", "Система")), root.to_path_buf());
 
     places
 }
@@ -1336,10 +1370,25 @@ mod tests {
     }
 
     #[test]
+    fn paths_of_a_container_go_there_and_back() {
+        for (root, path, seen) in [("/", "/a/b", "/a/b"), ("/", "/", "/"), ("/box/root", "/a/b", "/box/root/a/b"), ("/box/root", "/", "/box/root")] {
+            let (root, path, seen) = (Path::new(root), Path::new(path), Path::new(seen));
+
+            assert_eq!(inside(root, path), seen);
+            assert_eq!(outside(root, seen), path);
+        }
+    }
+
+    #[test]
     fn typed_paths_are_resolved() {
-        assert_eq!(resolve(Path::new("/a/b"), "../c/./d"), PathBuf::from("/a/c/d"));
-        assert_eq!(resolve(Path::new("/a/b"), "/x"), PathBuf::from("/x"));
-        assert_eq!(resolve(Path::new("/a"), "~x"), PathBuf::from("/a/~x"));
+        let resolve = |root, folder, text| super::resolve(Path::new(root), Path::new(folder), text);
+
+        assert_eq!(resolve("/", "/a/b", "../c/./d"), PathBuf::from("/a/c/d"));
+        assert_eq!(resolve("/", "/a/b", "/x"), PathBuf::from("/x"));
+        assert_eq!(resolve("/", "/a", "~x"), PathBuf::from("/a/~x"));
+        assert_eq!(resolve("/", "/a", "../../b"), PathBuf::from("/b"));
+        assert_eq!(resolve("/box/root", "/box/root/a", "/x"), PathBuf::from("/box/root/x"));
+        assert_eq!(resolve("/box/root", "/box/root/a", "../../../x"), PathBuf::from("/box/root/x"));
         assert!(is_path("~/a") && is_path("/") && !is_path("a/b") && !is_path("~a"));
         assert_eq!(only_name("../../etc/passwd"), "passwd");
     }
