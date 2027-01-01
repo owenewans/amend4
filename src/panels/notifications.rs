@@ -1,7 +1,7 @@
 //! Every notification that has not been dismissed.
 
 use amane::{
-    Center, Color, Column, Notification, Notifications, Parent, Rectangle, Row, Stack, Widget,
+    Center, Column, Notification, Notifications, Parent, Rectangle, Row, Stack, Urgency, Widget,
 };
 
 use crate::config::Settings;
@@ -13,7 +13,7 @@ use crate::theme::{Scheme, mix};
 use crate::ui::grip::{self, Release};
 use crate::ui::{self, APART, Corners, Ends, INNER, Items, Look, ROW_GAP, corner, icons, motion};
 
-use super::note::{self, PAD, Place};
+use super::note::{self, PAD, Place, Tone};
 
 const INSIDE: f32 = 392.0;
 const FOOTER: f32 = 44.0;
@@ -24,6 +24,10 @@ pub fn reset() {
     note::fold_all("sent ");
 
     motion::forget_all("place ");
+
+    // the signs turn into place again
+    motion::forget_all("note ");
+    motion::forget_all("sent ");
 }
 
 /// What one program sent, the last one first.
@@ -44,7 +48,7 @@ fn senders(notes: &[Notification]) -> Vec<Sent<'_>> {
 }
 
 /// A card that can be thrown aside, at its place under the others.
-fn card(name: &str, paper: Color, (top, bottom): (f32, f32), (body, height): (Rectangle, f32), ink: Color) -> Rectangle {
+fn card(name: &str, tone: Tone, (top, bottom): (f32, f32), (body, height): (Rectangle, f32)) -> Rectangle {
     let height = height + PAD * 2.0;
     let aside = grip::swiped(name, INSIDE);
 
@@ -56,7 +60,7 @@ fn card(name: &str, paper: Color, (top, bottom): (f32, f32), (body, height): (Re
 
     let card = Corners(top, top, bottom, bottom)
         .on(ui::fill_width(height))
-        .fill(ui::lit(name, paper, ink))
+        .fill(ui::lit(name, ui::surface::inner(tone.paper), tone.ink))
         .padding(PAD)
         .cursor(amane::Pointer)
         .name(name)
@@ -78,15 +82,15 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
     let notifications = held::<Notifications>();
     let quiet = Settings::read().config.notifications.quiet;
 
-    let paper = ui::surface::inner(c.surface_container_high);
-
     let mut blocks: Items = Vec::new();
     let mut tall = 0.0;
 
     // everything keeps its place under what is above it, and moves there when that changes
     let place = |name: &str, y: f32| motion::glide(format!("place {name}"), y, motion::STEADY).round();
 
-    let inside = |lines, signed| Place { width: INSIDE - PAD * 2.0, lines, signed, large: false, paper };
+    let inside = |lines, signed, tone| Place { width: INSIDE - PAD * 2.0, lines, signed, large: false, tone };
+
+    let urgent = |note: &Notification| note.urgency() == Urgency::Critical;
 
     let senders = senders(notifications.list());
 
@@ -105,9 +109,10 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
 
         if let [note] = notes[..] {
             let name = note_name(note.id());
-            let body = note::contents(c, note, &name, &inside(3, true));
+            let tone = Tone::of(c, &name, index == 0, urgent(note));
+            let body = note::contents(note, &name, &inside(3, true, tone));
 
-            let card = card(&name, paper, ends(&name), body, c.on_surface);
+            let card = card(&name, tone, ends(&name), body);
             let height = ui::height_of(&card);
 
             blocks.push(Box::new(ui::below(place(&name, tall), card)));
@@ -118,19 +123,20 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
         }
 
         let key = format!("sent {sender}");
+        let tone = Tone::of(c, &key, index == 0, urgent(notes[0]));
 
         let mut group: Items = Vec::new();
         let mut height = 0.0;
 
         if note::is_open(&key) {
-            let line = note::heading(c, &notes, &key, &key, &inside(1, true));
+            let line = note::heading(&notes, &key, &key, &inside(1, true, tone));
 
             let over = key.clone();
 
             let line = Ends::ALL
                 .below(0, 2)
                 .on(ui::fill_width(note::HEADING + 20.0))
-                .fill(paper)
+                .fill(ui::surface::inner(tone.paper))
                 .padding(amane::Padding { top: 10.0, right: PAD, bottom: 10.0, left: PAD })
                 .on_hover(move |inside| motion::set_over(&over, inside))
                 .child(line);
@@ -143,9 +149,10 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
                 let name = note_name(note.id());
                 let last = index + 1 == notes.len();
 
-                let body = note::contents(c, note, &name, &inside(3, false));
+                let tone = Tone::of(c, &name, false, urgent(note));
+                let body = note::contents(note, &name, &inside(3, false, tone));
 
-                let card = card(&name, paper, (INNER, if last { corner() } else { INNER }), body, c.on_surface);
+                let card = card(&name, tone, (INNER, if last { corner() } else { INNER }), body);
 
                 height += ROW_GAP;
 
@@ -156,8 +163,8 @@ pub fn view(c: &Scheme, room: f32) -> Rectangle {
                 height += own;
             }
         } else {
-            let body = note::pile(c, &notes, &key, &key, &inside(1, true));
-            let card = card(&key, paper, ends(&key), body, c.on_surface);
+            let body = note::pile(&notes, &key, &key, &inside(1, true, tone));
+            let card = card(&key, tone, ends(&key), body);
 
             height = ui::height_of(&card);
 

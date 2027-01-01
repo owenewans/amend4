@@ -6,17 +6,18 @@ use std::time::{Duration, Instant};
 
 use amane::{
     Horizontal, InputArea, Layer, LayerWindow, Margin, Monitor, Notifications, Rectangle, Service, Stack, Urgency,
-    Vertical, Watch, Zone,
+    Vertical, Watch, Zone, children,
 };
 
 use crate::config::{self, Settings, Side};
-use crate::panels::note::{self, PAD, Place};
+use crate::panels;
+use crate::panels::note::{self, PAD, Place, Tone};
 use crate::services::held::{held, shared};
 use crate::state::{Panel, Panels, focused_output};
 use crate::theme::Theme;
 use crate::ui::grip::{self, Release};
-use crate::ui::motion::{STEADY, glide, glide_from};
-use crate::ui::{self, Corners, Items};
+use crate::ui::motion::{self, STEADY, glide, glide_from};
+use crate::ui::{self, Corners, INNER, Items, ROW_GAP, SHEET};
 
 use super::bar;
 
@@ -149,11 +150,6 @@ impl Popups {
 
 const WIDTH: f32 = 400.0;
 
-/// They lie close together, and are round where the stack ends.
-const GAP: f32 = ui::ROW_GAP;
-const OUTER: f32 = 24.0;
-const INNER: f32 = ui::INNER;
-
 /// Room beside the popups to throw them into.
 const ROOM: f32 = 180.0;
 
@@ -173,7 +169,14 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
     // these open where the popups are
     let covered = [Panel::Notifications, Panel::Control, Panel::Calendar].iter().any(|panel| Panels::read().is_open(*panel));
 
-    if (popups.shown.is_empty() && popups.leaving.is_empty()) || covered || !is_here(monitor) {
+    let none = (popups.shown.is_empty() && popups.leaving.is_empty()) || covered;
+
+    if none {
+        // the next ones come in anew
+        motion::forget_all("popups ");
+    }
+
+    if none || !is_here(monitor) {
         return super::away("amend4-popups", Layer::Overlay);
     }
 
@@ -207,33 +210,35 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
         Side::Right => screen.0 - WIDTH - beside,
     };
 
-    let place = ui::surface::Spot { x, y: edge, screen };
+    // they lie on a sheet like everything on a panel
+    let edges = panels::inset();
+    let inside = WIDTH - edges * 2.0;
 
     let mut cards: Items = Vec::new();
-    let mut areas = Vec::new();
     let mut y = 0.0;
 
     let on_screen = |id: u32| popups.shown.contains(&id) || popups.leaving.contains_key(&id);
-
-    let paper = c.surface_container;
 
     let notes: Vec<_> = notifications.list().iter().rev().filter(|note| on_screen(note.id())).take(5).collect();
 
     let stays: Vec<u32> = notes.iter().map(|note| note.id()).filter(|id| popups.shown.contains(id)).collect();
 
+    // the only one there is takes the sheet with it
+    let carried = if let [note] = notes[..] { grip::swiped(&popup_name(note.id()), WIDTH) } else { 0.0 };
+
     for note in notes {
         let id = note.id();
         let name = popup_name(id);
 
-        let (body, height) = note::contents(&c, note, &name, &Place { width: WIDTH - PAD * 2.0, lines: 3, signed: true, large: true, paper });
+        let tone = Tone::of(&c, &name, stays.first() == Some(&id), note.urgency() == Urgency::Critical);
+
+        let (body, height) = note::contents(note, &name, &Place { width: inside - PAD * 2.0, lines: 3, signed: true, large: true, tone });
 
         let height = height + PAD * 2.0;
 
-        let stays_here = popups.shown.contains(&id);
-
-        let come = glide_from(format!("come {name}"), 0.0, if stays_here { 1.0 } else { 0.0 }, STEADY);
+        let come = glide_from(format!("come {name}"), 0.0, if popups.shown.contains(&id) { 1.0 } else { 0.0 }, STEADY);
         let down = glide(format!("down {name}"), y, STEADY);
-        let aside = grip::swiped(&name, WIDTH);
+        let aside = grip::swiped(&name, WIDTH) - carried;
 
         let (first, last) = (stays.first() == Some(&id), stays.last() == Some(&id));
 
@@ -241,56 +246,67 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
         let free = (aside.abs() / 40.0).min(1.0);
 
         let corner = |side: &str, end: bool| {
-            let radius = glide(format!("{name} {side}"), if end || !stays.contains(&id) { OUTER } else { INNER }, STEADY);
+            let radius = glide(format!("{name} {side}"), if end || !stays.contains(&id) { ui::corner() } else { INNER }, STEADY);
 
-            radius + (OUTER - radius) * free
+            radius + (ui::corner() - radius) * free
         };
 
         let (round, below) = (corner("top", first), corner("bottom", last));
 
         let (hovered, over) = (name.clone(), name.clone());
 
-        let corners = Corners(round, round, below, below);
-
-        let card = corners
-            .on(Rectangle::new().width(WIDTH).height(height))
-            .fill(ui::surface::paint(&c, ui::lit(&name, paper, c.on_surface)))
-            .border(1.0, ui::rim(&c))
+        let card = Corners(round, round, below, below)
+            .on(Rectangle::new().width(inside).height(height))
+            .fill(ui::lit(&name, ui::surface::inner(tone.paper), tone.ink))
             .padding(PAD)
             .cursor(amane::Pointer)
             .name(&name)
             .on_hover(move |inside| {
-                ui::motion::set_hovered(&hovered, inside);
+                motion::set_hovered(&hovered, inside);
 
                 Popups::write().held = inside.then_some(id);
             })
-            .child(body);
-
-        let spot = place.moved(aside, down);
-
-        let card = ui::surface::mounted_with(&c, card, spot, corners, false)
-            .opacity(come * (1.0 - aside.abs() / WIDTH).clamp(0.0, 1.0).sqrt())
-            .translate(aside + if stays_here { from.0 * (1.0 - come) } else { 0.0 }, from.1 * (1.0 - come));
+            .child(body)
+            .scale(0.9 + 0.1 * come)
+            .opacity(come.clamp(0.0, 1.0) * (1.0 - aside.abs() / WIDTH).clamp(0.0, 1.0).sqrt())
+            .translate(aside, 0.0);
 
         // stays where it is while the card on it is pulled aside
-        let holder = grip::piece(Rectangle::new().width(WIDTH).height(height), &name)
+        let holder = grip::piece(Rectangle::new().width(inside).height(height), &name)
             .name(&format!("{name} place"))
-            .on_hover(move |inside| ui::motion::set_over(&over, inside))
+            .on_hover(move |inside| motion::set_over(&over, inside))
             .child(card);
 
-        cards.push(Box::new(ui::at(inset, down, holder)));
+        cards.push(Box::new(ui::at(edges, edges + down, holder)));
 
-        if stays_here {
-            areas.push(InputArea { x: inset as i32, y: down as i32, width: WIDTH as i32, height: height as i32 });
-        }
-
-        y += height + GAP;
+        y += height + ROW_GAP;
     }
 
-    let tall = (y - GAP).max(1.0);
+    // it comes in with the first of them and goes with the last
+    let come = glide_from("popups come", 0.0, if stays.is_empty() { 0.0 } else { 1.0 }, STEADY);
 
-    // keeps its height until the last card has moved up
-    let tall = tall.max(glide("popups height", tall, STEADY));
+    let wanted = y - ROW_GAP + edges * 2.0;
+    let shown = glide("popups height", wanted, STEADY).round();
+
+    // the window is large enough for both, as it cannot follow every step
+    let tall = wanted.max(shown);
+
+    let sheet = Rectangle::new().width(WIDTH).height(shown).radius(SHEET).fill(ui::surface::paint(&c, c.surface_container_low)).border(1.0, ui::rim(&c));
+
+    let sheet = ui::surface::mounted(&c, sheet, ui::surface::Spot { x: x + carried, y: edge, screen }, SHEET, false);
+
+    let pile = Rectangle::new()
+        .width(WIDTH)
+        .height(tall)
+        .opacity(come.clamp(0.0, 1.0) * (1.0 - carried.abs() / WIDTH).clamp(0.0, 1.0).sqrt())
+        .translate(carried + if stays.is_empty() { 0.0 } else { from.0 * (1.0 - come) }, from.1 * (1.0 - come))
+        .child(Stack::new(children![sheet, Stack::new(cards).width(WIDTH).height(tall)]).width(WIDTH).height(tall));
+
+    let areas = if stays.is_empty() {
+        Vec::new()
+    } else {
+        vec![InputArea { x: inset as i32, y: 0, width: WIDTH as i32, height: wanted as i32 }]
+    };
 
     LayerWindow::new()
         .width(window)
@@ -306,7 +322,7 @@ pub fn popups(monitor: &Monitor) -> LayerWindow {
         .space(Zone::Ignore)
         .namespace("amend4-popups")
         .input_region(areas)
-        .child(grip::ground("toasts ground", Rectangle::new().width(window).height(tall), let_go).child(Stack::new(cards)))
+        .child(grip::ground("toasts ground", Rectangle::new().width(window).height(tall), let_go).child(Stack::new(children![ui::at(inset, 0.0, pile)])))
 }
 
 fn popup_name(id: u32) -> String {

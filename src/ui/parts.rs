@@ -917,6 +917,13 @@ pub fn stack_center(width: f32, height: f32, back: Canvas, front: Text) -> Stack
     Stack::new(children![back, boxed(width, height, front)]).width(width).height(height)
 }
 
+/// A square with a shape, and something in the middle of it.
+pub fn stack_center_of(size: f32, back: Canvas, front: Rectangle) -> Rectangle {
+    let front = boxed(size, size, front);
+
+    Rectangle::new().width(size).height(size).child(Stack::new(children![back, front]).width(size).height(size))
+}
+
 /// The picture of whoever uses this, or the first letter of the name.
 pub fn avatar(c: &Scheme, size: f32) -> Rectangle {
     let account = Account::read();

@@ -107,6 +107,15 @@ pub fn sign(path: &Path, size: f32, ink: Color) -> Rectangle {
     sign_after(path, None, size, ink)
 }
 
+/// The same always in this colour, also for an icon that has colours of its own.
+pub fn mark(path: &Path, size: f32, ink: Color) -> Rectangle {
+    match fitted(path, Look::Sign(tone(ink), true)) {
+        State::Soon => Rectangle::new().width(size).height(size),
+        State::Never => sharp(size, path, None),
+        State::Ready(path, _) => sharp(size, &path, None),
+    }
+}
+
 /// The same for one that changes: the one before stays until the new one is ready.
 pub fn sign_after(path: &Path, before: Option<&Path>, size: f32, ink: Color) -> Rectangle {
     let drawn = |path: &Path| match fitted(path, Look::Sign(tone(ink), ON.load(Ordering::Relaxed))) {

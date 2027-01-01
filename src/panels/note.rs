@@ -1,5 +1,5 @@
-//! What is on the card of a notification: who sent it and when, what it says, and what can be done
-//! about it. The layout is the one of Android, so everything hangs on one line beside the sender.
+//! What is on the card of a notification: what it says and when, and what can be done about it. Who
+//! sent it is the sign on the Material shape beside the words, and only said where that is unknown.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -15,24 +15,30 @@ use crate::i18n::t;
 use crate::picture;
 use crate::services::held::held;
 use crate::services::{app_icon, app_name, menu_icon, web};
-use crate::theme::{Scheme, alpha};
-use crate::ui::motion::{self, QUICK, STEADY, glide};
-use crate::ui::{self, BODY, Items, Look, SMALL, icon, icons, strong, text, tint};
+use crate::theme::{Scheme, alpha, mix};
+use crate::ui::motion::{self, QUICK, STEADY, glide, glide_from};
+use crate::ui::shapes::{self, Form};
+use crate::ui::{self, Items, SMALL, icon, icons, strong, text, tint};
 
 /// Around what is on a card.
-pub const PAD: f32 = 16.0;
+pub const PAD: f32 = 14.0;
 
 /// The picture of the sender, and the room between it and the words.
-const FACE: f32 = 40.0;
-const BESIDE: f32 = 12.0;
+const FACE: f32 = 48.0;
+const BESIDE: f32 = 14.0;
 
 /// How round what lies on a card is.
-const ROUND: f32 = 12.0;
+const ROUND: f32 = 14.0;
 
-/// The line with the sender and the time, and the one with the title.
-const LINE: f32 = 20.0;
+/// The line with the title, and how large it and the words under it are.
+const LINE: f32 = 22.0;
+const HEAD: f32 = 16.0;
+const WORDS: f32 = 14.0;
 
-const BUTTON: f32 = 36.0;
+/// How wide a photo is before the card is unfolded. It is as tall as the picture on the other side.
+const SMALL_PHOTO: f32 = 64.0;
+
+const BUTTON: f32 = 40.0;
 
 /// As much of a text as a card ever shows.
 const LONG: usize = 16;
@@ -60,36 +66,82 @@ pub fn fold_all(start: &str) {
     OPEN.with_borrow_mut(|open| open.retain(|name| !name.starts_with(start)));
 }
 
+/// The colours of a card: the last one that came stands out in the colour of the theme, an urgent
+/// one in the one for errors, and the others lie back.
+#[derive(Clone, Copy)]
+pub struct Tone {
+    pub paper: Color,
+    pub ink: Color,
+    /// What matters less.
+    soft: Color,
+    /// The shape with the sign of the sender.
+    sign: (Color, Color),
+    /// The button that is meant the most, and the others.
+    strong: (Color, Color),
+    plain: (Color, Color),
+}
+
+impl Tone {
+    pub fn of(c: &Scheme, name: &str, front: bool, urgent: bool) -> Self {
+        if urgent {
+            // the whole container would shout louder than everything else on the screen
+            let paper = mix(c.surface_container_high, c.error_container, 0.5);
+
+            return Self {
+                paper,
+                ink: c.on_error_container,
+                soft: mix(paper, c.on_error_container, 0.82),
+                sign: (c.error, c.on_error),
+                strong: (c.error, c.on_error),
+                plain: (mix(paper, c.error, 0.2), c.on_error_container),
+            };
+        }
+
+        let front = glide(format!("{name} front"), if front { 1.0 } else { 0.0 }, STEADY);
+
+        let pair = |back: (Color, Color), ahead: (Color, Color)| (mix(back.0, ahead.0, front), mix(back.1, ahead.1, front));
+
+        Self {
+            paper: mix(c.surface_container_high, c.primary_container, front),
+            ink: mix(c.on_surface, c.on_primary_container, front),
+            soft: mix(c.on_surface_variant, mix(c.primary_container, c.on_primary_container, 0.82), front),
+            sign: pair((c.primary_container, c.on_primary_container), (c.primary, c.on_primary)),
+            strong: pair((c.secondary_container, c.on_secondary_container), (c.primary, c.on_primary)),
+            plain: pair((c.surface_container_highest, c.on_surface), (mix(c.primary_container, c.primary, 0.24), c.on_primary_container)),
+        }
+    }
+}
+
 /// How a notification is shown where it is.
 pub struct Place {
     /// The width inside the card.
     pub width: f32,
     /// How many lines of the text are there before it is unfolded.
     pub lines: usize,
-    /// Whether the card has to say who sent it. In a group that stands above.
+    /// Whether the card has to show who sent it. In a group that stands above.
     pub signed: bool,
     /// A photo or a screenshot is large right away, and not only once the card is unfolded.
     pub large: bool,
-    /// The colour of the card.
-    pub paper: Color,
+    pub tone: Tone,
 }
 
 /// The contents of one card and how tall they are.
-pub fn contents(c: &Scheme, note: &Notification, name: &str, place: &Place) -> (Rectangle, f32) {
+pub fn contents(note: &Notification, name: &str, place: &Place) -> (Rectangle, f32) {
     let left = FACE + BESIDE;
     let inside = place.width - left;
     let open = is_open(name);
+    let tone = place.tone;
 
     let photo = photo(note);
 
     // how large the photo is, from a small one at the side to the whole width
     let grown = if photo.is_some() { glide(format!("{name} photo"), if open || place.large { 1.0 } else { 0.0 }, STEADY) } else { 0.0 };
-    let beside = if photo.is_some() && !place.large { 68.0 * (1.0 - grown) } else { 0.0 };
+    let beside = if photo.is_some() && !place.large { (SMALL_PHOTO + 10.0) * (1.0 - grown) } else { 0.0 };
 
     let words = plain(note.body());
     let words = words.trim();
 
-    let paragraph = |lines| text(words, SMALL, c.on_surface_variant).wrap().max_lines(lines).elide();
+    let paragraph = |lines| text(words, WORDS, tone.soft).wrap().max_lines(lines).elide();
 
     let (few, all) = if words.is_empty() {
         (0.0, 0.0)
@@ -99,60 +151,42 @@ pub fn contents(c: &Scheme, note: &Notification, name: &str, place: &Place) -> (
 
     let folds = all > few || (photo.is_some() && !place.large);
 
-    let mut parts: Items = vec![Box::new(face(c, note, place))];
+    let tall = if all > 0.0 { glide(format!("{name} text"), if open { all } else { few }, STEADY) } else { 0.0 };
+
+    // little text is in the middle of the picture beside it
+    let down = ((FACE - LINE - tall) / 2.0).max(0.0).round();
+
+    let mut parts: Items = vec![Box::new(face(note, name, place))];
     let mut put = |x: f32, y: f32, part: Rectangle| parts.push(Box::new(ui::at(x, y, part)));
 
-    let (tools, taken) = tools(c, note, name, folds.then_some((name, None)));
+    let (tools, taken) = tools(tone, note, name, folds.then_some((name, None)));
 
-    let when = ago(note.received());
     let title = title(note.summary());
+    let title = if title.is_empty() { sender(note) } else { title };
 
-    let title = strong(if title.is_empty() { sender(note) } else { title }, BODY, c.on_surface).elide();
+    let detail = detail(note, &title, place.signed);
 
-    let mut y;
+    put(left, down, headline(tone, &title, &detail, inside - taken - beside));
+    put(place.width - taken - beside, down, tools);
 
-    if place.signed {
-        put(left, 0.0, signature(c, &sender(note), &when, inside - taken));
-        put(left, LINE, line(inside - beside, title));
+    let mut y = down + LINE;
 
-        y = LINE * 2.0;
-    } else {
-        // the time follows the title, as there is no line above
-        let when = text(when, SMALL, c.on_surface_variant);
-        let wide = ui::width_of(&when);
-        let room = inside - taken - if wide > 0.0 { wide + 10.0 } else { 0.0 };
-
-        put(left, 0.0, line(room, title));
-
-        if wide > 0.0 {
-            put(left + room + 10.0, 0.0, line(wide, when));
-        }
-
-        y = LINE;
-    }
-
-    put(place.width - taken, 0.0, tools);
-
-    if all > 0.0 {
-        let tall = glide(format!("{name} text"), if open { all } else { few }, STEADY);
-
+    if tall > 0.0 {
         // while it folds, the lines that go are still there
         let lines = if tall > few + 0.5 { LONG } else { place.lines };
 
         let shown = Rectangle::new().width(inside - beside).height(tall).child(paragraph(lines));
 
-        put(left, y + 2.0, if tall < all - 0.5 { shown.clip() } else { shown });
+        put(left, y, if tall < all - 0.5 { shown.clip() } else { shown });
 
-        y += tall + 2.0;
+        y += tall;
     }
 
     if let Some((path, (wide, high))) = photo {
         if beside > 0.0 {
-            let small = Rectangle::new().width(56.0).height(40.0).radius(10.0).fill(Image::cover(&path).thumbnail(160, 120));
+            let small = Rectangle::new().width(SMALL_PHOTO).height(FACE).radius(ROUND).fill(Image::cover(&path).thumbnail(160, 120));
 
-            put(place.width - 56.0, LINE + 4.0, small.opacity(1.0 - grown));
-
-            y = y.max(LINE + 44.0);
+            put(place.width - SMALL_PHOTO, 0.0, small.opacity(1.0 - grown));
         }
 
         if grown > 0.0 {
@@ -172,7 +206,7 @@ pub fn contents(c: &Scheme, note: &Notification, name: &str, place: &Place) -> (
     // a card with little on it is still as tall as the picture beside the words
     y = y.max(FACE);
 
-    if let Some(buttons) = buttons(c, note, name, place.width) {
+    if let Some(buttons) = buttons(tone, note, name, place.width) {
         put(0.0, y + 12.0, buttons);
 
         y += BUTTON + 12.0;
@@ -182,26 +216,28 @@ pub fn contents(c: &Scheme, note: &Notification, name: &str, place: &Place) -> (
 }
 
 /// Everything one program sent, as one card with a line for each of the last ones.
-pub fn pile(c: &Scheme, notes: &[&Notification], name: &str, key: &str, place: &Place) -> (Rectangle, f32) {
+pub fn pile(notes: &[&Notification], name: &str, key: &str, place: &Place) -> (Rectangle, f32) {
     const LINES: usize = 3;
+    const LOW: f32 = 20.0;
 
     let left = FACE + BESIDE;
     let inside = place.width - left;
+    let tone = place.tone;
 
     let newest = notes[0];
 
-    let (tools, taken) = tools(c, newest, name, Some((key, Some(notes.len()))));
+    let (tools, taken) = tools(tone, newest, name, Some((key, Some(notes.len()))));
 
     let mut parts: Items = vec![
-        Box::new(face(c, newest, place)),
-        Box::new(ui::at(left, 0.0, signature(c, &sender(newest), &ago(newest.received()), inside - taken))),
+        Box::new(face(newest, name, place)),
+        Box::new(ui::at(left, 0.0, headline(tone, &sender(newest), &ago(newest.received()), inside - taken))),
         Box::new(ui::at(place.width - taken, 0.0, tools)),
     ];
 
     let mut y = LINE;
 
     for note in notes.iter().take(LINES) {
-        let heading = strong(title(note.summary()), SMALL, c.on_surface);
+        let heading = strong(title(note.summary()), SMALL, tone.ink);
         let words = plain(note.body()).split_whitespace().collect::<Vec<_>>().join(" ");
 
         let wide = ui::width_of(&heading);
@@ -210,12 +246,12 @@ pub fn pile(c: &Scheme, notes: &[&Notification], name: &str, key: &str, place: &
         let row = if wide > inside * 0.7 {
             Row::new(children![heading.elide()])
         } else {
-            Row::new(children![heading, text(words, SMALL, c.on_surface_variant).elide()]).gap(8.0)
+            Row::new(children![heading, text(words, SMALL, tone.soft).elide()]).gap(8.0)
         };
 
-        parts.push(Box::new(ui::at(left, y, Rectangle::new().width(inside).height(LINE).align_child(Start, Center).child(row.align(Center).width(Parent)))));
+        parts.push(Box::new(ui::at(left, y, Rectangle::new().width(inside).height(LOW).align_child(Start, Center).child(row.align(Center).width(Parent)))));
 
-        y += LINE;
+        y += LOW;
     }
 
     let tall = y.max(FACE);
@@ -224,63 +260,63 @@ pub fn pile(c: &Scheme, notes: &[&Notification], name: &str, key: &str, place: &
 }
 
 /// How tall the line over an unfolded group is.
-pub const HEADING: f32 = 26.0;
+pub const HEADING: f32 = 32.0;
 
 /// The line over what one program sent, once it is unfolded.
-pub fn heading(c: &Scheme, notes: &[&Notification], name: &str, key: &str, place: &Place) -> Rectangle {
-    let (tools, taken) = tools(c, notes[0], name, Some((key, Some(notes.len()))));
+pub fn heading(notes: &[&Notification], name: &str, key: &str, place: &Place) -> Rectangle {
+    let (tools, taken) = tools(place.tone, notes[0], name, Some((key, Some(notes.len()))));
+
+    let down = (HEADING - LINE) / 2.0;
 
     let parts: Items = vec![
-        Box::new(ui::boxed(FACE, HEADING, sign(c, notes[0], HEADING))),
-        Box::new(ui::at(
-            FACE + BESIDE,
-            0.0,
-            Rectangle::new()
-                .width(place.width - FACE - BESIDE - taken)
-                .height(HEADING)
-                .align_child(Start, Center)
-                .child(strong(sender(notes[0]), SMALL, c.on_surface_variant).elide()),
-        )),
-        Box::new(ui::at(place.width - taken, (HEADING - LINE) / 2.0, tools)),
+        Box::new(ui::boxed(FACE, HEADING, sign(notes[0], name, HEADING, place.tone))),
+        Box::new(ui::at(FACE + BESIDE, down, headline(place.tone, &sender(notes[0]), "", place.width - FACE - BESIDE - taken))),
+        Box::new(ui::at(place.width - taken, down, tools)),
     ];
 
     Rectangle::new().width(place.width).height(HEADING).child(Stack::new(parts).width(place.width).height(HEADING))
 }
 
-fn line(width: f32, words: amane::Text) -> Rectangle {
-    line_of(width, words)
-}
-
-fn line_of(width: f32, what: impl Widget + 'static) -> Rectangle {
+fn line(width: f32, what: impl Widget + 'static) -> Rectangle {
     Rectangle::new().width(width.max(0.0)).height(LINE).align_child(Start, Center).child(what)
 }
 
-/// What lies on a card and stays lighter than it, also while the pointer lights the card up.
-fn raised(c: &Scheme) -> Color {
-    alpha(c.on_surface, 0.14)
-}
-
-/// Who sent it, and how long ago unless that was just now.
-fn signature(c: &Scheme, name: &str, when: &str, room: f32) -> Rectangle {
+/// The title, and right after it what is said about it in small letters.
+fn headline(tone: Tone, title: &str, detail: &str, room: f32) -> Rectangle {
     const APART: f32 = 8.0;
 
-    let name = strong(name, SMALL, c.on_surface_variant);
+    let title = strong(title, HEAD, tone.ink);
 
-    if when.is_empty() {
-        return line(room, name.elide());
+    if detail.is_empty() {
+        return line(room, title.elide());
     }
 
-    let when = text(when, SMALL, c.on_surface_variant);
+    // the title gives way, but it keeps more than half
+    let detail = text(detail, SMALL, tone.soft);
+    let small = ui::width_of(&detail).ceil().min(room * 0.45);
+    let wide = (ui::width_of(&title) + 1.0).min(room - small - APART);
 
-    // the name gives way, the time stays
-    let wide = (ui::width_of(&name) + 1.0).min(room - ui::width_of(&when) - APART);
+    line(room, Row::new(children![line(wide, title.elide()), line(small, detail.elide())]).gap(APART).align(Center))
+}
 
-    line_of(room, Row::new(children![line(wide, name.elide()), when]).gap(APART).align(Center))
+/// How long ago it came, and who sent it when there is no sign to tell.
+fn detail(note: &Notification, title: &str, signed: bool) -> String {
+    let when = ago(note.received());
+
+    let ours = note.app_name() == "amend4";
+
+    let who = if signed && !ours && program(note).is_none() { sender(note) } else { String::new() };
+
+    match (who.is_empty() || who == title, when.is_empty()) {
+        (true, _) => when,
+        (false, true) => who,
+        (false, false) => format!("{who}, {when}"),
+    }
 }
 
 /// What is at the right end of the first line, and how wide it is: a cross while the pointer is on
 /// the card, and the arrow that unfolds it, with a number for a group.
-fn tools(c: &Scheme, note: &Notification, name: &str, folds: Option<(&str, Option<usize>)>) -> (Rectangle, f32) {
+fn tools(tone: Tone, note: &Notification, name: &str, folds: Option<(&str, Option<usize>)>) -> (Rectangle, f32) {
     const TALL: f32 = 24.0;
 
     let here = glide(format!("{name} cross"), if motion::is_over(name) { 1.0 } else { 0.0 }, QUICK);
@@ -300,9 +336,9 @@ fn tools(c: &Scheme, note: &Notification, name: &str, folds: Option<(&str, Optio
             .width(TALL)
             .height(TALL)
             .radius(TALL / 2.0)
-            .fill(ui::lit(&id, Color::TRANSPARENT, c.on_surface))
+            .fill(ui::lit(&id, Color::TRANSPARENT, tone.ink))
             .align_child(Center, Center)
-            .child(icon(icons::CLOSE, 16.0, c.on_surface_variant));
+            .child(icon(icons::CLOSE, 16.0, tone.soft));
 
         let cross = ui::tap(cross, &id, move || ids.iter().for_each(|id| Notifications::dismiss(*id)));
 
@@ -315,11 +351,11 @@ fn tools(c: &Scheme, note: &Notification, name: &str, folds: Option<(&str, Optio
         let id = format!("{name} fold");
         let turned = glide(format!("{key} arrow"), if is_open(key) { 180.0 } else { 0.0 }, STEADY);
 
-        let arrow = Rectangle::new().width(18.0).height(18.0).align_child(Center, Center).rotate(turned).child(icon(icons::EXPAND_MORE, 18.0, c.on_surface));
+        let arrow = Rectangle::new().width(18.0).height(18.0).align_child(Center, Center).rotate(turned).child(icon(icons::EXPAND_MORE, 18.0, tone.ink));
 
         let (inner, width): (Box<dyn Widget>, f32) = match count {
             Some(count) => {
-                let number = strong(count.to_string(), SMALL, c.on_surface);
+                let number = strong(count.to_string(), SMALL, tone.ink);
                 let width = ui::width_of(&number) + 18.0 + 2.0 + 16.0;
 
                 (Box::new(Row::new(children![number, arrow]).gap(2.0).align(Center)), width)
@@ -331,7 +367,7 @@ fn tools(c: &Scheme, note: &Notification, name: &str, folds: Option<(&str, Optio
             .width(width)
             .height(TALL)
             .radius(ui::squeezed(&id, TALL / 2.0, 7.0))
-            .fill(ui::lit(&id, raised(c), c.on_surface))
+            .fill(ui::lit(&id, alpha(tone.ink, 0.14), tone.ink))
             .align_child(Center, Center);
 
         let key = String::from(key);
@@ -355,10 +391,10 @@ pub fn sent_by(name: &str) -> Vec<u32> {
     held::<Notifications>().list().iter().filter(|note| note.app_name() == name).map(Notification::id).collect()
 }
 
-/// The buttons under everything else, from one side of the card to the other like a picture: one
-/// piece with lines between them. A single one is only as wide as what is on it.
-fn buttons(c: &Scheme, note: &Notification, name: &str, width: f32) -> Option<Rectangle> {
-    const GAP: f32 = 2.0;
+/// The buttons under everything else, from one side of the card to the other like a picture: a
+/// connected group, with the first one filled.
+fn buttons(tone: Tone, note: &Notification, name: &str, width: f32) -> Option<Rectangle> {
+    const GAP: f32 = ui::ROW_GAP;
     const SIDE: f32 = 16.0;
 
     let actions: Vec<_> =
@@ -368,11 +404,9 @@ fn buttons(c: &Scheme, note: &Notification, name: &str, width: f32) -> Option<Re
         return None;
     }
 
-    let (fill, ink) = Look::Tonal.colors(c);
+    let label = |words: &str, ink: Color| strong(words.trim(), WORDS, ink);
 
-    let label = |words: &str| strong(words.trim(), SMALL, ink);
-
-    let wanted: Vec<f32> = actions.iter().map(|action| ui::width_of(&label(action.label())) + SIDE * 2.0).collect();
+    let wanted: Vec<f32> = actions.iter().map(|action| ui::width_of(&label(action.label(), tone.ink)) + SIDE * 2.0).collect();
     let given = shared_out(&wanted, width - GAP * (actions.len() - 1) as f32);
 
     let last = actions.len() - 1;
@@ -383,6 +417,8 @@ fn buttons(c: &Scheme, note: &Notification, name: &str, width: f32) -> Option<Re
         let (id, key) = (note.id(), String::from(action.key()));
         let name = format!("{name} {key}");
 
+        let (fill, ink) = if index == 0 { tone.strong } else { tone.plain };
+
         let button = Rectangle::new()
             .width(given)
             .height(BUTTON)
@@ -390,9 +426,9 @@ fn buttons(c: &Scheme, note: &Notification, name: &str, width: f32) -> Option<Re
             .padding(amane::Padding { top: 0.0, right: SIDE - 1.0, bottom: 0.0, left: SIDE - 1.0 })
             .align_child(Center, Center);
 
-        let button = ui::joined(button, (index == 0, index == last), ui::squeezed(&name, ROUND, 8.0), ui::squeezed(&name, ui::INNER, 4.0));
+        let button = ui::joined(button, (index == 0, index == last), ui::squeezed(&name, BUTTON / 2.0, 10.0), ui::squeezed(&name, ui::INNER, 10.0));
 
-        let words = label(action.label());
+        let words = label(action.label(), ink);
 
         // one that is cut off takes the whole width, and would not be in the middle
         let button = button.child(if wanted > given { words.elide() } else { words });
@@ -406,10 +442,6 @@ fn buttons(c: &Scheme, note: &Notification, name: &str, width: f32) -> Option<Re
 /// How wide each button gets: what is left over goes to all of them alike, and where there is too
 /// little the widest ones give way first.
 fn shared_out(wanted: &[f32], room: f32) -> Vec<f32> {
-    if let [one] = wanted {
-        return vec![one.min(room)];
-    }
-
     let left = room - wanted.iter().sum::<f32>();
 
     if left >= 0.0 {
@@ -428,11 +460,11 @@ fn shared_out(wanted: &[f32], room: f32) -> Vec<f32> {
 }
 
 /// The picture at the left: a person with the program in the corner, or the program alone.
-fn face(c: &Scheme, note: &Notification, place: &Place) -> Rectangle {
-    const BADGE: f32 = 20.0;
+fn face(note: &Notification, name: &str, place: &Place) -> Rectangle {
+    const BADGE: f32 = 24.0;
 
     let Some(path) = portrait(note) else {
-        return sign(c, note, FACE);
+        return sign(note, name, FACE, place.tone);
     };
 
     let round = Rectangle::new().width(FACE).height(FACE).radius(FACE / 2.0).fill(Image::cover(path).thumbnail(96, 96));
@@ -442,35 +474,43 @@ fn face(c: &Scheme, note: &Notification, place: &Place) -> Rectangle {
     }
 
     // cut out of the picture by a ring in the colour of the card
-    let badge = Rectangle::new()
-        .width(BADGE)
-        .height(BADGE)
-        .radius(ui::tile_corner(BADGE - 4.0) + 2.0)
-        .fill(place.paper)
-        .align_child(Center, Center)
-        .child(sign(c, note, BADGE - 4.0));
+    let badge = Rectangle::new().width(BADGE).height(BADGE).child(ui::stack_center_of(
+        BADGE,
+        shapes::shape(SIGN, BADGE, 0.0, place.tone.paper),
+        sign(note, name, BADGE - 4.0, place.tone),
+    ));
 
     let badge = ui::at(FACE - BADGE + 4.0, FACE - BADGE + 4.0, badge);
 
     Rectangle::new().width(FACE).height(FACE).child(Stack::new(children![round, badge]).width(FACE).height(FACE))
 }
 
-/// The program that sent it, as a tile like everywhere else.
-fn sign(c: &Scheme, note: &Notification, size: f32) -> Rectangle {
-    let corner = ui::tile_corner(size);
+/// What a sign stands on, and what it is for something urgent.
+const SIGN: Form = Form::Cookie(9);
+const URGENT: Form = Form::Clover(4);
 
+/// The sign of the program that sent it, on a shape that turns into place when it is new, and by one
+/// lobe more under the pointer.
+fn sign(note: &Notification, name: &str, size: f32, tone: Tone) -> Rectangle {
     let urgent = note.urgency() == Urgency::Critical;
 
-    match program(note) {
-        Some(path) if !urgent => tint::tile(c, &path, size, corner, 0.0),
-        _ => {
-            let (fill, ink) = if urgent { (c.error, c.on_error) } else { (c.secondary_container, c.on_secondary_container) };
+    let (form, lobe) = if urgent { (URGENT, 90.0) } else { (SIGN, 40.0) };
 
-            let tile = Rectangle::new().width(size).height(size).radius(corner).fill(fill);
+    let (fill, ink) = tone.sign;
 
-            tile.align_child(Center, Center).child(icon(symbol(note, urgent), (size * 0.55).round(), ink))
-        }
-    }
+    let come = glide_from(format!("{name} sign"), 0.0, 1.0, 600);
+    let over = motion::spring(format!("{name} sign over"), if motion::is_over(name) { 1.0 } else { 0.0 });
+
+    let back = shapes::morph(Form::Circle, form, come, size, (come - 1.0) * 120.0 + over * lobe, fill);
+
+    let part = (size * 0.56).round();
+
+    let front = match program(note) {
+        Some(path) if !urgent => tint::mark(&path, part, ink),
+        _ => ui::boxed(part, part, icon(symbol(note, urgent), part, ink)),
+    };
+
+    ui::stack_center_of(size, back, front)
 }
 
 /// The icon file of the program that sent it.
