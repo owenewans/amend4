@@ -251,7 +251,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .space(Zone::Ignore)
         .namespace("amend4-capture")
         .keyboard(if chosen_here || capture.output.is_empty() { Keyboard::Exclusive } else { Keyboard::None })
-        .on_key(key);
+        .on_key(key)
+        .on_shortcut(shortcut);
 
     let (width, height) = still.size;
 
@@ -585,6 +586,14 @@ fn key(key: Key) {
             Capture::write().marks.pop();
         }
         _ => {}
+    }
+}
+
+fn shortcut(letter: char) {
+    let shot = Capture::read().shot;
+
+    if letter == 'c' && !matches!(shot, Shot::Color | Shot::Record) {
+        finish(usual(shot));
     }
 }
 

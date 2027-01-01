@@ -1,3 +1,4 @@
+mod exact;
 mod queue;
 mod shrink;
 mod soften;
@@ -133,8 +134,20 @@ impl PartialEq for Picture {
  */
 struct Decoded;
 
-// a file, the size it is shrunk to cover (none for its own size), and how far it is blurred
-type Key = (PathBuf, Option<(u32, u32)>, u32);
+// a file, which copy of it, and how far that is blurred
+type Key = (PathBuf, Kept, u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kept {
+    // in its own size
+    Whole,
+
+    // shrunk, but large enough to cover this many pixels
+    Cover(u32, u32),
+
+    // made for exactly these pixels, so it is as sharp as it can be
+    Exact(u32, u32),
+}
 
 struct Loaded {
     // none while it is still decoding, or when it could not be read
@@ -152,10 +165,10 @@ static LOADED: LazyLock<Mutex<HashMap<Key, Loaded>>> = LazyLock::new(|| Mutex::n
  * on threads of its own; until it is done this gives none and the image is
  * left out, then the window is woken to draw it
  */
-pub fn load(path: &Path, cover: Option<(u32, u32)>, blur: u32) -> Option<Arc<Picture>> {
+pub fn load(path: &Path, kept: Kept, blur: u32) -> Option<Arc<Picture>> {
     let mut loaded = lock(&LOADED);
 
-    let key = (path.to_path_buf(), cover, blur);
+    let key = (path.to_path_buf(), kept, blur);
 
     if let Some(entry) = loaded.get_mut(&key) {
         if entry.image.is_none() {
@@ -182,11 +195,30 @@ pub fn load(path: &Path, cover: Option<(u32, u32)>, blur: u32) -> Option<Arc<Pic
     None
 }
 
+// a sharp copy in another size, to be shown until the right one is there
+pub fn like(path: &Path) -> Option<Arc<Picture>> {
+    let loaded = lock(&LOADED);
+
+    let sizes = loaded.iter().filter(|((known, kept, blur), _)| {
+        known == path && *blur == 0 && matches!(kept, Kept::Exact(..))
+    });
+
+    sizes
+        .filter_map(|(_, entry)| entry.image.clone())
+        .max_by_key(|image| image.width())
+}
+
 fn decode(key: Key) {
-    let (path, cover, blur) = &key;
+    let (path, kept, blur) = &key;
+
+    let image = match *kept {
+        Kept::Whole => read_shrunk(path, None),
+        Kept::Cover(width, height) => read_shrunk(path, Some((width, height))),
+        Kept::Exact(width, height) => exactly(path, width, height),
+    };
 
     // a broken file stays empty instead of taking the shell down
-    let Some(image) = read_shrunk(path, *cover) else {
+    let Some(image) = image else {
         return;
     };
 
@@ -227,9 +259,9 @@ pub fn leave(image: &Arc<Picture>) {
         return;
     };
 
-    let (_, cover, _) = &key;
+    let (_, kept, _) = &key;
 
-    if cover.is_none() {
+    if *kept == Kept::Whole {
         loaded.remove(&key);
 
         return;
@@ -278,6 +310,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+fn exactly(path: &Path, width: u32, height: u32) -> Option<Bitmap> {
+    if is_svg(path) {
+        return svg::exactly(&std::fs::read(path).ok()?, width, height);
+    }
+
+    // more pixels than this make a small picture no better, and a photo has a lot more
+    let enough = |side: u32| (side * 4).max(1024);
+
+    let image = read_shrunk(path, Some((enough(width), enough(height))))?;
+
+    Some(exact::fitted(&image, width, height))
+}
+
 // none for a file that can't be read or decoded, like one still being written
 pub fn read(path: &Path) -> Option<Bitmap> {
     let bytes = std::fs::read(path).ok()?;
@@ -291,10 +341,7 @@ pub fn read(path: &Path) -> Option<Bitmap> {
         return decode_jpeg(&bytes, |whole| whole);
     }
 
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
-    {
+    if is_svg(path) {
         return svg::rasterize(&bytes);
     }
 
@@ -631,7 +678,7 @@ pub mod tests {
             left,
         };
 
-        loaded.insert((PathBuf::from(name), Some((10, 10)), 0), entry);
+        loaded.insert((PathBuf::from(name), Kept::Cover(10, 10), 0), entry);
     }
 
     #[test]

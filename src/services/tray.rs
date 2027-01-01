@@ -3,7 +3,8 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use amane::{Argument, Bus, Service, Value, arguments};
@@ -11,6 +12,7 @@ use amane::{Argument, Bus, Service, Value, arguments};
 use crate::paths;
 use crate::services::held::shared;
 
+use super::discord;
 use super::track::hash;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -36,6 +38,7 @@ pub struct Item {
     pub path: String,
     pub title: String,
     pub icon: Option<PathBuf>,
+    pub before: Option<PathBuf>,
     pub menu: String,
     /// The item has no action of its own, only a menu.
     pub only_menu: bool,
@@ -63,10 +66,54 @@ pub struct Tray {
     pub trail: Vec<i32>,
 }
 
-static REGISTERED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+#[derive(Default)]
+struct Registered {
+    service: String,
+    path: String,
+    owner: String,
+    turn: Mutex<()>,
+    is_waiting: AtomicBool,
+}
 
-fn registered() -> Vec<(String, String)> {
-    REGISTERED.lock().unwrap_or_else(PoisonError::into_inner).clone()
+impl Registered {
+    fn is_at(&self, service: &str, path: &str) -> bool {
+        self.service == service && self.path == path
+    }
+
+    fn sent(&self, sender: &str, path: &str) -> bool {
+        self.path == path && (self.owner == sender || self.service == sender)
+    }
+}
+
+static REGISTERED: Mutex<Vec<Arc<Registered>>> = Mutex::new(Vec::new());
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn registered() -> Vec<Arc<Registered>> {
+    lock(&REGISTERED).clone()
+}
+
+fn register(service: String, path: String, owner: &str) -> Arc<Registered> {
+    let mut all = lock(&REGISTERED);
+
+    let known = all.iter().position(|item| item.is_at(&service, &path));
+
+    if let Some(at) = known
+        && all[at].owner == owner
+    {
+        return all[at].clone();
+    }
+
+    let new = Arc::new(Registered { service, path, owner: String::from(owner), ..Registered::default() });
+
+    match known {
+        Some(at) => all[at] = new.clone(),
+        None => all.push(new.clone()),
+    }
+
+    new
 }
 
 shared!(Tray);
@@ -93,6 +140,8 @@ impl Service for Tray {
 
         std::thread::spawn(move || answer_properties(properties));
         std::thread::spawn(poll);
+        std::thread::spawn(follow_changes);
+        std::thread::spawn(follow_owners);
 
         bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierHostRegistered", &[]);
 
@@ -105,17 +154,13 @@ impl Service for Tray {
 
                 let (service, path) = address(name, method.sender());
 
-                let mut items = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
+                let name = format!("{service}{path}");
 
-                if !items.contains(&(service.clone(), path.clone())) {
-                    items.push((service.clone(), path.clone()));
-                }
+                let item = register(service, path, method.sender());
 
-                drop(items);
+                bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierItemRegistered", &arguments![name]);
 
-                bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierItemRegistered", &arguments![format!("{service}{path}")]);
-
-                refresh();
+                look_soon(&item);
             }
         }
     }
@@ -136,7 +181,7 @@ fn address(name: &str, sender: &str) -> (String, String) {
 fn answer_properties(calls: impl Iterator<Item = amane::Method>) {
     let value = |name: &str| match name {
         "RegisteredStatusNotifierItems" => {
-            Argument::TextList(registered().into_iter().map(|(service, path)| format!("{service}{path}")).collect())
+            Argument::TextList(registered().iter().map(|item| format!("{}{}", item.service, item.path)).collect())
         }
         "IsStatusNotifierHostRegistered" => Argument::Bool(true),
         _ => Argument::Int(0),
@@ -159,48 +204,115 @@ fn answer_properties(calls: impl Iterator<Item = amane::Method>) {
     }
 }
 
-// items announce changes in many small signals, and a program that crashed announces nothing
 fn poll() {
     loop {
         std::thread::sleep(Duration::from_secs(2));
 
-        refresh();
+        registered().iter().for_each(look_soon);
     }
 }
 
-fn refresh() {
+fn follow_changes() {
+    for signal in Bus::session().every_signal(ITEM) {
+        registered().iter().filter(|item| item.sent(signal.sender(), signal.path())).for_each(look_soon);
+    }
+}
+
+fn follow_owners() {
+    for signal in Bus::session().signals("org.freedesktop.DBus", "NameOwnerChanged") {
+        let name = signal.arguments().first().map_or("", Value::text);
+
+        registered().iter().filter(|item| item.owner == name || item.service == name).for_each(look_soon);
+    }
+}
+
+fn look_soon(item: &Arc<Registered>) {
+    if item.is_waiting.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let item = item.clone();
+
+    std::thread::spawn(move || {
+        let _turn = lock(&item.turn);
+
+        item.is_waiting.store(false, Ordering::Release);
+
+        look(&item);
+    });
+}
+
+fn look(item: &Arc<Registered>) {
     let bus = Bus::session();
 
-    let mut items = Vec::new();
+    let answer = bus.call(&item.service, &item.path, "org.freedesktop.DBus.Properties", "GetAll", &arguments![ITEM]);
 
-    for (service, path) in registered() {
-        let answer = bus.call(&service, &path, "org.freedesktop.DBus.Properties", "GetAll", &arguments![ITEM]);
+    if matches!(answer, Value::Map(_)) {
+        let is_shown = answer.get("Status").text() != "Passive";
 
-        if !matches!(answer, Value::Map(_)) {
-            // a busy program keeps its place, only one that is gone loses it
-            if is_there(&service) {
-                items.extend(Tray::read().items.iter().find(|item| item.service == service && item.path == path).cloned());
+        put(item, is_shown.then(|| read_item(item.service.clone(), item.path.clone(), &answer)));
 
-                continue;
-            }
-
-            REGISTERED.lock().unwrap_or_else(PoisonError::into_inner).retain(|item| *item != (service.clone(), path.clone()));
-
-            bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierItemUnregistered", &arguments![format!("{service}{path}")]);
-
-            continue;
-        }
-
-        if answer.get("Status").text() == "Passive" {
-            continue;
-        }
-
-        items.push(read_item(service, path, &answer));
+        return;
     }
 
-    if items != Tray::read().items {
-        Tray::write().items = items;
+    // a busy program keeps its place, only one that is gone loses it
+    if is_there(&item.service) {
+        return;
     }
+
+    put(item, None);
+
+    let mut all = lock(&REGISTERED);
+
+    let Some(at) = all.iter().position(|known| Arc::ptr_eq(known, item)) else {
+        return;
+    };
+
+    all.remove(at);
+
+    drop(all);
+
+    bus.emit(WATCHER_PATH, WATCHER, "StatusNotifierItemUnregistered", &arguments![format!("{}{}", item.service, item.path)]);
+}
+
+fn put(item: &Arc<Registered>, new: Option<Item>) {
+    let all = registered();
+
+    if !all.iter().any(|known| Arc::ptr_eq(known, item)) {
+        return;
+    }
+
+    let order: Vec<(&str, &str)> = all.iter().map(|known| (known.service.as_str(), known.path.as_str())).collect();
+
+    if placed(&Tray::read().items, &order, (&item.service, &item.path), new.clone()).is_none() {
+        return;
+    }
+
+    let mut tray = Tray::write();
+
+    if let Some(items) = placed(&tray.items, &order, (&item.service, &item.path), new) {
+        tray.items = items;
+    }
+}
+
+fn placed(items: &[Item], order: &[(&str, &str)], (service, path): (&str, &str), new: Option<Item>) -> Option<Vec<Item>> {
+    let old = items.iter().find(|item| item.service == service && item.path == path);
+
+    let new = new.map(|new| {
+        let before = old.and_then(|old| if old.icon == new.icon { old.before.clone() } else { old.icon.clone() });
+
+        Item { before, ..new }
+    });
+
+    if old == new.as_ref() {
+        return None;
+    }
+
+    let mut items: Vec<Item> = items.iter().filter(|item| item.service != service || item.path != path).cloned().chain(new).collect();
+
+    items.sort_by_key(|item| order.iter().position(|(service, path)| item.service == *service && item.path == *path));
+
+    Some(items)
 }
 
 fn is_there(service: &str) -> bool {
@@ -216,7 +328,13 @@ fn read_item(service: String, path: String, answer: &Value) -> Item {
 
     let icon = |kind: &str| {
         find_icon(&text(&format!("{kind}Name")), &text("IconThemePath"))
-            .or_else(|| save_pixels(answer.get(&format!("{kind}Pixmap"))))
+            .or_else(|| {
+                let (width, height, colors) = largest_pixels(answer.get(&format!("{kind}Pixmap")))?;
+
+                let known = if discord::is_it(answer.get("Id").text()) { discord::sign(width, height, &colors) } else { None };
+
+                known.or_else(|| save_pixels((width, height, colors)))
+            })
     };
 
     let attention = if wants_attention { icon("AttentionIcon") } else { None };
@@ -231,6 +349,7 @@ fn read_item(service: String, path: String, answer: &Value) -> Item {
 
     Item {
         icon: attention.or_else(|| icon("Icon")),
+        before: None,
         title: String::from(title),
         menu: text("Menu"),
         only_menu: answer.get("ItemIsMenu").bool(),
@@ -246,15 +365,17 @@ fn find_icon(name: &str, extra: &str) -> Option<PathBuf> {
     }
 
     if name.starts_with('/') {
-        return Some(PathBuf::from(name)).filter(|path| path.is_file());
+        return Some(PathBuf::from(name)).filter(|path| path.is_file()).map(larger);
     }
 
-    let named = |folder: &Path| ["svg", "png"].map(|kind| folder.join(format!("{name}.{kind}"))).into_iter().find(|path| path.is_file());
+    let file = |folder: &Path, kind: &str| Some(folder.join(format!("{name}.{kind}"))).filter(|path| path.is_file());
+
+    let named = |folder: &Path| file(folder, "svg").or_else(|| file(folder, "png"));
 
     if !extra.is_empty()
         && let Some(found) = named(Path::new(extra)).or_else(|| search(Path::new(extra), &named))
     {
-        return Some(found);
+        return Some(larger(found));
     }
 
     let data = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| String::from("/usr/local/share:/usr/share"));
@@ -263,25 +384,70 @@ fn find_icon(name: &str, extra: &str) -> Option<PathBuf> {
 
     roots.extend(data.split(':').map(|folder| Path::new(folder).join("icons")));
 
-    for root in &roots {
-        for theme in ["Papirus-Dark", "Papirus", "breeze-dark", "Adwaita", "hicolor"] {
-            let theme = root.join(theme);
+    const DRAWN: &[&str] = &["22x22", "24x24", "scalable", "32x32", "48x48", "symbolic", "128x128", "256x256"];
+    const PAINTED: &[&str] = &["128x128", "64x64", "256x256", "512x512", "48x48", "32x32", "24x24", "22x22", "16x16"];
 
-            for size in ["22x22", "24x24", "scalable", "32x32", "48x48", "symbolic", "128x128", "256x256"] {
-                for kind in ["status", "panel", "apps", "devices"] {
-                    if let Some(found) = named(&theme.join(size).join(kind)) {
-                        return Some(found);
+    for (ending, sizes) in [("svg", DRAWN), ("png", PAINTED)] {
+        for root in &roots {
+            for theme in ["Papirus-Dark", "Papirus", "breeze-dark", "Adwaita", "hicolor"] {
+                let theme = root.join(theme);
+
+                for size in sizes {
+                    for kind in ["status", "panel", "apps", "devices"] {
+                        if let Some(found) = file(&theme.join(size).join(kind), ending) {
+                            return Some(found);
+                        }
                     }
                 }
             }
         }
     }
 
-    named(Path::new("/usr/share/pixmaps"))
+    named(Path::new("/usr/share/pixmaps")).map(larger)
+}
+
+fn larger(path: PathBuf) -> PathBuf {
+    const MOST: u32 = 512;
+
+    let is_png = |path: &Path| path.extension().is_some_and(|ending| ending == "png");
+
+    let parts = path.file_stem().and_then(|name| name.to_str()).and_then(|name| {
+        let end = name.rfind(|letter: char| letter.is_ascii_digit())? + 1;
+        let start = name[..end].rfind(|letter: char| !letter.is_ascii_digit()).map_or(0, |last| last + 1);
+
+        let side: u32 = name[start..end].parse().ok()?;
+
+        (16..MOST).contains(&side).then(|| (String::from(&name[..start]), side, String::from(&name[end..])))
+    });
+
+    let (Some((before, side, after)), true, Some(folder)) = (parts, is_png(&path), path.parent()) else {
+        return path;
+    };
+
+    let others = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|other| is_png(other));
+
+    let best = others
+        .filter_map(|other| {
+            let size: u32 = other.file_stem()?.to_str()?.strip_prefix(before.as_str())?.strip_suffix(after.as_str())?.parse().ok()?;
+
+            (side + 1..=MOST).contains(&size).then_some((size, other))
+        })
+        .max_by_key(|(size, _)| *size);
+
+    best.map_or(path, |(_, other)| other)
+}
+
+fn width_of(path: &Path) -> u32 {
+    if path.extension().is_some_and(|ending| ending == "svg") {
+        return u32::MAX;
+    }
+
+    File::open(path).ok().and_then(|file| Some(png::Decoder::new(std::io::BufReader::new(file)).read_info().ok()?.info().width)).unwrap_or(0)
 }
 
 // an icon theme of the program's own is only a few folders deep
 fn search(folder: &Path, named: &impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
+    let mut all = Vec::new();
     let mut folders = vec![(folder.to_path_buf(), 0)];
 
     while let Some((folder, depth)) = folders.pop() {
@@ -289,20 +455,19 @@ fn search(folder: &Path, named: &impl Fn(&Path) -> Option<PathBuf>) -> Option<Pa
             let path = entry.path();
 
             if depth < 4 && path.is_dir() {
-                if let Some(found) = named(&path) {
-                    return Some(found);
-                }
+                all.extend(named(&path));
 
                 folders.push((path, depth + 1));
             }
         }
     }
 
-    None
+    all.into_iter().max_by_key(|path| width_of(path))
 }
 
-/// Turns the largest of the item's raw ARGB pictures into a PNG that can be drawn.
-fn save_pixels(pictures: &Value) -> Option<PathBuf> {
+type Pixels = (u32, u32, Vec<u8>);
+
+fn largest_pixels(pictures: &Value) -> Option<Pixels> {
     let (width, height, pixels) = pictures
         .list()
         .iter()
@@ -319,12 +484,12 @@ fn save_pixels(pictures: &Value) -> Option<PathBuf> {
         })
         .max_by_key(|(width, _, _)| *width)?;
 
-    let mut colors = Vec::with_capacity(pixels.len());
+    let colors = pixels.chunks_exact(4).flat_map(|pixel| [1, 2, 3, 0].map(|channel: usize| pixel[channel].number() as u8)).collect();
 
-    for pixel in pixels.chunks_exact(4) {
-        colors.extend([1, 2, 3, 0].map(|channel: usize| pixel[channel].number() as u8));
-    }
+    Some((width, height, colors))
+}
 
+fn save_pixels((width, height, colors): Pixels) -> Option<PathBuf> {
     // named after its contents, because a changed picture needs a new path to be drawn
     let name = colors.iter().fold(hash(&format!("{width}x{height}")), |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
@@ -429,6 +594,67 @@ mod tests {
         assert_eq!(address("/org/ayatana/item", ":1.5"), pair(":1.5", "/org/ayatana/item"));
         assert_eq!(address("org.app", ":1.5"), pair("org.app", "/StatusNotifierItem"));
         assert_eq!(address(":1.9/Item", ":1.5"), pair(":1.9", "/Item"));
+    }
+
+    fn item(service: &str, icon: &str) -> Item {
+        Item {
+            service: String::from(service),
+            path: String::from("/a"),
+            icon: Some(PathBuf::from(icon)),
+            ..Item::default()
+        }
+    }
+
+    #[test]
+    fn a_changed_icon_remembers_the_one_before() {
+        let order = [("one", "/a"), ("two", "/a")];
+
+        let items = placed(&[], &order, ("two", "/a"), Some(item("two", "quiet"))).unwrap();
+        let items = placed(&items, &order, ("one", "/a"), Some(item("one", "logo"))).unwrap();
+
+        assert_eq!(items.iter().map(|item| item.service.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+
+        assert!(placed(&items, &order, ("two", "/a"), Some(item("two", "quiet"))).is_none());
+
+        let items = placed(&items, &order, ("two", "/a"), Some(item("two", "speaking"))).unwrap();
+
+        assert_eq!(items[1].before.as_deref(), Some(Path::new("quiet")));
+        assert!(placed(&items, &order, ("two", "/a"), Some(item("two", "speaking"))).is_none());
+
+        let items = placed(&items, &order, ("two", "/a"), None).unwrap();
+
+        assert!(items == [item("one", "logo")]);
+        assert!(placed(&items, &order, ("two", "/a"), None).is_none());
+    }
+
+    #[test]
+    fn a_signal_belongs_to_the_program_that_sent_it() {
+        let item = Registered { service: String::from("org.app-1"), path: String::from("/a"), owner: String::from(":1.5"), ..Registered::default() };
+
+        assert!(item.sent(":1.5", "/a"));
+        assert!(!item.sent(":1.6", "/a") && !item.sent(":1.5", "/b"));
+    }
+
+    #[test]
+    fn a_small_picture_gives_way_to_the_largest_of_its_kind() {
+        let folder = std::env::temp_dir().join(format!("amend4-tray-{}", std::process::id()));
+
+        std::fs::create_dir_all(&folder).unwrap();
+
+        for name in ["logo-32.png", "logo-32-white.png", "logo-128-white.png", "logo-512-white.png", "logo-1024-white.png", "logo-256.png", "tray4.png", "tray64.png"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+
+        let found = |name: &str| larger(folder.join(name)).file_name().unwrap().to_string_lossy().into_owned();
+
+        assert_eq!(found("logo-32-white.png"), "logo-512-white.png");
+        assert_eq!(found("logo-32.png"), "logo-256.png");
+        assert_eq!(found("logo-512-white.png"), "logo-512-white.png");
+        assert_eq!(found("tray4.png"), "tray4.png");
+        assert_eq!(found("logo-32.svg"), "logo-32.svg");
+        assert_eq!(found("logo.png"), "logo.png");
+
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

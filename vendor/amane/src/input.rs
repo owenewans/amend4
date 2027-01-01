@@ -3,7 +3,7 @@ mod pointer;
 mod target;
 
 pub use pointer::Pointer;
-pub use target::{Handlers, HeldHandler, KeyHandler, Target, clip};
+pub use target::{Handlers, HeldHandler, KeyHandler, ShortcutHandler, Target, clip};
 
 // a key as a text input gets it, with what else is held down
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

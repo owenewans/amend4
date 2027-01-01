@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::Key;
@@ -27,18 +27,50 @@ pub enum Exchange {
 // the text input that typed keys go to, and what it does with them
 struct Focus {
     id: &'static str,
+    window: u32,
     on_typed: TypedHandler,
 }
 
 thread_local! {
+    // the window whose widgets are being gathered
+    static DRAWN: Cell<u32> = const { Cell::new(0) };
+
     // only one text input takes keys at a time
     static FOCUS: RefCell<Option<Focus>> = const { RefCell::new(None) };
 
     static ASKED: RefCell<Option<Exchange>> = const { RefCell::new(None) };
 }
 
-pub fn set(id: &'static str, on_typed: TypedHandler) {
-    FOCUS.set(Some(Focus { id, on_typed }));
+pub fn draw(window: u32) {
+    DRAWN.set(window);
+}
+
+pub fn drawn() -> u32 {
+    DRAWN.get()
+}
+
+pub fn set(id: &'static str, window: u32, on_typed: TypedHandler) {
+    FOCUS.set(Some(Focus {
+        id,
+        window,
+        on_typed,
+    }));
+}
+
+// the same input was drawn again and brings new handlers
+pub fn renew(id: &'static str, on_typed: TypedHandler) {
+    FOCUS.with_borrow_mut(|focus| {
+        if let Some(focus) = focus.as_mut().filter(|focus| focus.id == id) {
+            focus.on_typed = on_typed;
+        }
+    });
+}
+
+// a window that lost the keyboard takes its own input along, and not one in another window
+pub fn leave(window: u32) {
+    if FOCUS.with_borrow(|focus| matches!(focus, Some(focus) if focus.window == window)) {
+        clear();
+    }
 }
 
 pub fn clear() {
@@ -93,4 +125,38 @@ pub fn paste(id: &'static str, text: String) -> bool {
     };
 
     on_typed(Typed::Paste(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: u32 = 1;
+    const NEW: u32 = 2;
+
+    fn nothing() -> TypedHandler {
+        Rc::new(|_| true)
+    }
+
+    #[test]
+    fn a_new_window_keeps_the_focus_it_took_from_the_old_one() {
+        set("field", OLD, nothing());
+        set("search", NEW, nothing());
+        leave(OLD);
+
+        assert!(has("search"));
+    }
+
+    #[test]
+    fn a_window_that_is_left_loses_the_focus() {
+        set("search", NEW, nothing());
+        renew("search", nothing());
+        leave(NEW);
+
+        assert!(!has("search"));
+
+        renew("search", nothing());
+
+        assert!(!has("search"));
+    }
 }

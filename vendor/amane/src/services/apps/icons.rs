@@ -15,7 +15,7 @@ pub fn read_icon_folders() -> Vec<Vec<PathBuf>> {
     }
 
     // the user's theme first, hicolor is where programs put icons of their own
-    let mut themes = match user_theme() {
+    let mut themes = match user_theme().map(|theme| replaced(&theme, &roots).unwrap_or(theme)) {
         Some(theme) => inherited(&theme, &roots),
         None => Vec::new(),
     };
@@ -24,9 +24,20 @@ pub fn read_icon_folders() -> Vec<Vec<PathBuf>> {
         themes.push(String::from("hicolor"));
     }
 
+    // a program without an icon in any of them is still better off with one of these
+    for spare in ["Adwaita", "breeze"] {
+        for theme in inherited(spare, &roots) {
+            if !themes.contains(&theme) {
+                themes.push(theme);
+            }
+        }
+    }
+
     for theme in &themes {
+        let shared = shared_index_theme(theme, &roots);
+
         for root in &roots {
-            let theme_icon_folders = read_theme_icon_folders(&root.join(theme));
+            let theme_icon_folders = read_theme_icon_folders(&root.join(theme), &shared);
 
             if theme_icon_folders.is_empty() {
                 continue;
@@ -66,6 +77,18 @@ fn inherited(theme: &str, roots: &[PathBuf]) -> Vec<String> {
     }
 
     themes
+}
+
+// a theme that only redraws the icons of another one names it, so those stay as they were
+fn replaced(theme: &str, roots: &[PathBuf]) -> Option<String> {
+    let index = roots
+        .iter()
+        .find_map(|root| fs::read_to_string(root.join(theme).join("index.theme")).ok())?;
+
+    index
+        .lines()
+        .find_map(|line| line.strip_prefix("Before="))
+        .map(String::from)
 }
 
 // the themes one theme names in its Inherits line, from the first folder that has it
@@ -204,8 +227,23 @@ fn parse_icon_folder_names(index_theme: &str) -> Vec<&str> {
     icon_folder_names
 }
 
-fn read_theme_icon_folders(theme: &Path) -> Vec<PathBuf> {
-    let index_theme = read_index_theme(theme);
+// a theme can lie in several folders, and only one of them has to say what is in it
+fn shared_index_theme(theme: &str, roots: &[PathBuf]) -> String {
+    roots
+        .iter()
+        .map(|root| read_index_theme(&root.join(theme)))
+        .find(|index| !index.is_empty())
+        .unwrap_or_default()
+}
+
+fn read_theme_icon_folders(theme: &Path, shared: &str) -> Vec<PathBuf> {
+    if !theme.is_dir() {
+        return Vec::new();
+    }
+
+    let own = read_index_theme(theme);
+
+    let index_theme = if own.is_empty() { shared } else { &own };
 
     if index_theme.is_empty() {
         return unlisted_icon_folders(theme);
@@ -213,7 +251,7 @@ fn read_theme_icon_folders(theme: &Path) -> Vec<PathBuf> {
 
     let mut theme_icon_folders = Vec::new();
 
-    for icon_folder_name in parse_icon_folder_names(&index_theme) {
+    for icon_folder_name in parse_icon_folder_names(index_theme) {
         theme_icon_folders.push(theme.join(icon_folder_name));
     }
 
@@ -240,7 +278,11 @@ fn folders_in(folder: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
 
-    entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
 }
 
 fn look_up_icon_file_in_folder(icon_name: &str, icon_folder: &Path) -> Option<PathBuf> {
@@ -303,10 +345,34 @@ mod tests {
             fs::write(theme.join(size).join("apps/donut.png"), "").unwrap();
         }
 
-        let icon_file = look_up_icon_file("donut", &[read_theme_icon_folders(&theme)]);
+        let icon_file = look_up_icon_file("donut", &[read_theme_icon_folders(&theme, "")]);
 
         fs::remove_dir_all(&theme).unwrap();
 
         assert_eq!(icon_file, Some(theme.join("256x256/apps/donut.png")));
+    }
+
+    #[test]
+    fn a_folder_without_an_index_uses_the_one_of_the_same_theme() {
+        let base = env::temp_dir().join(format!("amane-icons-{}", std::process::id()));
+        let (home, system) = (base.join("home"), base.join("system"));
+        let wanted = home.join("hicolor/512x512/apps/donut.png");
+
+        fs::create_dir_all(wanted.parent().unwrap()).unwrap();
+        fs::create_dir_all(system.join("hicolor")).unwrap();
+        fs::write(&wanted, "").unwrap();
+        fs::write(
+            system.join("hicolor/index.theme"),
+            "[Icon Theme]\nDirectories=48x48/apps,512x512/apps\n",
+        )
+        .unwrap();
+
+        let shared = shared_index_theme("hicolor", &[home.clone(), system]);
+        let folders = vec![read_theme_icon_folders(&home.join("hicolor"), &shared)];
+        let found = look_up_icon_file("donut", &folders);
+
+        fs::remove_dir_all(&base).unwrap();
+
+        assert_eq!(found, Some(wanted));
     }
 }

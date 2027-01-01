@@ -14,6 +14,7 @@ pub type ScrollHandler = Rc<dyn Fn(Scroll)>;
 pub type KeyHandler = Rc<dyn Fn(Key)>;
 
 pub type HeldHandler = Rc<dyn Fn(Held)>;
+pub type ShortcutHandler = Rc<dyn Fn(char)>;
 pub type PointHandler = Rc<dyn Fn(Point)>;
 pub type ReleaseHandler = Rc<dyn Fn()>;
 pub type DropHandler = Rc<dyn Fn(Vec<PathBuf>)>;

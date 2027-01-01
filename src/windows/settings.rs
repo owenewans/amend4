@@ -22,6 +22,7 @@ use crate::panels::launcher;
 use crate::panels::wallpapers::{seeds, swatches, variant_name};
 use crate::plugins::{self, ChoiceKind, Plugins, State as Running};
 use crate::services::clipboard::Clips;
+use crate::services::finger;
 use crate::services::held::shared;
 use crate::services::notify::Note;
 use crate::services::sharing::{self, Sharing, Standing};
@@ -169,6 +170,8 @@ pub fn open() {
 
     // something may have been installed or written by hand since
     std::thread::spawn(sharing::refresh);
+
+    finger::refresh();
 
     open_window(NAME, view);
 }
@@ -334,6 +337,10 @@ fn sidebar(c: &Scheme, shown: &Shown, side: f32, height: f32, narrow: bool, sear
 
             let row = tap(body, &id, move || {
                 TextInput::set_text("settings find", "");
+
+                if known == Page::Lock {
+                    finger::refresh();
+                }
 
                 if known == Page::Capture {
                     std::thread::spawn(sharing::refresh);
@@ -960,6 +967,9 @@ fn colors(pen: Pen) -> Vec<Section> {
             }),
             pen.toggle("sync apps", icons::CONTRAST, t("Follow light and dark", "Следуют за темой"), theme.sync_apps, |config, on| {
                 config.theme.sync_apps = on;
+            }),
+            pen.toggle("file window", icons::FOLDER_OPEN, t("Choose files in amend4", "Выбирают файлы в amend4"), config.file_window, |config, on| {
+                config.file_window = on;
             }),
             pen.line(
                 icons::TERMINAL,
@@ -2147,6 +2157,9 @@ fn notifications(pen: Pen) -> Vec<Section> {
                 notifications.seconds,
                 |config, seconds| config.notifications.seconds = seconds,
             ),
+            pen.toggle("settings drives", icons::USB, t("USB sticks and drives", "Флешки и USB-диски"), notifications.drives, |config, on| {
+                config.notifications.drives = on;
+            }),
             pen.button("settings notify", icons::NOTIFICATIONS, t("Test notification", "Проверка"), t("Send", "Отправить"), Look::Tonal, || {
                 Note::new(t("Test notification", "Пробное уведомление"), t("It comes up here", "Оно появляется здесь"))
                     .aloud()

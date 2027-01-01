@@ -1,19 +1,26 @@
 //! Data the views read. Slow work, like the network, always happens outside the locks.
 
+pub mod account;
 pub mod awake;
 pub mod brightness;
 pub mod calc;
 pub mod capture;
 pub mod casts;
+pub mod chooser;
 pub mod clipboard;
 pub mod clock;
 pub mod codes;
 pub mod devices;
+pub mod digest;
+pub mod discord;
+pub mod drives;
 pub mod emoji;
 pub mod files;
+pub mod finger;
 pub mod held;
 pub mod frames;
 pub mod glyph;
+pub mod greet;
 pub mod idle;
 pub mod kdl;
 pub mod layout;
@@ -278,6 +285,15 @@ pub fn start(command: &str) {
     let mut shell = Command::new("sh");
 
     shell.arg("-c").arg(command).process_group(0);
+
+    // GTK and Qt ask for files through the portal when they are told to
+    if sharing::files_lead_here() {
+        for (name, value) in [("GTK_USE_PORTAL", "1"), ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")] {
+            if env::var_os(name).is_none() {
+                shell.env(name, value);
+            }
+        }
+    }
 
     // the trust Jay has in the shell is not meant for what it starts
     if let Some(open) = env::var("WAYLAND_DISPLAY").ok().as_deref().and_then(|display| display.strip_suffix(windows::TRUSTED)) {

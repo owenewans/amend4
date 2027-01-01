@@ -2,6 +2,7 @@
 
 mod commands;
 mod config;
+mod entrance;
 mod fit;
 mod fonts;
 mod i18n;
@@ -26,12 +27,20 @@ use amane::{App, IpcCall, ipc_socket};
 
 use config::Settings;
 use plugins::scene;
+use services::account::Account;
 use services::clipboard::Clips;
 use services::snapshots::Snapshots;
 use services::sound::Bell;
 use services::todo::Todo;
 use services::windows::Windows;
-use shell::{arrange, background, bar, capture, corners, desktop, dock, frame, level, lock, overlay, toasts, typing};
+use shell::{arrange, background, bar, capture, chooser, corners, desktop, dock, frame, level, lock, overlay, toasts, typing};
+
+/// Opens each view on every monitor, once it has something to show.
+macro_rules! windows {
+    ($app:expr, $($view:path),+ $(,)?) => {
+        $app$(.window_per_monitor(|monitor| shell::keep(stringify!($view), $view, monitor)))+
+    };
+}
 
 fn main() -> ExitCode {
     let mut words = std::env::args().skip(1);
@@ -67,6 +76,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "share" => share(),
+        "greet" => greet(),
+        "entrance" => entrance::run(&words.collect::<Vec<_>>()),
         _ => call(&command, &words.collect::<Vec<_>>()),
     }
 }
@@ -74,6 +85,31 @@ fn main() -> ExitCode {
 /// Waits for the user, so it does not go over the socket, where the shell answers at once.
 fn share() -> ExitCode {
     if services::portal::print_choice() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// The login screen. greetd starts it, and nothing of a session is there yet.
+fn greet() -> ExitCode {
+    if !services::greet::begin() {
+        eprintln!("amend4: only greetd starts the login screen");
+
+        return ExitCode::FAILURE;
+    }
+
+    restart::on_break_down();
+
+    fonts::install();
+    fonts::leave_out_broken();
+
+    Settings::read().apply();
+
+    services::locking::prepare();
+    services::greet::welcome();
+
+    let app = App::new().font("Amend4 Sans").scale_factor(config::scale()).lock(lock::view);
+
+    windows!(app, background::view, lock::over).run();
+
+    ExitCode::SUCCESS
 }
 
 fn call(command: &str, words: &[String]) -> ExitCode {
@@ -107,13 +143,6 @@ fn call(command: &str, words: &[String]) -> ExitCode {
     if answer.starts_with("usage:") || answer.starts_with("no such") { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
-/// Opens each view on every monitor, once it has something to show.
-macro_rules! windows {
-    ($app:expr, $($view:path),+ $(,)?) => {
-        $app$(.window_per_monitor(|monitor| shell::keep(stringify!($view), $view, monitor)))+
-    };
-}
-
 fn start() {
     paths::find_flatpaks();
 
@@ -135,11 +164,17 @@ fn start() {
     drop(Clips::read());
     drop(Todo::read());
 
+    // the login screen shows it even before anything here does
+    drop(Account::read());
+
     // before the first notification comes in
     drop(Bell::read());
 
     services::movie::serve();
     services::portal::serve();
+    services::drives::serve();
+    services::greet::serve();
+    services::finger::serve();
 
     services::locking::prepare();
     services::locking::watch();
@@ -173,6 +208,7 @@ fn start() {
         level::view,
         arrange::view,
         capture::view,
+        chooser::view,
         corners::top_left,
         corners::top_right,
         corners::bottom_left,

@@ -19,6 +19,7 @@ pub enum Sway {
     Subscribe = 2,
     Outputs = 3,
     Tree = 4,
+    Config = 9,
     Inputs = 100,
 }
 

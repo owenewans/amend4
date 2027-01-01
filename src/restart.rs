@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use amane::Lock;
 
 use crate::config::Settings;
+use crate::services::greet;
 
 /// Tells the next one when the last ones broke down.
 const BROKE: &str = "AMEND4_BROKE";
@@ -35,6 +36,10 @@ fn replace(broke: &[u64]) -> std::io::Error {
     let mut command = Command::new(program());
 
     command.env_remove(BROKE).env_remove(LOCKED);
+
+    if greet::active() {
+        command.arg("greet");
+    }
 
     if !broke.is_empty() {
         let times: Vec<String> = broke.iter().map(u64::to_string).collect();

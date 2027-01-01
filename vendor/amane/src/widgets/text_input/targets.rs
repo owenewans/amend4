@@ -9,11 +9,14 @@ use super::{TextHandler, TextInput, field::Outcome, fields, letters::Letters};
 
 pub fn collect_targets(text_input: &TextInput, area: Area, targets: &mut Vec<Target>) {
     let id = text_input.id;
+    let window = focus::drawn();
     let on_typed = typed_handler(text_input);
 
     // the handler holds this redraw's on_change and on_submit, so a focused input takes the new one
-    if focus::has(id) || text_input.focused {
-        focus::set(id, on_typed.clone());
+    if text_input.focused {
+        focus::set(id, window, on_typed.clone());
+    } else {
+        focus::renew(id, on_typed.clone());
     }
 
     let (across, down) = text_input.reach;
@@ -30,7 +33,7 @@ pub fn collect_targets(text_input: &TextInput, area: Area, targets: &mut Vec<Tar
                 fields::change(id, |field| field.scroll = 0.0);
             }
 
-            focus::set(id, on_typed.clone());
+            focus::set(id, window, on_typed.clone());
 
             let at = nearest(point);
             let count = fields::count_press(id, at);
@@ -48,7 +51,11 @@ pub fn collect_targets(text_input: &TextInput, area: Area, targets: &mut Vec<Tar
 
         fields::change(id, |field| {
             // a hand that shakes a little does not undo a double click
-            if at != field.cursor && !field.selected().is_some_and(|selected| (selected.start..=selected.end).contains(&at)) {
+            if at != field.cursor
+                && !field
+                    .selected()
+                    .is_some_and(|selected| (selected.start..=selected.end).contains(&at))
+            {
                 field.go(at, true);
             }
         });
@@ -110,7 +117,9 @@ fn typed_handler(text_input: &TextInput) -> TypedHandler {
                 }
 
                 // nothing to move through and nothing to take away, but the window may have
-                Key::Left | Key::Right | Key::Home | Key::End | Key::Backspace | Key::Delete if fields::get(id).text.is_empty() => {
+                Key::Left | Key::Right | Key::Home | Key::End | Key::Backspace | Key::Delete
+                    if fields::get(id).text.is_empty() =>
+                {
                     return false;
                 }
 

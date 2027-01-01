@@ -3,7 +3,9 @@
 use amane::Shape as _;
 
 use super::*;
-use crate::config::{LockBack, LockForm, LockMove, LockPlace, LockSigns};
+use crate::config::{LockBack, LockForm, LockMove, LockPlace, LockScreen, LockSigns};
+use crate::services::finger::{self, Adding, Finger};
+use crate::services::greet::{self, Entrance, State};
 use crate::services::locking::Locking;
 use crate::services::wallpapers::Wallpapers;
 use crate::shell::lock;
@@ -130,7 +132,116 @@ pub fn page(pen: Pen) -> Vec<Section> {
         section(t("Shown", "Показывать"), shown),
         section(t("Password", "Пароль"), vec![forms, signs]),
         section(t("Locking", "Блокировка"), vec![after, moves]),
+        section(t("Fingerprint", "Отпечаток пальца"), fingers(pen, lock)),
+        section(t("Logging in", "Вход в систему"), entering(pen, lock)),
     ]
+}
+
+/// The lock screen in front of the session, when the computer starts.
+fn entering(pen: Pen, lock: &LockScreen) -> Vec<Part> {
+    let entrance = Entrance::read();
+
+    let name = t("Login screen", "Экран входа");
+
+    if let State::Missing(package) = entrance.state {
+        return vec![pen.fact(icons::LOCK_OPEN_RIGHT, name, &format!("{} {package}", t("It takes", "Нужен")))];
+    }
+
+    let on = matches!(entrance.state, State::On | State::Old);
+
+    let detail = if entrance.busy { t("Waiting for the password", "Жду пароль") } else { &entrance.told };
+
+    let mut rows = vec![pen.switched("entrance", icons::LOCK_OPEN_RIGHT, name, detail, on, greet::set)];
+
+    if entrance.state == State::Old {
+        rows.push(pen.button(
+            "entrance renew",
+            icons::UPDATE,
+            t("It is from another version", "Он от другой версии"),
+            t("Renew", "Обновить"),
+            Look::Tonal,
+            || greet::set(true),
+        ));
+    }
+
+    if on && entrance.sessions.len() > 1 {
+        let chosen = greet::own_session(&lock.session, &entrance.sessions);
+
+        let chips = entrance
+            .sessions
+            .iter()
+            .map(|session| {
+                let wanted = session.id.clone();
+
+                ui::choice(pen.c, &format!("entrance session {wanted}"), &session.name, wanted == chosen, move || {
+                    let wanted = wanted.clone();
+
+                    Settings::change(move |config| config.lock.session = wanted);
+                })
+            })
+            .collect();
+
+        rows.push(pen.chips(icons::MONITOR, t("Session", "Сеанс"), chips));
+    }
+
+    rows
+}
+
+/// The fingers that open the lock screen.
+fn fingers(pen: Pen, lock: &LockScreen) -> Vec<Part> {
+    let finger = Finger::read();
+    let c = pen.c;
+
+    if finger.state != finger::State::Ready {
+        let name = match finger.state {
+            finger::State::Missing => t("It takes fprintd", "Нужен fprintd"),
+            _ => t("No reader was found", "Считыватель не найден"),
+        };
+
+        let look = ui::button(c, "finger look", None, t("Look again", "Искать снова"), Look::Tonal, finger::refresh);
+
+        return vec![pen.detailed(icons::FINGERPRINT, name, &finger.told, look)];
+    }
+
+    let count = finger.fingers.len();
+
+    let detail = match finger.adding {
+        Some(Adding { done, of }) => {
+            let ask = if finger.swipe { t("Swipe the finger", "Проведите пальцем") } else { t("Touch the reader", "Приложите палец") };
+
+            let step = if of > 0 { format!("{ask}, {} / {of}", (done + 1).min(of)) } else { String::from(ask) };
+
+            if finger.told.is_empty() { step } else { format!("{step}: {}", finger.told.to_lowercase()) }
+        }
+        None if !finger.told.is_empty() => finger.told.clone(),
+        None if count == 0 => String::new(),
+        None => format!("{}: {count}", t("Fingers", "Пальцев")),
+    };
+
+    let action = match finger.adding {
+        Some(_) => ui::button(c, "finger stop", None, t("Cancel", "Отмена"), Look::Tonal, finger::stop),
+        None if finger.busy => ui::boxed(40.0, 40.0, Rectangle::new().width(24.0).height(24.0).child(ui::loader(24.0, c.primary))),
+        None => ui::button(c, "finger add", None, t("Add a finger", "Добавить палец"), Look::Filled, finger::add),
+    };
+
+    let name = if finger.reader.is_empty() { t("Reader", "Считыватель") } else { &finger.reader };
+    let symbol = if finger.wrong { icons::ERROR } else { icons::FINGERPRINT };
+
+    let mut parts = vec![pen.detailed(symbol, name, &detail, action)];
+
+    if count > 0 {
+        parts.push(pen.toggle("finger lock", icons::LOCK, t("Opens the lock screen", "Открывает экран блокировки"), lock.finger, |config, on| {
+            config.lock.finger = on;
+        }));
+    }
+
+    if count > 0 && !finger.busy {
+        let name = t("Remove all fingers", "Удалить все отпечатки");
+
+        parts.push(pen.button("finger forget", icons::DELETE, name, t("Remove", "Удалить"), Look::Tonal, finger::forget));
+    }
+
+    parts
 }
 
 /// The clock of the lock screen, which has the same looks as the one on the desktop.

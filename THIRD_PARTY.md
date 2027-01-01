@@ -13,6 +13,8 @@
 | [Google Sans](https://fonts.google.com/specimen/Google+Sans) by Google, renamed and cut to the letters in use | `assets/fonts/Amend4Sans.ttf` | [SIL Open Font License 1.1](assets/fonts/GoogleSans-OFL.txt) |
 | [Google Sans Flex](https://fonts.google.com/specimen/Google+Sans+Flex) by Google, renamed and cut to digits | `assets/fonts/Amend4Clock.ttf` | [SIL Open Font License 1.1](assets/fonts/GoogleSansFlex-OFL.txt) |
 | [Material Symbols](https://github.com/google/material-design-icons) by Google, renamed and cut to what is in use, and the list of their names | `assets/fonts/Amend4Symbols-*.ttf`, `assets/symbols.txt` | [Apache-2.0](assets/fonts/MaterialSymbols-LICENSE.txt) |
+| [Simple Icons](https://simpleicons.org): signs of programs | some of `assets/signs/`, listed in its [readme](assets/signs/readme.md) | CC0 1.0 |
+| [Twemoji](https://github.com/jdecked/twemoji) by Twitter and other contributors: the dolphin, changed | `assets/signs/dolphin.svg` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 The wallpapers in the pictures of the readme are photos from Unsplash, under the [Unsplash License](https://unsplash.com/license), by [Marat Gilyadzinov](https://unsplash.com/photos/wpTWYBll4_w), [Andrew Coelho](https://unsplash.com/photos/VB-w_3dnyvI), [Linh Nguyen](https://unsplash.com/photos/agkblvPff5U), [NASA](https://unsplash.com/photos/6-jTZysYY_U) and [Andrew Ridley](https://unsplash.com/photos/Kt5hRENuotI). The songs in them are made up.
 

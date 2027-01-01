@@ -193,23 +193,42 @@ pub fn rules() -> Rules {
     let mut rules = Rules::default();
 
     if compositor() == Compositor::Niri {
-        follow(&mut rules, &main_file(), 0);
+        each(&main_file(), 0, &mut |node| rules.hear(node));
     }
 
     rules
 }
 
-/// Reads a file and everything it includes, in the order niri does.
-fn follow(rules: &mut Rules, path: &Path, depth: usize) {
+/// The layout, the variant and the options of the keyboard.
+pub fn keyboard() -> [String; 3] {
+    let mut known = Default::default();
+
+    each(&main_file(), 0, &mut |node| hear_keyboard(&mut known, node));
+
+    known
+}
+
+fn hear_keyboard(known: &mut [String; 3], node: &Node) {
+    let xkb = (node.name == "input").then(|| node.child("keyboard")?.child("xkb")).flatten();
+
+    for (known, name) in known.iter_mut().zip(["layout", "variant", "options"]) {
+        if let Some(value) = xkb.and_then(|xkb| xkb.child(name)) {
+            *known = String::from(value.first());
+        }
+    }
+}
+
+/// Goes through a file and everything it includes, in the order niri does.
+fn each(path: &Path, depth: usize, hear: &mut dyn FnMut(&Node)) {
     let Some(text) = fs::read_to_string(path).ok().filter(|_| depth < 10) else {
         return;
     };
 
     for node in kdl::read(&text) {
         if node.name == "include" {
-            follow(rules, &beside(path, node.first()), depth + 1);
+            each(&beside(path, node.first()), depth + 1, hear);
         } else {
-            rules.hear(&node);
+            hear(&node);
         }
     }
 }

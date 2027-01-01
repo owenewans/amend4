@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use crate::animation::moving;
+use crate::graphics::image::{Kept, Picture};
 use crate::graphics::{Area, Corners, Renderer, image, reads_time};
 use crate::input::Target;
 use crate::style::Kind;
@@ -38,7 +41,11 @@ fn draw_in_place(rectangle: &Rectangle, renderer: &mut Renderer, area: Area) {
     }
 
     // the same for a shader that is a mask
-    if let Some(shader) = rectangle.shader.as_ref().filter(|_| rectangle.shader_erases) {
+    if let Some(shader) = rectangle
+        .shader
+        .as_ref()
+        .filter(|_| rectangle.shader_erases)
+    {
         renderer.erasing_shader(area, shader, &rectangle.shader_values);
     }
 
@@ -62,7 +69,11 @@ fn paint(rectangle: &Rectangle, renderer: &mut Renderer, area: Area, radius: Cor
         Fill::Mask => {}
     }
 
-    if let Some(shader) = rectangle.shader.as_ref().filter(|_| !rectangle.shader_erases) {
+    if let Some(shader) = rectangle
+        .shader
+        .as_ref()
+        .filter(|_| !rectangle.shader_erases)
+    {
         renderer.shader(area, shader, radius, &rectangle.shader_values);
 
         // the shader's time moves on, so the window keeps drawing new frames
@@ -100,8 +111,32 @@ fn paint(rectangle: &Rectangle, renderer: &mut Renderer, area: Area, radius: Cor
 }
 
 fn paint_image(fill: &Image, renderer: &mut Renderer, area: Area, radius: Corners) {
+    if fill.sharp
+        && let Some((whole, width, height)) = renderer.whole(area)
+    {
+        let exact = image::load(&fill.path, Kept::Exact(width, height), fill.blur);
+
+        if let Some(image) = exact.or_else(|| meanwhile(fill)) {
+            renderer.image(whole, radius, image, whole, fill.flipped);
+        }
+
+        return;
+    }
+
+    let kept = fill
+        .thumbnail
+        .map_or(Kept::Whole, |(width, height)| Kept::Cover(width, height));
+
+    let shown = image::load(&fill.path, kept, fill.blur);
+
+    let shown = if fill.sharp {
+        shown.or_else(|| meanwhile(fill))
+    } else {
+        shown
+    };
+
     // still decoding, or unreadable
-    let Some(image) = image::load(&fill.path, fill.thumbnail, fill.blur) else {
+    let Some(image) = shown else {
         return;
     };
 
@@ -111,6 +146,10 @@ fn paint_image(fill: &Image, renderer: &mut Renderer, area: Area, radius: Corner
     let placement = fill.fit.place(area, image_width, image_height);
 
     renderer.image(area, radius, image, placement, fill.flipped);
+}
+
+fn meanwhile(fill: &Image) -> Option<Arc<Picture>> {
+    image::like(&fill.path).or_else(|| image::like(fill.before.as_ref()?))
 }
 
 // drawn before the fill, so the fill covers the part under the rectangle

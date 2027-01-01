@@ -64,6 +64,70 @@ fn inside() -> f32 {
 /// The first characters that lead to a mode.
 const MODES: [&str; 6] = ["/", "~", ";", ":", "?", "$"];
 
+/// A way to search that has a name, as in `@files`.
+struct Called {
+    mode: &'static str,
+    symbol: &'static str,
+    names: &'static [&'static str],
+    does: (&'static str, &'static str),
+}
+
+const CALLED: [Called; 9] = [
+    Called { mode: "", symbol: icons::APPS, names: &["apps", "app", "programs", "программы", "приложения"], does: ("Programs", "Программы") },
+    Called { mode: "$", symbol: icons::TERMINAL, names: &["shell", "command", "cmd", "terminal", "run", "команда", "терминал"], does: ("Run a command", "Выполнить команду") },
+    Called { mode: ":", symbol: icons::MOOD, names: &["emoji", "эмодзи", "смайлы"], does: ("Emoji", "Эмодзи") },
+    Called { mode: "~", symbol: icons::FOLDER, names: &["files", "file", "файлы", "файл"], does: ("Files", "Файлы") },
+    Called { mode: "?", symbol: icons::PUBLIC, names: &["browser", "web", "search", "браузер", "интернет"], does: ("Search the web", "Искать в интернете") },
+    Called { mode: ";", symbol: icons::CONTENT_PASTE, names: &["clipboard", "clip", "буфер"], does: ("Clipboard", "Буфер обмена") },
+    Called { mode: "/", symbol: icons::BOLT, names: &["actions", "action", "действия"], does: ("Actions of the shell", "Действия оболочки") },
+    Called { mode: "=", symbol: icons::CALCULATE, names: &["calc", "math", "калькулятор"], does: ("Calculate", "Посчитать") },
+    Called { mode: "+", symbol: icons::ADD_TASK, names: &["todo", "task", "дело"], does: ("New to-do", "Новое дело") },
+];
+
+/// The word after the `@` in each layout of the keyboard, and what comes after it.
+fn call(typed: &str) -> Option<(Vec<String>, &str)> {
+    let typed = typed.trim_start();
+
+    let rest = typed.strip_prefix('@');
+    let turned = typed.strip_prefix('"');
+
+    let rest = rest.or(turned)?;
+
+    let (word, after) = rest.split_once(' ').map_or((rest, None), |(word, after)| (word, Some(after)));
+
+    let word = word.to_lowercase();
+
+    let mut words: Vec<String> = other_layout(&word).into_iter().collect();
+
+    if turned.is_none() {
+        words.insert(0, word);
+    } else if words.is_empty() {
+        return None;
+    }
+
+    Some((words, after.unwrap_or("")))
+}
+
+/// The ways whose name starts like what was typed.
+fn suggested(typed: &str) -> Vec<&'static Called> {
+    let Some((words, _)) = call(typed).filter(|_| !typed.trim_start().contains(' ')) else {
+        return Vec::new();
+    };
+
+    let fits = |called: &&Called| words.iter().any(|word| called.names.iter().any(|name| name.starts_with(word.as_str())));
+
+    CALLED.iter().filter(fits).collect()
+}
+
+/// What was typed with the sign of the way instead of its name.
+fn led(typed: &str) -> Option<String> {
+    let (words, after) = call(typed)?;
+
+    let called = CALLED.iter().find(|called| words.iter().any(|word| called.names.contains(&word.as_str())))?;
+
+    Some(format!("{}{}", called.mode, after.trim_start()))
+}
+
 pub struct Launcher {
     /// What was typed, with the first character of the mode before it. The field only shows what
     /// comes after, since the row below says which mode it is.
@@ -114,6 +178,7 @@ enum Act {
     Open(String),
     Run(String),
     Do(fn()),
+    Mode(&'static str),
     /// What a plugin found, by its name and the place in its answer.
     Plugin(String, usize),
 }
@@ -145,7 +210,7 @@ fn split(query: &str) -> (&'static str, &str) {
 
 /// Opens in one of the modes, by its prefix.
 pub fn open_with(text: &str) {
-    show(text);
+    show(&led(text).unwrap_or_else(|| String::from(text)));
 }
 
 /// How well a name matches what was typed; None when it does not.
@@ -187,6 +252,33 @@ fn score(name: &str, query: &str) -> Option<i32> {
     (typed > 2 && typed * 2 >= whole && fits).then_some(15)
 }
 
+const LATIN: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.";
+const CYRILLIC: &str = "ёйцукенгшщзхъфывапролджэячсмитьбю";
+
+/// What the same keys would have typed in the other layout.
+fn other_layout(typed: &str) -> Option<String> {
+    let is_cyrillic = typed.chars().any(|letter| CYRILLIC.contains(letter));
+
+    let (from, to) = if is_cyrillic { (CYRILLIC, LATIN) } else { (LATIN, CYRILLIC) };
+
+    let turned: String = typed
+        .chars()
+        .map(|letter| from.chars().position(|known| known == letter).and_then(|place| to.chars().nth(place)).unwrap_or(letter))
+        .collect();
+
+    (turned != typed).then_some(turned)
+}
+
+fn score_app(app: &DesktopApp, wanted: &str) -> Option<i32> {
+    let program = app.exec().split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("");
+
+    let other = [score(program, wanted), app.description().and_then(|text| score(text, wanted))].into_iter().flatten().max();
+
+    let word = app.words().iter().filter_map(|word| score(word, wanted)).filter(|score| *score >= 40).max();
+
+    score(app.name(), wanted).max(other.max(word).map(|score| score / 2))
+}
+
 fn commands() -> Vec<Entry> {
     fn panel(panel: Panel) {
         Panels::show(panel, &focused_output());
@@ -219,6 +311,15 @@ fn commands() -> Vec<Entry> {
 fn entries(query: &str) -> Vec<Entry> {
     let query = query.trim_start();
 
+    let called = suggested(split(query).1);
+
+    if !called.is_empty() {
+        return called
+            .into_iter()
+            .map(|called| Entry::new(called.symbol, format!("@{}", called.names[0]), t(called.does.0, called.does.1), Act::Mode(called.mode)))
+            .collect();
+    }
+
     let rest = |prefix: &str| query.strip_prefix(prefix).map(str::trim);
 
     if let Some(wanted) = rest(";") {
@@ -244,7 +345,13 @@ fn entries(query: &str) -> Vec<Entry> {
     if let Some(wanted) = rest("/") {
         let wanted = wanted.to_lowercase();
 
-        return commands().into_iter().filter(|entry| wanted.is_empty() || score(&entry.title, &wanted).is_some()).collect();
+        let fitting = |wanted: &str| -> Vec<Entry> {
+            commands().into_iter().filter(|entry| wanted.is_empty() || score(&entry.title, wanted).is_some()).collect()
+        };
+
+        let found = fitting(&wanted);
+
+        return if found.is_empty() { other_layout(&wanted).map(|turned| fitting(&turned)).unwrap_or_default() } else { found };
     }
 
     if let Some(wanted) = rest("?") {
@@ -428,24 +535,24 @@ fn everything(query: &str, plugged: Vec<Entry>) -> Vec<Entry> {
 
     let mut found: Vec<Entry> = if calc::is_sum(query) || calc::conversion(query).is_some() { sums(query) } else { Vec::new() };
 
-    let mut ranked: Vec<(i32, Entry)> = apps
-        .list()
-        .iter()
-        .filter_map(|app| {
-            let name = score(app.name(), &wanted);
+    let rank = |typed: &str, turned: Option<&str>| -> Vec<(i32, Entry)> {
+        let best = |fits: &dyn Fn(&str) -> Option<i32>| fits(typed).max(turned.and_then(fits).map(|score| score - 10));
 
-            let program = app.exec().split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("");
+        apps.list()
+            .iter()
+            .filter_map(|app| Some((best(&|wanted| score_app(app, wanted))? + used(app).min(15) as i32, app_entry(app))))
+            .chain(commands().into_iter().filter_map(|entry| Some((best(&|wanted| score(&entry.title, wanted))? - 10, entry))))
+            .collect()
+    };
 
-            let other = [score(program, &wanted), app.description().and_then(|text| score(text, &wanted))]
-                .into_iter()
-                .flatten()
-                .max()
-                .map(|score| score / 2);
+    let turned = other_layout(&wanted);
+    let is_cyrillic = wanted.chars().any(|letter| CYRILLIC.contains(letter));
 
-            Some((name.max(other)? + used(app).min(15) as i32, app_entry(app)))
-        })
-        .chain(commands().into_iter().filter_map(|entry| Some((score(&entry.title, &wanted)? - 10, entry))))
-        .collect();
+    let mut ranked = rank(&wanted, turned.as_deref().filter(|_| is_cyrillic));
+
+    if ranked.is_empty() && let Some(turned) = &turned {
+        ranked = rank(turned, None);
+    }
 
     ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
 
@@ -464,6 +571,10 @@ fn everything(query: &str, plugged: Vec<Entry>) -> Vec<Entry> {
 }
 
 fn activate(entry: &Entry) {
+    if let Act::Mode(mode) = entry.act {
+        return show(mode);
+    }
+
     let query = Launcher::read().query.clone();
     let kept = entries(&query);
 
@@ -498,7 +609,7 @@ fn activate(entry: &Entry) {
         Act::Run(command) if !command.is_empty() => start(command),
         Act::Do(action) => action(),
         Act::Plugin(plugin, index) => plugins::choose(plugin, *index),
-        Act::Run(_) => {}
+        Act::Run(_) | Act::Mode(_) => {}
     }
 }
 
@@ -520,6 +631,10 @@ fn is_waiting(query: &str) -> bool {
     }
 
     let (mode, typed) = split(query);
+
+    if !suggested(typed).is_empty() {
+        return false;
+    }
 
     match mode {
         "?" | "$" => true,
@@ -553,6 +668,7 @@ pub fn key(key: Key) {
             return show(&query);
         }
         Key::Enter => return submit(),
+        Key::Tab if !suggested(split(&query).1).is_empty() => return submit(),
         _ => {}
     }
 
@@ -841,7 +957,9 @@ fn modes_bar(c: &Scheme, query: &str, width: f32) -> Row {
 fn switch_to(mode: &str) {
     let query = Launcher::read().query.clone();
 
-    show(&format!("{mode}{}", split(&query).1));
+    let typed = split(&query).1;
+
+    show(&format!("{mode}{}", if suggested(typed).is_empty() { typed } else { "" }));
 }
 
 /// Puts a whole query in, as if it had been typed.
@@ -885,6 +1003,10 @@ fn nothing(query: &str) -> &'static str {
 }
 
 fn changed(typed: String) {
+    if let Some(query) = led(&typed).filter(|_| typed.trim_start().contains(' ')) {
+        return show(&query);
+    }
+
     let query = Launcher::read().query.clone();
 
     let (mode, _) = split(&query);
@@ -926,7 +1048,7 @@ fn row(c: &Scheme, entry: &Entry, index: usize, selected: bool) -> Rectangle {
     // emoji keep their colours
     let tinted = matches!(entry.act, Act::Launch(_));
 
-    let plain = |path| Rectangle::new().width(PICTURE).height(PICTURE).fill(Image::contain(path).thumbnail(72, 72));
+    let plain = |path| Rectangle::new().width(PICTURE).height(PICTURE).fill(Image::contain(path).thumbnail(72, 72).sharp());
 
     let symbol = |symbol: &str| {
         Rectangle::new()
@@ -996,10 +1118,51 @@ mod tests {
     }
 
     #[test]
+    fn the_wrong_layout_is_turned() {
+        assert_eq!(other_layout("ашкуащч").as_deref(), Some("firefox"));
+        assert_eq!(other_layout("ыщиук").as_deref(), Some("sober"));
+        assert_eq!(other_layout("yfcnhjqrb").as_deref(), Some("настройки"));
+        assert_eq!(other_layout("123"), None);
+        assert_eq!(LATIN.chars().count(), CYRILLIC.chars().count());
+    }
+
+    #[test]
     fn the_mode_is_taken_off_the_query() {
         assert_eq!(split(":cat"), (":", "cat"));
         assert_eq!(split(" ~ notes"), ("~", "notes"));
         assert_eq!(split("firefox"), ("", "firefox"));
+    }
+
+    #[test]
+    fn a_name_after_an_at_sign_leads_to_a_mode() {
+        let names = |typed: &str| suggested(typed).into_iter().map(|called| called.names[0]).collect::<Vec<_>>();
+
+        assert_eq!(names("@").len(), CALLED.len());
+        assert_eq!(names("@em"), ["emoji"]);
+        assert_eq!(names("@Фай"), ["files"]);
+        assert_eq!(names("\"ыру"), ["shell"]);
+        assert_eq!(names("@nobody"), Vec::<&str>::new());
+        assert_eq!(names("@emoji cat"), Vec::<&str>::new());
+        assert_eq!(names("firefox"), Vec::<&str>::new());
+        assert_eq!(names("\""), Vec::<&str>::new());
+
+        assert_eq!(led("@shell htop -d 5").as_deref(), Some("$htop -d 5"));
+        assert_eq!(led("@emoji ").as_deref(), Some(":"));
+        assert_eq!(led("@browser rust book").as_deref(), Some("?rust book"));
+        assert_eq!(led("@files").as_deref(), Some("~"));
+        assert_eq!(led("@apps fire").as_deref(), Some("fire"));
+        assert_eq!(led("\"уьщош кот").as_deref(), Some(":кот"));
+        assert_eq!(led("@em cat"), None);
+        assert_eq!(led("\"hello world\""), None);
+        assert_eq!(led("me@files now"), None);
+    }
+
+    #[test]
+    fn every_name_leads_to_one_mode() {
+        let names: Vec<&str> = CALLED.iter().flat_map(|called| called.names.iter().copied()).collect();
+
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len());
+        assert!(MODES.iter().all(|mode| CALLED.iter().any(|called| called.mode == *mode)));
     }
 
     #[test]

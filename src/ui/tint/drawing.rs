@@ -20,8 +20,6 @@ pub type Tone = [u8; 3];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Look {
-    /// All of it between two colours, the first where it is dark.
-    Tones(Tone, Tone),
     /// On a tile, in its own colours. The ground around the tile is dark, or light.
     Own(bool),
     /// On a tile, in a single colour.
@@ -69,25 +67,6 @@ pub fn load(path: &Path) -> Option<Icon> {
 /// An icon with this look, and whether it brings the plate of its tile.
 pub fn draw(icon: &Icon, look: Look) -> Option<(tiny_skia::Pixmap, bool)> {
     match look {
-        Look::Tones(dark, light) => {
-            let shades = Shades::of(icon, true);
-
-            let whole = |x: f32, y: f32| {
-                let [red, green, blue, there] = icon.at((x * icon.size as f32, y * icon.size as f32));
-
-                let part = shades.part([red, green, blue]);
-
-                let [red, green, blue] = [0, 1, 2].map(|index| {
-                    let (dark, light) = (f32::from(dark[index]), f32::from(light[index]));
-
-                    (dark + (light - dark) * part) / 255.0
-                });
-
-                [red, green, blue, there]
-            };
-
-            Some((paint(whole)?, false))
-        }
         Look::Own(dark) => match icon.kind() {
             Kind::Plated(plate) if plate.is_lost(dark) => {
                 let drawing = icon.lifted(&plate);
@@ -316,21 +295,6 @@ mod tests {
 
     fn at(made: &tiny_skia::Pixmap, x: u32) -> tiny_skia::ColorU8 {
         made.pixel(x, SIZE as u32 / 2).unwrap().demultiply()
-    }
-
-    #[test]
-    fn tinting_keeps_light_and_dark_apart() {
-        let (made, full) = draw(&plain(&[(0.1, 1.0), (0.95, 1.0), (0.0, 0.0)]), Look::Tones([10, 0, 0], [200, 100, 100])).unwrap();
-
-        assert!(!full);
-        assert_eq!((at(&made, 20).red(), at(&made, 64).red(), at(&made, 110).alpha()), (10, 200, 0));
-    }
-
-    #[test]
-    fn a_plain_icon_takes_the_light_colour() {
-        let (made, _) = draw(&plain(&[(0.0, 1.0)]), Look::Tones([10, 0, 0], [200, 100, 100])).unwrap();
-
-        assert_eq!(at(&made, 64).red(), 200);
     }
 
     #[test]

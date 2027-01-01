@@ -1694,7 +1694,7 @@ fn layout(c: &Scheme, output: &str) -> Option<Segment> {
     let flag = if Settings::read().config.bar.layout == LayoutSign::Flag { ui::flags::of(name) } else { None };
 
     let content: Box<dyn Widget> = match flag {
-        Some(flag) => Box::new(ui::tint::picture(c, &flag, sign() + 2.0)),
+        Some(flag) => Box::new(ui::tint::boxed(sign() + 2.0, &flag)),
         None => Box::new(strong(layout::short(name), letters(), c.on_surface)),
     };
 
@@ -1736,7 +1736,7 @@ fn tray_items(c: &Scheme, output: &str) -> Vec<Segment> {
         let ink = if item.wants_attention { c.on_tertiary_container } else { c.on_surface };
 
         let picture: Box<dyn Widget> = match &item.icon {
-            Some(path) => Box::new(ui::tint::sign(path, sign(), ink)),
+            Some(path) => Box::new(ui::tint::sign_after(path, item.before.as_deref(), sign(), ink)),
             None => Box::new(icon(icons::APPS_OUTAGE, sign(), ink)),
         };
 

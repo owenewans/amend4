@@ -87,7 +87,7 @@ fn rings(urgency: f64, quiet: bool) -> bool {
 }
 
 /// The sounds there are, as the settings call them.
-pub fn names() -> [(Sound, &'static str); 8] {
+pub fn names() -> [(Sound, &'static str); 18] {
     [
         (Sound::Off, t("Off", "Нет")),
         (Sound::Bloom, t("Bloom", "Бутон")),
@@ -97,6 +97,16 @@ pub fn names() -> [(Sound, &'static str); 8] {
         (Sound::Glass, t("Glass", "Стекло")),
         (Sound::Pop, t("Drop", "Капля")),
         (Sound::Knock, t("Knock", "Стук")),
+        (Sound::Message, t("Message", "Сообщение")),
+        (Sound::Arrival, t("Arrival", "Входящее")),
+        (Sound::Complete, t("Complete", "Готово")),
+        (Sound::Information, t("Information", "Сведения")),
+        (Sound::Warning, t("Warning", "Внимание")),
+        (Sound::Error, t("Error", "Ошибка")),
+        (Sound::Plug, t("Plug in", "Подключение")),
+        (Sound::Unplug, t("Unplug", "Отключение")),
+        (Sound::Alarm, t("Alarm", "Будильник")),
+        (Sound::Bell, t("Bell", "Звонок")),
     ]
 }
 
@@ -244,6 +254,35 @@ fn made(sound: Sound) -> Vec<f32> {
         Sound::Glass => mixed(0.32, &[tone(&GLASS, 0.0, 987.77, 1.0, -0.15), tone(&GLASS, 0.02, 1479.98, 0.45, 0.25)]),
         Sound::Pop => drops(),
         Sound::Knock => mixed(0.14, &[tone(&BAR, 0.0, 246.94, 0.8, -0.2), tone(&BAR, 0.12, 329.63, 1.0, 0.2)]),
+        Sound::Message => mixed(0.2, &[tone(&TINE, 0.0, 659.26, 0.8, -0.25), tone(&TINE, 0.09, 987.77, 1.0, 0.25)]),
+        Sound::Arrival => mixed(0.34, &[
+            tone(&AIR, 0.0, 261.63, 0.5, 0.0),
+            tone(&BELL, 0.05, 523.25, 0.8, -0.3),
+            tone(&BELL, 0.17, 783.99, 0.9, 0.3),
+        ]),
+        Sound::Complete => mixed(0.24, &[
+            tone(&BAR, 0.0, 523.25, 0.7, -0.3),
+            tone(&BAR, 0.08, 783.99, 0.8, 0.0),
+            tone(&BELL, 0.16, 1046.5, 0.9, 0.3),
+        ]),
+        Sound::Information => mixed(0.3, &[tone(&GLASS, 0.0, 880.0, 1.0, 0.1)]),
+        // the same tone twice asks for more attention than two that go somewhere
+        Sound::Warning => mixed(0.18, &[
+            tone(&BELL, 0.0, 587.33, 0.9, -0.1),
+            tone(&BAR, 0.0, 293.66, 0.6, 0.0),
+            tone(&BELL, 0.18, 587.33, 1.0, 0.1),
+            tone(&BAR, 0.18, 293.66, 0.6, 0.0),
+        ]),
+        Sound::Error => mixed(0.16, &[tone(&BAR, 0.0, 311.13, 1.0, -0.15), tone(&BAR, 0.14, 220.0, 1.0, 0.15)]),
+        Sound::Plug => mixed(0.14, &[tone(&BAR, 0.0, 392.0, 0.8, -0.2), tone(&BAR, 0.1, 587.33, 1.0, 0.2)]),
+        Sound::Unplug => mixed(0.14, &[tone(&BAR, 0.0, 587.33, 0.8, 0.2), tone(&BAR, 0.1, 392.0, 1.0, -0.2)]),
+        Sound::Alarm => mixed(0.22, &[
+            tone(&BELL, 0.0, 880.0, 0.9, -0.3),
+            tone(&BELL, 0.12, 1108.73, 1.0, 0.3),
+            tone(&BELL, 0.34, 880.0, 0.9, -0.3),
+            tone(&BELL, 0.46, 1108.73, 1.0, 0.3),
+        ]),
+        Sound::Bell => mixed(0.36, &[tone(&BELL, 0.0, 1046.5, 1.0, 0.0), tone(&GLASS, 0.0, 2093.0, 0.2, 0.0)]),
     }
 }
 

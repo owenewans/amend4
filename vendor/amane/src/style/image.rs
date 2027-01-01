@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::graphics::image::Kept;
 use crate::graphics::{Area, image};
 
 pub struct Image {
@@ -14,6 +15,12 @@ pub struct Image {
 
     // whether left and right, or top and bottom, change places
     pub(crate) flipped: (bool, bool),
+
+    // drawn at exactly the pixels it takes on the screen
+    pub(crate) sharp: bool,
+
+    // shown until this one is ready
+    pub(crate) before: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +43,8 @@ impl Image {
             thumbnail: None,
             blur: 0,
             flipped: (false, false),
+            sharp: false,
+            before: None,
         }
     }
 
@@ -46,6 +55,8 @@ impl Image {
             thumbnail: None,
             blur: 0,
             flipped: (false, false),
+            sharp: false,
+            before: None,
         }
     }
 
@@ -56,6 +67,8 @@ impl Image {
             thumbnail: None,
             blur: 0,
             flipped: (false, false),
+            sharp: false,
+            before: None,
         }
     }
 
@@ -80,6 +93,20 @@ impl Image {
         self
     }
 
+    // for icons: a copy is made for the very size it has on the screen
+    pub fn sharp(mut self) -> Self {
+        self.sharp = true;
+
+        self
+    }
+
+    // the picture that was here before, which stays until this one is ready
+    pub fn after(mut self, before: Option<PathBuf>) -> Self {
+        self.before = before;
+
+        self
+    }
+
     // a reflection, for a picture that goes on past its edges
     pub fn flipped(mut self, across: bool, down: bool) -> Self {
         self.flipped = (across, down);
@@ -94,7 +121,7 @@ impl Image {
     pub fn loaded(path: impl AsRef<Path>) -> bool {
         let path = path.as_ref();
 
-        image::load(path, None, 0).is_some()
+        image::load(path, Kept::Whole, 0).is_some()
     }
 }
 

@@ -15,7 +15,9 @@ use crate::services::held::shared;
 use crate::theme::{Scheme, luminance, mix};
 
 mod drawing;
+mod flat;
 mod plate;
+mod trace;
 
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -24,7 +26,7 @@ pub fn set_on(on: bool) {
 }
 
 /// Goes up when icons are redrawn in another way, so that the old ones are left behind.
-const KIND: u32 = 3;
+const KIND: u32 = 8;
 
 #[derive(Clone)]
 enum State {
@@ -53,25 +55,15 @@ fn tone(color: Color) -> Tone {
     [color.red(), color.green(), color.blue()]
 }
 
-fn boxed(size: f32, picture: &Path) -> Rectangle {
-    let detail = (size * 2.0).max(48.0) as u32;
-
-    Rectangle::new().width(size).height(size).fill(Image::contain(picture.to_path_buf()).thumbnail(detail, detail))
+/// A picture in its own colours, sharp at any scale.
+pub fn boxed(size: f32, picture: &Path) -> Rectangle {
+    sharp(size, picture, None)
 }
 
-/// The icon of a program, `size` wide, tinted when the settings say so.
-pub fn picture(c: &Scheme, path: &Path, size: f32) -> Rectangle {
-    if ON.load(Ordering::Relaxed) {
-        // the darker of the two goes where the icon is dark, so it keeps its drawing
-        let (first, second) = (c.primary, c.primary_container);
-        let (dark, light) = if luminance(first) < luminance(second) { (first, second) } else { (second, first) };
+fn sharp(size: f32, picture: &Path, before: Option<PathBuf>) -> Rectangle {
+    let detail = (size * 2.0).round() as u32;
 
-        if let State::Ready(path, _) = fitted(path, Look::Tones(tone(dark), tone(light))) {
-            return boxed(size, &path);
-        }
-    }
-
-    boxed(size, path)
+    Rectangle::new().width(size).height(size).fill(Image::contain(picture.to_path_buf()).thumbnail(detail, detail).sharp().after(before))
 }
 
 /// The plate of a tile in the colours of the theme and the ink on it. The one in front stands out.
@@ -79,6 +71,11 @@ pub fn accent(c: &Scheme, front: f32) -> (Color, Color) {
     let ink = if front > 0.5 { c.on_primary } else { c.on_primary_container };
 
     (mix(c.primary_container, c.primary, front), ink)
+}
+
+/// The name of our drawing for a program whose icon is not installed.
+pub fn drawn(app: &str) -> Option<PathBuf> {
+    flat::is_drawn(app).then(|| PathBuf::from(format!("{app}.svg")))
 }
 
 /// The icon as a tile. Whatever it stands on, they are all of one size and one shape.
@@ -100,20 +97,33 @@ pub fn tile(c: &Scheme, path: &Path, size: f32, corner: f32, front: f32) -> Rect
         State::Ready(path, true) => {
             let detail = (size * 2.0) as u32;
 
-            place.fill(Image::cover(path).thumbnail(detail, detail))
+            place.fill(Image::cover(path).thumbnail(detail, detail).sharp())
         }
     }
 }
 
 /// Only what is drawn on an icon, for a button, which is a plate already.
 pub fn sign(path: &Path, size: f32, ink: Color) -> Rectangle {
-    match fitted(path, Look::Sign(tone(ink), ON.load(Ordering::Relaxed))) {
-        State::Soon => Rectangle::new().width(size).height(size),
-        State::Never => boxed(size, path),
-        State::Ready(path, _) => boxed(size, &path),
+    sign_after(path, None, size, ink)
+}
+
+/// The same for one that changes: the one before stays until the new one is ready.
+pub fn sign_after(path: &Path, before: Option<&Path>, size: f32, ink: Color) -> Rectangle {
+    let drawn = |path: &Path| match fitted(path, Look::Sign(tone(ink), ON.load(Ordering::Relaxed))) {
+        State::Soon => None,
+        State::Never => Some(path.to_path_buf()),
+        State::Ready(path, _) => Some(path),
+    };
+
+    let before = before.and_then(drawn);
+
+    match drawn(path).or_else(|| before.clone()) {
+        Some(path) => sharp(size, &path, before),
+        None => Rectangle::new().width(size).height(size),
     }
 }
 
+/// The icon with this look, which is made in a thread and kept.
 fn fitted(path: &Path, look: Look) -> State {
     let wanted = (path.to_path_buf(), look);
 
@@ -156,23 +166,43 @@ fn make(path: &Path, look: Look) -> Option<(PathBuf, bool)> {
 
     (path, look, changed, SIZE, KIND).hash(&mut hasher);
 
-    let file = |full: bool| paths::cache("icons").join(format!("{:016x}{}.png", hasher.finish(), if full { "-full" } else { "" }));
+    const LINES: &str = ".svg";
+    const PICTURE: &str = ".png";
+    const FULL: &str = "-full.png";
 
-    if let Some(full) = [false, true].into_iter().find(|full| file(*full).is_file()) {
-        return Some((file(full), full));
+    let file = |ending: &str| paths::cache("icons").join(format!("{:016x}{ending}", hasher.finish()));
+
+    if let Some(ending) = [LINES, PICTURE, FULL].into_iter().find(|ending| file(ending).is_file()) {
+        return Some((file(ending), ending == FULL));
     }
 
-    let (made, full) = draw(&load(path)?, look)?;
+    let flat = match look {
+        Look::Tile(ink) => flat::draw(path, ink, flat::TILE),
+        Look::Sign(ink, true) => flat::draw(path, ink, 1.0),
+        Look::Own(dark) if !path.is_file() => flat::draw(path, if dark { [255; 3] } else { [0; 3] }, flat::TILE),
+        Look::Sign(ink, false) if !path.is_file() => flat::draw(path, ink, 1.0),
+        _ => None,
+    };
 
-    let target = file(full);
+    let (made, ending) = match flat {
+        Some(flat::Made::Lines(lines)) => (lines.into_bytes(), LINES),
+        Some(flat::Made::Picture(picture)) => (picture.encode_png().ok()?, PICTURE),
+        None => {
+            let (picture, full) = draw(&load(path)?, look)?;
+
+            (picture.encode_png().ok()?, if full { FULL } else { PICTURE })
+        }
+    };
+
+    let target = file(ending);
 
     fs::create_dir_all(target.parent()?).ok()?;
 
     // written aside first, so a half-made file is never shown
     let part = target.with_extension("part");
 
-    fs::write(&part, made.encode_png().ok()?).ok()?;
+    fs::write(&part, made).ok()?;
     fs::rename(&part, &target).ok()?;
 
-    Some((target, full))
+    Some((target, ending == FULL))
 }

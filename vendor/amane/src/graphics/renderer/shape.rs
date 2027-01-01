@@ -73,6 +73,8 @@ impl Renderer {
             return;
         }
 
+        let (area, placement) = self.on_whole_pixels(area, placement);
+
         // a flipped side is drawn from its other end backwards
         let along = |start: f32, long: f32, pixels: u32, flipped: bool| {
             let scale = long / pixels as f32;
@@ -84,19 +86,10 @@ impl Renderer {
             }
         };
 
-        let (horizontal_scale, x) =
-            along(placement.x, placement.width, image.width(), flipped.0);
-        let (vertical_scale, y) =
-            along(placement.y, placement.height, image.height(), flipped.1);
+        let (horizontal_scale, x) = along(placement.x, placement.width, image.width(), flipped.0);
+        let (vertical_scale, y) = along(placement.y, placement.height, image.height(), flipped.1);
 
-        let image_transform = Transform::from_row(
-            horizontal_scale,
-            0.0,
-            0.0,
-            vertical_scale,
-            x,
-            y,
-        );
+        let image_transform = Transform::from_row(horizontal_scale, 0.0, 0.0, vertical_scale, x, y);
 
         let transform = image_transform.post_concat(self.transform);
 
@@ -108,6 +101,68 @@ impl Renderer {
             radius,
             clip_transform: self.transform,
         });
+    }
+
+    // the pixels of the screen that a small area takes, none for a large one or one in motion
+    pub fn whole(&self, area: Area) -> Option<(Area, u32, u32)> {
+        const MOST: f32 = 192.0;
+
+        let scale = self
+            .transform
+            .even_scale()
+            .filter(|scale| (scale - self.scale).abs() < 0.0001)?;
+
+        let (width, height) = ((area.width * scale).round(), (area.height * scale).round());
+
+        if width < 1.0 || height < 1.0 || width > MOST || height > MOST {
+            return None;
+        }
+
+        let (x, y) = self.transform.map(area.x, area.y);
+
+        let place = |start: f32, long: f32, whole: f32| {
+            (start + (long * scale - whole) / 2.0).round() - start
+        };
+
+        let (right, down) = (place(x, area.width, width), place(y, area.height, height));
+
+        let whole = Area::new(
+            area.x + right / scale,
+            area.y + down / scale,
+            width / scale,
+            height / scale,
+        );
+
+        Some((whole, width as u32, height as u32))
+    }
+
+    // a small picture moves by less than a pixel to start on one, as text does
+    fn on_whole_pixels(&self, area: Area, placement: Area) -> (Area, Area) {
+        const SMALL: f32 = 64.0;
+
+        let Some(scale) = self.transform.even_scale() else {
+            return (area, placement);
+        };
+
+        let off = |start: f32, long: f32| {
+            let pixels = long * scale;
+
+            let is_whole = pixels <= SMALL && (pixels - pixels.round()).abs() < 0.02;
+
+            if is_whole {
+                (start.round() - start) / scale
+            } else {
+                0.0
+            }
+        };
+
+        let (x, y) = self.transform.map(placement.x, placement.y);
+
+        let (right, down) = (off(x, placement.width), off(y, placement.height));
+
+        let moved = |area: Area| Area::new(area.x + right, area.y + down, area.width, area.height);
+
+        (moved(area), moved(placement))
     }
 
     // the path is in the area's own coordinates, with 0,0 at its top left corner

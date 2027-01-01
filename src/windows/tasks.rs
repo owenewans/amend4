@@ -594,7 +594,7 @@ fn program(
     let id = format!("process {}", group.key);
 
     let picture = match &group.icon {
-        Some(path) => ui::tint::picture(c, path, PICTURE),
+        Some(path) => ui::tint::tile(c, path, PICTURE, ui::tile_corner(PICTURE), 0.0),
         None => ui::stand_in(c, &group.key, PICTURE),
     };
 

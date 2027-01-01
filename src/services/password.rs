@@ -18,8 +18,8 @@ use std::{io, ptr};
 
 use amane::Lock;
 
-use super::locking;
 use super::notify::Note;
+use super::{greet, locking};
 use crate::i18n::t;
 use crate::ui::icons;
 
@@ -250,6 +250,11 @@ fn on_terminal(command: &mut Command) -> io::Result<(OwnedFd, Child)> {
 
 /// Whether this is the password of the user.
 fn fits(user: &str, password: &str) -> bool {
+    // in front of a session greetd asks, and then starts it
+    if greet::active() {
+        return greet::fits(password);
+    }
+
     find().is_some_and(|su| ask(&mut checking(&su, user), Some(password)) == Answer::Right)
 }
 

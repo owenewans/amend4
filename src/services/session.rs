@@ -17,6 +17,10 @@ use super::root;
 use crate::i18n::t;
 use crate::ui::icons;
 
+const NAME: &str = "org.freedesktop.login1";
+const PATH: &str = "/org/freedesktop/login1";
+const MANAGER: &str = "org.freedesktop.login1.Manager";
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Power {
     Sleep,
@@ -70,19 +74,24 @@ pub fn power(power: Power) {
 
 /// Asks logind, if that is its answer to whether it would. "challenge" is a yes that needs a password.
 fn by_logind(power: Power, answer: &str) -> bool {
-    const NAME: &str = "org.freedesktop.login1";
-    const PATH: &str = "/org/freedesktop/login1";
-    const MANAGER: &str = "org.freedesktop.login1.Manager";
-
     let bus = Bus::system();
 
-    if bus.call(NAME, PATH, MANAGER, &format!("Can{}", power.name()), &[]).text() != answer {
+    if would(&bus, power) != answer {
         return false;
     }
 
     bus.call(NAME, PATH, MANAGER, power.name(), &[Argument::from(answer == "challenge")]);
 
     true
+}
+
+fn would(bus: &Bus, power: Power) -> String {
+    bus.call(NAME, PATH, MANAGER, &format!("Can{}", power.name()), &[]).text().to_string()
+}
+
+/// Whether logind lets this user do it without a question.
+pub fn can(power: Power) -> bool {
+    would(&Bus::system(), power) == "yes"
 }
 
 fn by_command(power: Power) -> bool {

@@ -84,7 +84,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "launcher",
         usage: "launcher [text]",
-        does: "open the launcher with text in it; \";\" is the clipboard, \":\" emoji, \"~\" files, \"/\" actions",
+        does: "open the launcher with text in it; \";\" is the clipboard, \":\" emoji, \"~\" files, \"/\" actions, and \"@\" names all of them",
         run: |words| {
             Panels::show(Panel::Launcher, &focused_output());
 

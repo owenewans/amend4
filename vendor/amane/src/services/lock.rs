@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -5,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::pam::{self, Session};
 use crate::changes;
+use crate::watch;
 use crate::{PamConfig, PamError, PamResult, Service};
 
 // set by Lock::start, taken by the event loop when it wakes
@@ -12,6 +14,9 @@ static REQUESTED: AtomicBool = AtomicBool::new(false);
 
 // whether the session is locked, or the compositor has been asked to lock it
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// the compositor did not lock, or ended the lock itself
+static REFUSED: AtomicBool = AtomicBool::new(false);
 
 // how long the lock screen may stay after the right password, in milliseconds
 static LINGER: AtomicU64 = AtomicU64::new(0);
@@ -77,7 +82,9 @@ impl Lock {
     }
 
     pub(crate) fn set_active(active: bool) {
-        ACTIVE.store(active, Ordering::Relaxed);
+        if ACTIVE.swap(active, Ordering::SeqCst) != active {
+            watch::tell(TypeId::of::<Self>());
+        }
     }
 
     /*
@@ -107,6 +114,16 @@ impl Lock {
         REQUESTED.store(true, Ordering::Relaxed);
 
         changes::mark_all();
+    }
+
+    // whether the lock was refused since this was last asked
+    pub fn take_refusal() -> bool {
+        REFUSED.swap(false, Ordering::Relaxed)
+    }
+
+    pub(crate) fn refuse() {
+        Self::set_active(false);
+        REFUSED.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn take_request() -> bool {
@@ -195,6 +212,34 @@ impl Lock {
         result
     }
 
+    /*
+     * lets the user in without a password, for a fingerprint; `since` is the lock it was given
+     * for, so that one that comes late does not open the next
+     */
+    pub fn accept(since: Instant) -> bool {
+        let attempt = {
+            let mut lock = Self::write();
+            if !Self::active()
+                || lock.since != Some(since)
+                || lock.accepted.is_some()
+                || lock.unlocked
+            {
+                lock.quiet();
+                return false;
+            }
+            let attempt = lock.attempt.take();
+            if let Some(attempt) = &attempt {
+                attempt.abort();
+            }
+            lock.let_out();
+            attempt
+        };
+        if let Some(attempt) = attempt {
+            pam::abort_session(&attempt);
+        }
+        true
+    }
+
     fn finished(attempt: &Arc<Session>, result: &PamResult) {
         let mut lock = Self::write();
         if !attempt.is_current(&lock.attempt) {
@@ -209,7 +254,13 @@ impl Lock {
             return;
         }
 
-        lock.accepted = Some(Instant::now());
+        lock.let_out();
+    }
+
+    fn let_out(&mut self) {
+        self.checking = false;
+        self.failed = false;
+        self.accepted = Some(Instant::now());
 
         let most = Duration::from_millis(LINGER.load(Ordering::Relaxed));
 
@@ -223,6 +274,6 @@ impl Lock {
                 })
                 .is_ok();
 
-        lock.unlocked = !waits;
+        self.unlocked = !waits;
     }
 }

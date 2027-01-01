@@ -44,6 +44,11 @@ pub fn cache(name: &str) -> PathBuf {
     base("XDG_CACHE_HOME", ".cache").join(NAME).join(name)
 }
 
+/// What another program keeps there.
+pub fn cached(name: &str) -> PathBuf {
+    base("XDG_CACHE_HOME", ".cache").join(name)
+}
+
 /// Files that are gone with the session, and that nobody else can read.
 pub fn runtime(name: &str) -> PathBuf {
     match env::var_os("XDG_RUNTIME_DIR") {

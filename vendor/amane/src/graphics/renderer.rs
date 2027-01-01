@@ -15,6 +15,7 @@ pub use effect::{VALUE_ROWS, reads_time};
 pub struct Renderer {
     commands: Vec<Command>,
     transform: Transform,
+    scale: f32,
 }
 
 impl Renderer {
@@ -28,6 +29,7 @@ impl Renderer {
         Self {
             commands: Vec::new(),
             transform,
+            scale,
         }
     }
 
@@ -39,6 +41,7 @@ impl Renderer {
         Self {
             commands: Vec::new(),
             transform: self.transform,
+            scale: self.scale,
         }
     }
 
@@ -48,10 +51,12 @@ impl Renderer {
             return;
         }
 
-        let cuts = group
-            .commands
-            .iter()
-            .any(|command| matches!(command, Command::Cut { .. } | Command::Shader { erases: true, .. }));
+        let cuts = group.commands.iter().any(|command| {
+            matches!(
+                command,
+                Command::Cut { .. } | Command::Shader { erases: true, .. }
+            )
+        });
 
         // a plain group draws the same inline, and only a separate group costs the gpu extra
         if opacity == 1.0 && !cuts {
@@ -116,5 +121,67 @@ mod tests {
 
         assert_eq!(area, Area::new(0.0, 0.0, 200.0, 100.0));
         assert_eq!(transform.map(area.width, area.height), (375.0, 187.5));
+    }
+
+    #[test]
+    fn a_sharp_picture_takes_whole_pixels() {
+        let renderer = Renderer::new(1.05);
+
+        let (area, width, height) = renderer.whole(Area::new(10.0, 10.0, 22.0, 22.0)).unwrap();
+
+        assert_eq!((width, height), (23, 23));
+
+        for (is, wanted) in [
+            (area.x * 1.05, 11.0),
+            (area.y * 1.05, 11.0),
+            (area.width * 1.05, 23.0),
+            (area.height * 1.05, 23.0),
+        ] {
+            assert!((is - wanted).abs() < 0.001, "{is} is not {wanted}");
+        }
+
+        assert!(renderer.whole(Area::new(0.0, 0.0, 400.0, 400.0)).is_none());
+    }
+
+    #[test]
+    fn a_small_picture_starts_on_a_whole_pixel() {
+        let picture = std::sync::Arc::new(crate::graphics::image::Picture::new(
+            crate::graphics::image::Bitmap::empty(),
+        ));
+
+        let drawn = |scale: f32, area: Area| {
+            let mut renderer = Renderer::new(scale);
+
+            renderer.image(
+                area,
+                Corners::default(),
+                picture.clone(),
+                area,
+                (false, false),
+            );
+
+            let Some(Command::Image { area, .. }) = renderer.finish().pop() else {
+                panic!("expected a picture");
+            };
+
+            area
+        };
+
+        assert_eq!(
+            drawn(1.0, Area::new(6.5, 3.0, 22.0, 22.0)),
+            Area::new(7.0, 3.0, 22.0, 22.0)
+        );
+        assert_eq!(
+            drawn(2.0, Area::new(6.5, 3.25, 22.0, 22.0)),
+            Area::new(6.5, 3.5, 22.0, 22.0)
+        );
+        assert_eq!(
+            drawn(1.0, Area::new(6.5, 3.0, 22.4, 22.0)),
+            Area::new(6.5, 3.0, 22.4, 22.0)
+        );
+        assert_eq!(
+            drawn(1.0, Area::new(6.5, 3.5, 200.0, 200.0)),
+            Area::new(6.5, 3.5, 200.0, 200.0)
+        );
     }
 }

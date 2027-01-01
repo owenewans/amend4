@@ -12,6 +12,7 @@ use super::shapes::{self, Form, Wave};
 
 use crate::config::Settings;
 use crate::fonts::EmojiFont;
+use crate::services::account::Account;
 use crate::services::held::held;
 use crate::services::{self, emoji};
 use crate::theme::{Scheme, alpha, mix, own_color};
@@ -916,6 +917,24 @@ pub fn stack_center(width: f32, height: f32, back: Canvas, front: Text) -> Stack
     Stack::new(children![back, boxed(width, height, front)]).width(width).height(height)
 }
 
+/// The picture of whoever uses this, or the first letter of the name.
+pub fn avatar(c: &Scheme, size: f32) -> Rectangle {
+    let account = Account::read();
+
+    let back = Rectangle::new().width(size).height(size).radius(Full).fill(c.primary_container);
+
+    if let Some(path) = &account.picture {
+        return back.child(Rectangle::new().width(size).height(size).radius(Full).fill(Image::cover(path).thumbnail(256, 256)));
+    }
+
+    let ink = c.on_primary_container;
+
+    match account.shown().chars().next().filter(|sign| sign.is_alphanumeric()) {
+        Some(letter) => back.align_child(Center, Center).child(strong(letter.to_uppercase().to_string(), (size * 0.46).round(), ink)),
+        None => back.align_child(Center, Center).child(icon(icons::PERSON, (size * 0.6).round(), ink)),
+    }
+}
+
 /// The icon of a program, by the id its windows carry.
 pub fn app(c: &Scheme, app: &str, size: f32) -> Rectangle {
     app_tile(c, app, size, tile_corner(size), 0.0)
@@ -936,7 +955,7 @@ pub fn app_tile(c: &Scheme, app: &str, size: f32, corner: f32, front: f32) -> Re
         return tile.align_child(Center, Center).child(icon(symbol, (size * 0.58).round(), ink));
     }
 
-    match services::app_icon(&held::<Apps>(), app) {
+    match services::app_icon(&held::<Apps>(), app).or_else(|| super::tint::drawn(app)) {
         Some(path) => super::tint::tile(c, &path, size, corner, front),
         None => stand_in_with(c, app, size, corner),
     }
@@ -948,7 +967,7 @@ pub fn app_sign(c: &Scheme, app: &str, size: f32, ink: Color) -> Rectangle {
         return boxed(size, size, icon(symbol, size, ink));
     }
 
-    match services::app_icon(&held::<Apps>(), app) {
+    match services::app_icon(&held::<Apps>(), app).or_else(|| super::tint::drawn(app)) {
         Some(path) => super::tint::sign(&path, size, ink),
         None => stand_in(c, app, size),
     }
@@ -986,7 +1005,7 @@ pub fn emoji_in(font: Option<&'static EmojiFont>, emoji: &Emoji, size: f32) -> O
     let detail = (size * 2.5) as u32;
 
     match emoji::picture(font, emoji) {
-        emoji::Picture::Ready(path) => Some(place.fill(Image::contain(path).thumbnail(detail, detail))),
+        emoji::Picture::Ready(path) => Some(place.fill(Image::contain(path).thumbnail(detail, detail).sharp())),
         emoji::Picture::Soon => Some(place),
         emoji::Picture::Never => None,
     }

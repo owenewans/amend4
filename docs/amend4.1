@@ -1,4 +1,4 @@
-.TH AMEND4 1 2026-12-30 "amend4 0.1.0"
+.TH AMEND4 1 2027-01-01 "amend4 0.1.0"
 .SH NAME
 amend4 \- Material desktop shell for Wayland
 .SH SYNOPSIS
@@ -42,6 +42,11 @@ actions of the shell,
 the web,
 .B $
 a command to run.
+The same can be said by name:
+.B @
+lists them all, and
+.BR @files ", " @emoji ", " @clipboard ", " @browser ", " @shell ", " @calc ", " @todo
+and the others work in English and Russian and in the wrong keyboard layout.
 .TP
 .BR control " [" wifi | bluetooth | sound ]
 Open the control center, on one of their pages when it is named.
@@ -79,7 +84,7 @@ also pauses.
 .BR screenshot " [" region | screen | edit | code ]
 Freeze the screen and choose what to take: pull an area, or click a window.
 The area can be moved and drawn on, then copied, saved, read as a QR code, or recorded.
-Return copies it, the arrow keys move it and Escape goes back.
+Return or Ctrl+C copies it, the arrow keys move it and Escape goes back.
 .B screen
 takes the whole screen right away.
 .B edit
@@ -147,6 +152,10 @@ the lock does not close over the desktop first but is there at once.
 The command does not wait for it, so whatever puts the computer to sleep after it should wait a second.
 .B try
 only shows what the lock screen looks like, until a key is pressed.
+.TP
+.BR entrance " " on | off
+Turn the login screen on or off, as root. See
+.BR "LOGIN SCREEN" .
 .TP
 .B restart
 Start the shell again in its place, also to begin using a newly installed version.
@@ -295,6 +304,80 @@ screencopy {
 .RE
 .PP
 Jay asks with a window of its own.
+.SH CHOOSING FILES
+When a program asks the portal for a file, the shell opens a window of its own.
+Typing searches the folder or, when it starts with
+.B /
+or
+.BR ~ ,
+goes to a path. Return opens, Backspace goes up, Ctrl and Shift choose several, Escape cancels.
+.PP
+The shell writes
+.I amend4.portal
+and a line into the
+.I portals.conf
+of the user for it, and takes the line back when
+.B Choose files in amend4
+on the Colors page of the settings is turned off:
+.PP
+.RS
+.nf
+[preferred]
+org.freedesktop.impl.portal.FileChooser=amend4
+.fi
+.RE
+.PP
+xdg\-desktop\-portal has to be installed.
+Programs that are started from the shell are told to ask it, with
+.B GTK_USE_PORTAL=1
+and
+.BR QT_QPA_PLATFORMTHEME=xdgdesktopportal ,
+unless the variables are set already.
+Firefox asks when
+.B widget.use\-xdg\-desktop\-portal.file\-picker
+is 1.
+.SH LOGIN SCREEN
+The lock screen can also come up when the computer starts, with the same wallpaper, clock and picture, and start the session once the password is right.
+The switch is on the Lock screen page of the settings, which asks for the password of the user through
+.BR doas (1),
+.BR sudo (8)
+or
+.BR pkexec (1).
+It takes
+.BR greetd (1),
+systemd or runit, and niri, Hyprland or Sway to draw on.
+The same by hand, from the session that is to be copied:
+.PP
+.RS
+.nf
+doas amend4 entrance on
+doas amend4 entrance off
+.fi
+.RE
+.PP
+It works from the next start of the computer on.
+By hand it does not learn the monitors and the keyboard layout, the switch in the settings tells it both.
+.PP
+Under systemd it takes the place of the login screen that was there, and gives it back when it is turned off.
+Under runit it is a service of its own,
+.BR amend4\-greeter ,
+on the seventh terminal; the first six still ask for a login, Ctrl+Alt+F1 goes there.
+Another login screen has to be turned off first there.
+When nothing has shown up after 30 seconds it gives way to a plain login.
+.PP
+A copy of the program is in
+.IR /usr/local/lib/amend4 .
+After an update the settings offer to renew it.
+The settings and the wallpaper are copied to
+.IR /var/lib/amend4\-greeter ,
+where the login screen reads them as a user of its own.
+.SH FINGERPRINT
+With
+.BR fprintd (1)
+and a reader, a finger opens the lock screen just as the password does.
+Fingers are added on the Lock screen page of the settings.
+After five wrong ones only the password is left.
+The login screen always takes the password.
 .SH LIGHT AND DARK
 .B amend4 mode
 switches the whole shell.

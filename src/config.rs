@@ -497,6 +497,11 @@ pub struct LockScreen {
     pub power: bool,
     /// Minutes without any input until it locks by itself, 0 for never.
     pub after: u32,
+    /// A finger on the reader opens it, when there is one and a finger is known.
+    pub finger: bool,
+    /// What starts after logging in on the login screen, by the name of its file. Empty for the
+    /// session this one is.
+    pub session: String,
 }
 
 /// How the level of the volume and the brightness shows up.
@@ -608,6 +613,16 @@ pub enum Sound {
     Glass,
     Pop,
     Knock,
+    Message,
+    Arrival,
+    Complete,
+    Information,
+    Warning,
+    Error,
+    Plug,
+    Unplug,
+    Alarm,
+    Bell,
 }
 
 /// What the clipboard keeps.
@@ -770,6 +785,8 @@ pub struct Notify {
     pub quiet: bool,
     pub side: Side,
     pub sound: Sound,
+    /// Tell when a USB stick or drive comes or goes.
+    pub drives: bool,
 }
 
 /// Screenshots and recordings.
@@ -852,6 +869,8 @@ pub struct Config {
     pub notifications: Notify,
     pub capture: Capture,
     pub clipboard: Clipboard,
+    /// Programs that go through the portal choose files in our window.
+    pub file_window: bool,
     pub corners: Corners,
     pub dock: Dock,
     pub plugins: PluginSettings,
@@ -981,6 +1000,8 @@ impl Default for LockScreen {
             notifications: true,
             power: true,
             after: 0,
+            finger: true,
+            session: String::new(),
         }
     }
 }
@@ -1021,7 +1042,7 @@ impl Default for Wallpaper {
 
 impl Default for Notify {
     fn default() -> Self {
-        Self { seconds: 5, quiet: false, side: Side::Right, sound: Sound::default() }
+        Self { seconds: 5, quiet: false, side: Side::Right, sound: Sound::default(), drives: true }
     }
 }
 
@@ -1086,6 +1107,7 @@ impl Default for Config {
             notifications: Notify::default(),
             capture: Capture::default(),
             clipboard: Clipboard::default(),
+            file_window: true,
             corners: Corners::default(),
             dock: Dock::default(),
             plugins: PluginSettings::default(),

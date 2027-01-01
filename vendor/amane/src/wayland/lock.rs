@@ -136,7 +136,7 @@ impl SessionLockHandler for WaylandState {
 
         self.session_lock = None;
 
-        Lock::set_active(false);
+        Lock::refuse();
 
         self.close_lock_screens();
     }

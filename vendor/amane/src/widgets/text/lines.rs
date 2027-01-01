@@ -47,7 +47,13 @@ pub fn stack_height(font: FontRef<'static>, size: f32, count: usize) -> f32 {
     above_last + height(font, size)
 }
 
-pub fn arrange(content: &str, font: FontRef<'static>, size: f32, width: f32, rules: Rules) -> Vec<String> {
+pub fn arrange(
+    content: &str,
+    font: FontRef<'static>,
+    size: f32,
+    width: f32,
+    rules: Rules,
+) -> Vec<String> {
     let mut lines = match rules.wrap {
         true => wrap(content, font, size, width),
         false => vec![String::from(content)],
@@ -83,9 +89,8 @@ fn wrap(content: &str, font: FontRef<'static>, size: f32, width: f32) -> Vec<Str
         let mut line = String::new();
 
         for word in paragraph.split(' ') {
-            // a word wider than the area still gets a line of its own
             if line.is_empty() {
-                line = String::from(word);
+                line = parted(word, font, size, width, &mut lines);
 
                 continue;
             }
@@ -100,13 +105,62 @@ fn wrap(content: &str, font: FontRef<'static>, size: f32, width: f32) -> Vec<Str
 
             lines.push(line);
 
-            line = String::from(word);
+            line = parted(word, font, size, width, &mut lines);
         }
 
         lines.push(line);
     }
 
     lines
+}
+
+/*
+ * breaks a word that is wider than the area, after a sign if there is one not too far back;
+ * all but the last part go to the lines
+ */
+fn parted(
+    word: &str,
+    font: FontRef<'static>,
+    size: f32,
+    width: f32,
+    lines: &mut Vec<String>,
+) -> String {
+    let mut rest = word;
+
+    while measure(rest, font, size) > width {
+        let mut wide = 0.0;
+        let mut fits = 0;
+        let mut good = 0;
+
+        for (at, letter) in rest.char_indices() {
+            wide += font::measure_letter(font, letter, size).advance;
+
+            if wide > width {
+                break;
+            }
+
+            fits = at + letter.len_utf8();
+
+            if matches!(
+                letter,
+                '/' | '-' | '_' | '.' | ':' | '@' | '&' | '?' | '=' | ','
+            ) {
+                good = fits;
+            }
+        }
+
+        let at = if good * 2 > fits { good } else { fits };
+
+        if at == 0 || at == rest.len() {
+            break;
+        }
+
+        lines.push(String::from(&rest[..at]));
+
+        rest = &rest[at..];
+    }
+
+    String::from(rest)
 }
 
 // drops letters from the end until the rest and "…" fit
@@ -169,4 +223,28 @@ fn bounds(font: FontRef<'static>, id: u16) -> Option<Bounds> {
 
         Some(bounds)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Weight;
+
+    #[test]
+    fn a_word_wider_than_the_area_is_parted() {
+        let font = font::load_weighted(None, Weight::Regular);
+
+        let long = "see /usr/share/some/very/long/path/without/spaces/ййййййййййййййййййййййй now";
+
+        let lines = wrap(long, font, 16.0, 120.0);
+
+        assert!(
+            lines.len() > 3 && lines.iter().all(|line| measure(line, font, 16.0) <= 120.0),
+            "{lines:?}"
+        );
+        assert_eq!(lines.concat().replace(' ', ""), long.replace(' ', ""));
+
+        assert_eq!(wrap("word", font, 16.0, 1.0), ["word"]);
+        assert_eq!(wrap("", font, 16.0, 120.0), [""]);
+    }
 }

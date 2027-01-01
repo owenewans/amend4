@@ -11,7 +11,10 @@ use amane::{
 
 use crate::config::{ClockLook, LayoutSign, LockPlace, LockScreen, LockSigns, Settings};
 use crate::i18n::t;
+use crate::services::account::Account;
 use crate::services::clock::Clock;
+use crate::services::finger::Finger;
+use crate::services::greet::{self, Greeting};
 use crate::services::held::held;
 use crate::services::layout::{self, Layout};
 use crate::services::locking::{Locking, Sign};
@@ -78,6 +81,10 @@ struct Plan {
 
 const SONG: (f32, f32) = (400.0, 76.0);
 const DATE: f32 = 36.0;
+
+/// Who is about to log in: the picture with the name under it.
+const AVATAR: f32 = 96.0;
+const PERSON: f32 = AVATAR + 12.0 + 32.0;
 
 impl Front<'_> {
     /// Which parts of the screen the clock and the upper corner are about, given in fractions of it.
@@ -192,6 +199,10 @@ impl Front<'_> {
         if rest > 0.0 {
             parts.push(Box::new(self.status().opacity(rest)));
 
+            if greet::active() {
+                parts.push(Box::new(self.person(&plan).opacity(rest)));
+            }
+
             if self.config.player
                 && let Some(song) = self.song()
             {
@@ -208,6 +219,50 @@ impl Front<'_> {
         });
 
         Drawn { parts, middle, turn, letter }
+    }
+
+    /// Where the person is, unless the clock leaves no room between it and the password.
+    fn above_field(&self, plan: &Plan) -> Option<f32> {
+        const APART: f32 = 28.0;
+
+        let top = plan.field.1 - FIELD / 2.0 - APART - PERSON;
+
+        (self.config.place == LockPlace::Middle && top >= plan.date.1 + DATE + APART).then_some(top)
+    }
+
+    /// Whose password is asked for. Large over the field, or small in the corner.
+    fn person(&self, plan: &Plan) -> Rectangle {
+        const MOST: f32 = 420.0;
+        const SMALL: f32 = 44.0;
+
+        let account = Account::read();
+
+        let name = |size: f32, ink: Color| {
+            let name = strong(account.shown(), size, ink);
+
+            let wide = width_of(&name).min(MOST);
+
+            (wide, Rectangle::new().width(wide).height(32.0).align_child(Start, Center).child(name.elide()))
+        };
+
+        if let Some(top) = self.above_field(plan) {
+            let (_, name) = name(24.0, self.ink.0);
+
+            let whole = Column::new(children![ui::avatar(self.c, AVATAR), name]).gap(12.0).align(Center);
+
+            return self.other(Rectangle::new().width(MOST).height(PERSON).translate(plan.field.0 - MOST / 2.0, top).align_child(Center, Start).child(whole));
+        }
+
+        let (wide, name) = name(20.0, self.edge);
+
+        let whole = Row::new(children![ui::avatar(self.c, SMALL), name]).gap(12.0).align(Center);
+
+        self.other(Rectangle::new().width(SMALL + 12.0 + wide).height(SMALL).translate(EDGE, EDGE - 10.0).align_child(Start, Center).child(whole))
+    }
+
+    /// A touch goes on to somebody else, when there is anybody else.
+    fn other(&self, person: Rectangle) -> Rectangle {
+        if self.live && Greeting::read().people.len() > 1 { tap(person, "lock person", Greeting::next) } else { person }
     }
 
     /// Whether the shape under the lock is on its way over the screen, where it is not drawn here.
@@ -488,6 +543,24 @@ impl Front<'_> {
 
         if caps > 0.0 {
             row.push((30.0 * caps, around((13.0, FIELD / 2.0), (26.0, FIELD), icon(icons::KEYBOARD_CAPSLOCK, 24.0, c.tertiary)).opacity(caps)));
+        }
+
+        let finger = Finger::read();
+
+        let reads = if self.live { motion::present("lock finger", finger.waits || finger.note.is_some()) } else { 0.0 };
+
+        if reads > 0.0 {
+            let refused = glide("lock finger refused", if finger.note.is_some() { 1.0 } else { 0.0 }, QUICK);
+            let ink = mix(c.primary, c.error, refused);
+
+            row.push((32.0 * reads, around((14.0, FIELD / 2.0), (28.0, FIELD), icon(icons::FINGERPRINT, 26.0, ink)).opacity(reads)));
+
+            if let Some((note, _)) = finger.note {
+                let words = strong(note, 16.0, c.error);
+                let wide = width_of(&words);
+
+                row.push(((wide + 8.0) * refused, around((wide / 2.0 + 2.0, FIELD / 2.0), (wide, FIELD), words).opacity(refused)));
+            }
         }
 
         if let Some(sign) = self.layout() {

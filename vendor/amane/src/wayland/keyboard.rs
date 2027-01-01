@@ -2,12 +2,12 @@ use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
 };
 use wayland_client::{
-    Connection, QueueHandle,
+    Connection, Proxy, QueueHandle,
     protocol::{wl_keyboard::WlKeyboard, wl_surface::WlSurface},
 };
 
-use crate::{Held, Key};
 use crate::input::{KeyPress, focus};
+use crate::{Held, Key};
 
 use super::WaylandState;
 
@@ -37,7 +37,7 @@ impl KeyboardHandler for WaylandState {
         self.keyboard_focus = None;
 
         // keys stop arriving, so no text input can stay focused
-        focus::clear();
+        focus::leave(surface.id().protocol_id());
 
         self.request_frame_on(surface);
     }
@@ -93,7 +93,10 @@ impl KeyboardHandler for WaylandState {
             return;
         };
 
-        let Some(on_held) = self.window(&surface).and_then(|window| window.on_held.clone()) else {
+        let Some(on_held) = self
+            .window(&surface)
+            .and_then(|window| window.on_held.clone())
+        else {
             return;
         };
 
@@ -119,7 +122,8 @@ impl WaylandState {
         let press = to_press(event, self.modifiers);
 
         // what confirms, leaves or copies something happens once
-        let once = matches!(press.key, Key::Enter | Key::Escape) || matches!(press.shortcut, Some('a' | 'c' | 'x'));
+        let once = matches!(press.key, Key::Enter | Key::Escape)
+            || matches!(press.shortcut, Some('a' | 'c' | 'x'));
 
         if repeated && once {
             return;
@@ -148,11 +152,11 @@ impl WaylandState {
             return;
         };
 
-        let Some(on_key) = &window.on_key else {
-            return;
-        };
-
-        on_key(press.key);
+        match (press.shortcut, &window.on_shortcut, &window.on_key) {
+            (Some(letter), Some(on_shortcut), _) => on_shortcut(letter),
+            (_, _, Some(on_key)) => on_key(press.key),
+            _ => return,
+        }
 
         // a service the handler changed wakes its own readers, this window redraws for the rest
         self.request_frame_on(&surface);
@@ -201,7 +205,10 @@ fn to_press(event: &KeyEvent, held: Modifiers) -> KeyPress {
  * a latin one, as on a russian layout, the one that is printed there otherwise
  */
 fn latin(event: &KeyEvent) -> Option<char> {
-    if let Some(letter) = event.keysym.key_char().map(|letter| letter.to_ascii_lowercase())
+    if let Some(letter) = event
+        .keysym
+        .key_char()
+        .map(|letter| letter.to_ascii_lowercase())
         && letter.is_ascii_alphabetic()
     {
         return Some(letter);
@@ -298,7 +305,10 @@ mod tests {
 
     #[test]
     fn letters_are_only_typed_on_their_own() {
-        let plain = to_press(&event(Keysym::Cyrillic_em, 47, Some("м")), Modifiers::default());
+        let plain = to_press(
+            &event(Keysym::Cyrillic_em, 47, Some("м")),
+            Modifiers::default(),
+        );
 
         assert_eq!((plain.key, plain.shortcut), (Key::Character('м'), None));
 
@@ -307,10 +317,16 @@ mod tests {
             ..Modifiers::default()
         };
 
-        assert_eq!(to_press(&event(Keysym::f, 33, Some("f")), alt).key, Key::Other);
+        assert_eq!(
+            to_press(&event(Keysym::f, 33, Some("f")), alt).key,
+            Key::Other
+        );
 
         // other keys keep their meaning
-        assert_eq!(to_press(&event(Keysym::Left, 105, None), ctrl()).key, Key::Left);
+        assert_eq!(
+            to_press(&event(Keysym::Left, 105, None), ctrl()).key,
+            Key::Left
+        );
     }
 
     #[test]
@@ -320,9 +336,21 @@ mod tests {
             ..Modifiers::default()
         };
 
-        assert_eq!(to_press(&event(Keysym::Insert, 110, None), shift).shortcut, Some('v'));
-        assert_eq!(to_press(&event(Keysym::Insert, 110, None), ctrl()).shortcut, Some('c'));
-        assert_eq!(to_press(&event(Keysym::Delete, 111, None), shift).shortcut, Some('x'));
-        assert_eq!(to_press(&event(Keysym::Delete, 111, None), Modifiers::default()).key, Key::Delete);
+        assert_eq!(
+            to_press(&event(Keysym::Insert, 110, None), shift).shortcut,
+            Some('v')
+        );
+        assert_eq!(
+            to_press(&event(Keysym::Insert, 110, None), ctrl()).shortcut,
+            Some('c')
+        );
+        assert_eq!(
+            to_press(&event(Keysym::Delete, 111, None), shift).shortcut,
+            Some('x')
+        );
+        assert_eq!(
+            to_press(&event(Keysym::Delete, 111, None), Modifiers::default()).key,
+            Key::Delete
+        );
     }
 }
