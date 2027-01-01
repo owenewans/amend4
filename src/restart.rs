@@ -3,6 +3,7 @@
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,8 +30,18 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
+static STARTED: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn remember() {
+    let _ = STARTED.set(running());
+}
+
 /// The program as it is on the disk now, which after an update is a newer one.
 pub fn program() -> PathBuf {
+    STARTED.get().filter(|path| path.is_file()).cloned().unwrap_or_else(running)
+}
+
+fn running() -> PathBuf {
     let path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("amend4"));
 
     let name = path.to_string_lossy();

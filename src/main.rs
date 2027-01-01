@@ -60,6 +60,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
 
+        restart::remember();
+
         start();
 
         return ExitCode::SUCCESS;
